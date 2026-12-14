@@ -1,6 +1,6 @@
 import { DiscColor } from '../content/intake';
 
-export type GameArea = 'hub' | 'blue';
+export type GameArea = 'hub' | 'blue' | 'green';
 
 export interface LobbyPlayerInfo {
   id: string;
@@ -99,10 +99,54 @@ export interface GiantSyncEvent {
   targetId?: string;
 }
 
+export type GreenActionType =
+  | 'hatch_open'
+  | 'take_diary'
+  | 'take_clippings'
+  | 'inspect_ethernet'
+  | 'tunnel_figure_scare'
+  | 'close_hatch_after_bunker'
+  | 'start_unclean_stealth'
+  | 'complete_unclean_stealth'
+  | 'kitchen_hatch_open'
+  | 'laptop_open'
+  | 'laptop_pull'
+  | 'open_master_door'
+  | 'inspect_jewelry'
+  | 'open_children_door'
+  | 'wipe_window'
+  | 'groaning_vibration'
+  | 'player_extracted';
+
+export interface GreenActionPayload {
+  action: GreenActionType;
+  actorId: string;
+}
+
+export interface GreenWorldSnapshot {
+  hatchOpened: boolean;
+  diaryTaken: boolean;
+  clippingsTaken: boolean;
+  ethernetInspected: boolean;
+  tunnelFigureSeen: boolean;
+  hatchClosedAfterBunker: boolean;
+  uncleanStealthActive: boolean;
+  uncleanStealthCompleted: boolean;
+  uncleanStealthProgress: number;
+  kitchenHatchOpened: boolean;
+  laptopState: 'closed' | 'booting' | 'dead' | 'stuck';
+  masterDoorOpened: boolean;
+  jewelryInspected: boolean;
+  kidsDoorOpened: boolean;
+  windowWiped: boolean;
+  groanTriggered: boolean;
+  tapeTimeSec: number;
+}
+
 export type NetMessage =
   | { type: 'join_req'; peerId: string }
   | { type: 'join_reject'; reason: string }
-  | { type: 'welcome'; yourId: string; lobby: LobbySnapshot; blueState?: BlueWorldSnapshot }
+  | { type: 'welcome'; yourId: string; lobby: LobbySnapshot; blueState?: BlueWorldSnapshot; greenState?: GreenWorldSnapshot }
   | { type: 'lobby_state'; lobby: LobbySnapshot }
   | { type: 'pose'; pose: PlayerPose }
   | { type: 'poses'; poses: PlayerPose[] }
@@ -111,9 +155,12 @@ export type NetMessage =
   | { type: 'hub_mirror_sequence'; placerId: string; color: DiscColor }
   | { type: 'hub_mirror_rejected'; requiredColor: DiscColor; stageNumber: number }
   | { type: 'enter_blue'; crossingColor: DiscColor }
+  | { type: 'enter_green'; crossingColor: DiscColor }
   | { type: 'enter_hub'; lobby: LobbySnapshot }
   | { type: 'retry_return_sprint'; lobby: LobbySnapshot }
   | { type: 'blue_action'; payload: BlueActionPayload }
   | { type: 'blue_snapshot'; state: BlueWorldSnapshot }
+  | { type: 'green_action'; payload: GreenActionPayload }
+  | { type: 'green_snapshot'; state: GreenWorldSnapshot }
   | { type: 'giant_event'; event: GiantSyncEvent }
   | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number };

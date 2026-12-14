@@ -1,3 +1,4 @@
+import { GameDocument } from '../content/documents';
 import { DISC_COLORS, MAX_LOBBY_PLAYERS, getRequiredCanonColor } from '../content/intake';
 import { GameSettings, ResolutionPreset, VoiceMode, settingsManager } from '../engine/settings';
 import { LobbySnapshot } from '../net/protocol';
@@ -27,6 +28,7 @@ export interface MultiplayerHUDState {
 export interface UIActions {
   onStartHub: () => void;
   onStartBlueDirect: () => void;
+  onStartGreenDirect: () => void;
   onHostLobby: () => Promise<void>;
   onJoinLobby: (code: string) => Promise<void>;
   onCopyInviteLink: () => void;
@@ -58,6 +60,7 @@ export class UIManager {
   private hudEl: HTMLDivElement;
   private reticleEl: HTMLDivElement;
   private promptEl: HTMLDivElement;
+  private tapeIdEl: HTMLDivElement;
   private stampEl: HTMLDivElement;
   private cableEl: HTMLDivElement;
   private objectiveEl: HTMLDivElement;
@@ -83,7 +86,7 @@ export class UIManager {
       <div class="vf-corner bl"></div>
       <div class="vf-corner br"></div>
       <div class="cam-meta-left">
-        <div class="cam-tape-id">SCP-093 // BLUE TEST · 1974</div>
+        <div class="cam-tape-id" id="u-tape-id">SCP-093 // BLUE TEST · 1974</div>
         <div class="field-cue" id="u-objective"></div>
         <div class="mp-lobby-bar hidden" id="u-mp-lobby"></div>
       </div>
@@ -110,6 +113,7 @@ export class UIManager {
 
     this.reticleEl = this.hudEl.querySelector('#u-reticle')!;
     this.promptEl = this.hudEl.querySelector('#u-prompt')!;
+    this.tapeIdEl = this.hudEl.querySelector('#u-tape-id')!;
     this.stampEl = this.hudEl.querySelector('#u-stamp')!;
     this.cableEl = this.hudEl.querySelector('#u-cable')!;
     this.objectiveEl = this.hudEl.querySelector('#u-objective')!;
@@ -148,6 +152,10 @@ export class UIManager {
     this.reticleEl.classList.add('focused');
     this.promptEl.textContent = label;
     this.promptEl.classList.remove('hidden');
+  }
+
+  public setTapeLabel(label: string): void {
+    this.tapeIdEl.textContent = label;
   }
 
   public setCameraStamp(text: string | null): void {
@@ -302,21 +310,26 @@ export class UIManager {
       <div class="title-screen interactive">
         <div>
           <h1 class="title-wordmark">SEA OF REEDS</h1>
-          <div class="title-sub">SCP-093 · RECOVERED BLUE TEST TAPE (1974)</div>
+          <div class="title-sub">SCP-093 · RECOVERED TEST TAPES (BLUE &amp; GREEN · 1974)</div>
           <nav class="title-nav">
             <button class="nav-link primary" id="t-blue">ENTER BLUE TEST</button>
+            <button class="nav-link" id="t-green" style="color:#78d993;">ENTER GREEN TEST</button>
             <button class="nav-link" id="t-hub">ANNEX 093 HUB</button>
             <button class="nav-link" id="t-mp">MULTIPLAYER LOBBY (1–5)</button>
             <button class="nav-link" id="t-settings">SETTINGS</button>
             <button class="nav-link" id="t-credits">CREDITS</button>
           </nav>
         </div>
-        <div class="title-foot">WASD MOVE · SHIFT SPRINT · E INTERACT · F LANTERN · R FIREARM · V VOICE · ESC MENU</div>
+        <div class="title-foot">WASD MOVE · SHIFT SPRINT · C CROUCH · E INTERACT · F LANTERN · R FIREARM · V VOICE · ESC MENU</div>
       </div>
     `;
     this.modalEl.querySelector('#t-blue')?.addEventListener('click', () => {
       this.actions.onClickSound();
       this.actions.onStartBlueDirect();
+    });
+    this.modalEl.querySelector('#t-green')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onStartGreenDirect();
     });
     this.modalEl.querySelector('#t-hub')?.addEventListener('click', () => {
       this.actions.onClickSound();
@@ -624,6 +637,93 @@ export class UIManager {
       this.actions.onClickSound();
       if (this.returnTo === 'title') this.showTitle();
       else this.actions.onCloseModal();
+    });
+  }
+
+  public showDocument(doc: GameDocument): void {
+    this.mode = 'clipping';
+    const bodyHtml = doc.body.map((p) => `<p>${this.esc(p)}</p>`).join('');
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive">
+        <div class="modal-box" style="max-width: 560px;">
+          <div class="clipping-paper">
+            <div style="font-size:10px; letter-spacing:0.16em; opacity:0.68; margin-bottom:6px;">${this.esc(doc.code)} · ${this.esc(doc.date)}</div>
+            <h3>${this.esc(doc.title)}</h3>
+            ${bodyHtml}
+            <p style="margin-top:10px; padding-top:8px; border-top:1px dashed rgba(40,40,35,0.35); font-style:italic; font-size:11.5px;">
+              <strong>${this.esc(doc.discLayerTitle)}:</strong> ${this.esc(doc.discLayerText)}
+            </p>
+          </div>
+          <div class="modal-actions">
+            <button class="btn primary" id="clip-close">STOW IN FIELD KIT [E]</button>
+          </div>
+        </div>
+      </div>
+    `;
+    this.modalEl.querySelector('#clip-close')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onCloseModal();
+    });
+  }
+
+  public showGreenTestComplete(
+    diaryTaken: boolean,
+    clippingsTaken: boolean,
+    mpOpts?: { online: boolean; isHost: boolean; survivors: number; total: number }
+  ): void {
+    this.mode = 'complete';
+    const recoveredList = [
+      diaryTaken ? 'Bound Diary of Herverf Jakulsiv (DOC-E093-G1)' : null,
+      clippingsTaken ? 'Silver Feathers / Glorious Song Clippings (DOC-E093-G2)' : null,
+    ].filter(Boolean);
+    const recoveredText =
+      recoveredList.length > 0
+        ? `Field Kit containers recovered: ${recoveredList.join('; ')}.`
+        : 'Field Kit returned empty; video telemetry archived for analysis.';
+
+    const squadLine =
+      mpOpts?.online
+        ? `<p style="color: var(--text); font-size: 12px; margin-bottom: 12px;">Expedition extraction logged: ${mpOpts.survivors}/${mpOpts.total} field units returned through the glass.</p>`
+        : '';
+
+    const actionsHtml = mpOpts?.online
+      ? mpOpts.isHost
+        ? `<button class="btn primary" id="end-hub">RETURN SQUAD TO ANNEX HUB</button>
+           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
+        : `<span style="font-size:11px; color:var(--dim); letter-spacing:0.12em;">WAITING FOR HOST TO RETURN TO HUB...</span>
+           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
+      : `<button class="btn primary" id="end-hub">ANNEX 093 HUB</button>
+         <button class="btn" id="end-title">TITLE SCREEN</button>`;
+
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive">
+        <div class="modal-box" style="max-width: 540px; border-color: rgba(94, 201, 126, 0.45);">
+          <div class="modal-title" style="color: #78d993;">GREEN TEST · FEED TERMINATED</div>
+          <p style="color: var(--text); margin-bottom: 12px;">
+            Egress from the farmhouse was uneventful; the pulley return system showed no erratic behavior. Near the tether point of origin, a loud groaning vibration reverberated through the camera feed and was physically felt by technicians in the Control Room.
+          </p>
+          ${squadLine}
+          <p style="color: var(--text); font-size: 12px; margin-bottom: 12px; opacity: 0.9;">
+            ${this.esc(recoveredText)}
+          </p>
+          <p style="color: var(--dim); font-size: 11.5px; margin-bottom: 18px;">
+            Post-review confirms ~300 achromatic figures standing around the farmhouse staring upward while the subject reported seeing nothing. Mirror returned to a reflective surface; SCP-093 relinquished. Returned newspaper fragments filed as █████.
+          </p>
+          <div class="modal-actions">${actionsHtml}</div>
+        </div>
+      </div>
+    `;
+    this.modalEl.querySelector('#end-hub')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onReturnToHub();
+    });
+    this.modalEl.querySelector('#end-leave')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onLeaveLobby();
+    });
+    this.modalEl.querySelector('#end-title')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onReturnToTitle();
     });
   }
 

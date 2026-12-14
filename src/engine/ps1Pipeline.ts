@@ -50,6 +50,7 @@ export class PS1Pipeline {
         uGlitch: { value: 0.0 },
         uFlash: { value: 0.0 },
         uBlueGrade: { value: 0.0 },
+        uGreenGrade: { value: 0.0 },
         uFade: { value: 0.0 },
         uExposure: { value: 1.08 },
       },
@@ -72,6 +73,7 @@ export class PS1Pipeline {
         uniform float uGlitch;
         uniform float uFlash;
         uniform float uBlueGrade;
+        uniform float uGreenGrade;
         uniform float uFade;
         uniform float uExposure;
         varying vec2 vUv;
@@ -194,9 +196,16 @@ export class PS1Pipeline {
           srgb = clamp((srgb - 0.01) * 1.02, 0.0, 1.0);
           float luma = dot(srgb, vec3(0.299, 0.587, 0.114));
 
-          // Subtle shadow cool-slate magnetic tape look + canon Blue Test cerulean tinge
+          // Subtle shadow cool-slate magnetic tape look + canon Blue cerulean / Green verdant tinge
           vec3 coldShadow = mix(vec3(0.95, 0.99, 1.04), vec3(0.82, 0.96, 1.18), uBlueGrade);
+          coldShadow = mix(coldShadow, vec3(0.84, 1.12, 0.88), uGreenGrade);
           srgb *= mix(coldShadow, vec3(1.01, 1.01, 1.0), smoothstep(0.14, 0.82, luma));
+          if (uGreenGrade > 0.005) {
+            // Canon Green Test: deeper greens + subtle green tinge while preserving normal object colors underneath!
+            float greenDominance = clamp((srgb.g - max(srgb.r, srgb.b)) * 2.4, 0.0, 1.0);
+            vec3 deeperGreen = vec3(srgb.r * 0.95, min(1.0, srgb.g * (1.05 + greenDominance * 0.14) + 0.008), srgb.b * 0.94);
+            srgb = mix(srgb, deeperGreen, uGreenGrade * 0.58);
+          }
 
           // Dread desaturation + cold sickly contrast shift
           if (dread > 0.005 || glitch > 0.005) {
@@ -298,11 +307,12 @@ export class PS1Pipeline {
     this.rebuildRT();
   }
 
-  public setHorrorState(dread: number, glitch: number, flash = 0, blueGrade = 0): void {
+  public setHorrorState(dread: number, glitch: number, flash = 0, blueGrade = 0, greenGrade = 0): void {
     this.postMat.uniforms.uDread.value = THREE.MathUtils.clamp(dread, 0, 1);
     this.postMat.uniforms.uGlitch.value = THREE.MathUtils.clamp(glitch, 0, 1);
     this.postMat.uniforms.uFlash.value = THREE.MathUtils.clamp(flash, 0, 1);
     this.postMat.uniforms.uBlueGrade.value = THREE.MathUtils.clamp(blueGrade, 0, 1);
+    this.postMat.uniforms.uGreenGrade.value = THREE.MathUtils.clamp(greenGrade, 0, 1);
   }
 
   public setFade(amount: number): void {

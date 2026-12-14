@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AudioEngine } from '../engine/audio';
 import { GameSettings } from '../engine/settings';
+import { GameArea } from './protocol';
 
 export type MicState = 'idle' | 'ready' | 'denied' | 'unavailable';
 
@@ -276,10 +277,10 @@ export class VoiceAudioManager {
 
   public update(
     listenerPos: THREE.Vector3,
-    listenerArea: 'hub' | 'blue',
+    listenerArea: GameArea,
     listenerUnderground: boolean,
     listenerSpectating: boolean,
-    getRemoteInfo: (peerId: string) => { pos: THREE.Vector3; area: 'hub' | 'blue'; underground: boolean } | null
+    getRemoteInfo: (peerId: string) => { pos: THREE.Vector3; area: GameArea; underground: boolean } | null
   ): void {
     // 1. Detect local voice activity
     if (this.isTransmitting() && this.localAnalyser && this.localAnalyserData) {

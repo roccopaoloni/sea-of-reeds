@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { loadGLBModel } from '../engine/assetLoader';
-import { PlayerPose } from '../net/protocol';
+import { GameArea, PlayerPose } from '../net/protocol';
 
 /**
  * 3D remote teammate avatar built from the locked 1974 Masked Field Explorer (`public/models/player.glb`).
@@ -17,7 +17,7 @@ export class RemotePlayerAvatar {
   public currentPos = new THREE.Vector3();
   public currentYaw = 0;
   public currentPitch = 0;
-  public currentArea: 'hub' | 'blue' = 'hub';
+  public currentArea: GameArea = 'hub';
   public underground = false;
   public alive = true;
   public extracted = false;
@@ -210,7 +210,7 @@ export class RemotePlayerAvatar {
     this.lanternSpot.intensity = this.lanternOn ? 8.2 : 0.0;
   }
 
-  public update(dt: number, elapsed: number, viewerArea: 'hub' | 'blue', camera: THREE.Camera, isVoiceSpeaking: boolean): void {
+  public update(dt: number, elapsed: number, viewerArea: GameArea, camera: THREE.Camera, isVoiceSpeaking: boolean): void {
     const visible = this.hasPose && this.alive && !this.extracted && this.currentArea === viewerArea;
     this.root.visible = visible;
     if (!visible) {

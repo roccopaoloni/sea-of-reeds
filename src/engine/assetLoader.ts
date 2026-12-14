@@ -12,8 +12,8 @@ export function enforcePS1Materials(root: THREE.Object3D): void {
     mats.forEach((mat) => {
       if (!mat) return;
       const std = mat as THREE.MeshStandardMaterial;
-      // Preserve smooth glossy liquid look on Room 1 amber sludge
-      if (std.name === 'BP_AmberSludge') {
+      // Preserve smooth glossy liquid look on amber sludge materials (Blue Room 1 & Green Ethernet jack)
+      if (std.name === 'BP_AmberSludge' || std.name === 'G_AmberSludge') {
         (['map', 'roughnessMap', 'normalMap'] as const).forEach((slot) => {
           const tex = std[slot];
           if (tex) {

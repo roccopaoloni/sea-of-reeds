@@ -716,6 +716,65 @@ export class AudioEngine {
     src.start(now);
   }
 
+  /** Eerie 1950s 'Faithful OS' retro two-tone standby bell chime */
+  public playFaithfulOSChime(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const notes = [587.33, 440.0, 329.63]; // D5 -> A4 -> E4 hollow liturgical triad
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * 0.24;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.16, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 1.05);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(t0);
+      osc.stop(t0 + 1.1);
+    });
+  }
+
+  /** Colossal low-frequency groaning vibration (canon Green Test egress) */
+  public playSubterraneanGroan(durationSec = 4.6): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const oscA = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscA.frequency.setValueAtTime(46, now);
+    oscA.frequency.linearRampToValueAtTime(34, now + durationSec * 0.65);
+    oscA.frequency.exponentialRampToValueAtTime(22, now + durationSec);
+
+    const oscB = ctx.createOscillator();
+    oscB.type = 'sine';
+    oscB.frequency.setValueAtTime(69, now);
+    oscB.frequency.linearRampToValueAtTime(50, now + durationSec);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(160, now);
+    lp.frequency.linearRampToValueAtTime(88, now + durationSec);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.65, now + 0.55);
+    g.gain.setValueAtTime(0.60, now + durationSec * 0.62);
+    g.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+
+    oscA.connect(lp);
+    oscB.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxGain);
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + durationSec + 0.1);
+    oscB.stop(now + durationSec + 0.1);
+  }
+
   public updateListener(camera: THREE.Camera): void {
     if (!this.ctx) return;
     const listener = this.ctx.listener;

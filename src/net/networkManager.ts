@@ -11,6 +11,8 @@ import {
   BlueWorldSnapshot,
   GameArea,
   GiantSyncEvent,
+  GreenActionPayload,
+  GreenWorldSnapshot,
   LobbyPlayerInfo,
   LobbySnapshot,
   NetMessage,
@@ -29,15 +31,19 @@ export interface NetworkCallbacks {
   onHubMirrorSequence: (placerId: string, color: DiscColor) => void;
   onHubMirrorRejected: (requiredColor: DiscColor, stageNumber: number) => void;
   onEnterBlue: (crossingColor: DiscColor) => void;
+  onEnterGreen: (crossingColor: DiscColor) => void;
   onEnterHub: (lobby: LobbySnapshot) => void;
   onRetryReturnSprint: (lobby: LobbySnapshot) => void;
   onBlueAction: (payload: BlueActionPayload) => void;
   onBlueSnapshot: (state: BlueWorldSnapshot) => void;
+  onGreenAction: (payload: GreenActionPayload) => void;
+  onGreenSnapshot: (state: GreenWorldSnapshot) => void;
   onGiantEvent: (event: GiantSyncEvent) => void;
   onGiantPose: (pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number) => void;
   onPeerDisconnected: (peerId: string) => void;
   onHostDisconnected: (reason: string) => void;
   getBlueSnapshotForJoiner: () => BlueWorldSnapshot | undefined;
+  getGreenSnapshotForJoiner: () => GreenWorldSnapshot | undefined;
 }
 
 export function generateRoomCode(): string {
@@ -226,6 +232,9 @@ export class NetworkManager {
             this.cb.onLobbyUpdated(msg.lobby);
             if (msg.blueState) {
               this.cb.onBlueSnapshot(msg.blueState);
+            }
+            if (msg.greenState) {
+              this.cb.onGreenSnapshot(msg.greenState);
             }
             resolve(msg.lobby);
             return;
@@ -417,7 +426,7 @@ export class NetworkManager {
           id: peerId,
           slot: this.allocateSlot(this.lobby.players),
           color: assignedColor,
-          hasDisc: this.lobby.activeArea === 'blue',
+          hasDisc: this.lobby.activeArea !== 'hub',
           alive: true,
           extracted: false,
           isHost: false,
@@ -425,11 +434,13 @@ export class NetworkManager {
         this.lobby.players.push(newPlayer);
 
         const blueState = this.lobby.activeArea === 'blue' ? this.cb.getBlueSnapshotForJoiner() : undefined;
+        const greenState = this.lobby.activeArea === 'green' ? this.cb.getGreenSnapshotForJoiner() : undefined;
         conn.send({
           type: 'welcome',
           yourId: peerId,
           lobby: this.lobby,
           blueState,
+          greenState,
         } satisfies NetMessage);
 
         this.broadcastLobbyState();
@@ -460,6 +471,12 @@ export class NetworkManager {
       case 'blue_action': {
         const payload: BlueActionPayload = { ...msg.payload, actorId: conn.peer };
         this.handleHostBlueAction(payload);
+        break;
+      }
+
+      case 'green_action': {
+        const payload: GreenActionPayload = { ...msg.payload, actorId: conn.peer };
+        this.handleHostGreenAction(payload);
         break;
       }
 
@@ -507,6 +524,16 @@ export class NetworkManager {
         this.cb.onEnterBlue(msg.crossingColor);
         break;
 
+      case 'enter_green':
+        if (this.lobby) {
+          this.lobby.activeArea = 'green';
+          this.lobby.crossingColor = msg.crossingColor;
+          this.lobby.mirrorPlacerId = null;
+          this.lobby.mirrorPlaceColor = null;
+        }
+        this.cb.onEnterGreen(msg.crossingColor);
+        break;
+
       case 'enter_hub':
         this.lobby = msg.lobby;
         this.syncVoiceMesh();
@@ -524,6 +551,14 @@ export class NetworkManager {
 
       case 'blue_snapshot':
         this.cb.onBlueSnapshot(msg.state);
+        break;
+
+      case 'green_action':
+        this.cb.onGreenAction(msg.payload);
+        break;
+
+      case 'green_snapshot':
+        this.cb.onGreenSnapshot(msg.state);
         break;
 
       case 'giant_event':
@@ -634,6 +669,22 @@ export class NetworkManager {
     this.cb.onEnterBlue(crossingColor);
   }
 
+  public hostCommitEnterGreen(crossingColor: DiscColor): void {
+    if (!this.isHost() || !this.lobby) return;
+    this.lobby.activeArea = 'green';
+    this.lobby.crossingColor = crossingColor;
+    this.lobby.mirrorPlacerId = null;
+    this.lobby.mirrorPlaceColor = null;
+    for (const p of this.lobby.players) {
+      p.hasDisc = true;
+      p.alive = true;
+      p.extracted = false;
+    }
+    this.broadcastLobbyState();
+    this.broadcast({ type: 'enter_green', crossingColor });
+    this.cb.onEnterGreen(crossingColor);
+  }
+
   public hostReturnToHub(advanceCanonStage: boolean): void {
     if (!this.isHost() || !this.lobby) return;
     if (advanceCanonStage) {
@@ -690,6 +741,29 @@ export class NetworkManager {
     }
     this.broadcast({ type: 'blue_action', payload });
     this.cb.onBlueAction(payload);
+  }
+
+  public sendGreenAction(payload: Omit<GreenActionPayload, 'actorId'>): void {
+    if (!this.isOnline()) return;
+    const full: GreenActionPayload = { ...payload, actorId: this.myId };
+    if (this.isHost()) {
+      this.handleHostGreenAction(full);
+    } else {
+      this.sendToHost({ type: 'green_action', payload: full });
+    }
+  }
+
+  private handleHostGreenAction(payload: GreenActionPayload): void {
+    if (!this.lobby) return;
+    if (payload.action === 'player_extracted') {
+      const p = this.lobby.players.find((pl) => pl.id === payload.actorId);
+      if (p && p.alive && !p.extracted) {
+        p.extracted = true;
+        this.broadcastLobbyState();
+      }
+    }
+    this.broadcast({ type: 'green_action', payload });
+    this.cb.onGreenAction(payload);
   }
 
   public hostMarkPlayerKilled(peerId: string): void {

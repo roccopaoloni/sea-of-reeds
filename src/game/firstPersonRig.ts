@@ -320,8 +320,9 @@ export class FirstPersonRig {
     const bobMul = headBobEnabled ? (moveSpeedRatio > 0.05 ? 1.0 : 0.15) : 0.1;
     const bx = Math.cos(this.bobPhase * 0.5) * 0.01 * bobMul;
     const by = Math.abs(Math.sin(this.bobPhase * 0.5)) * 0.011 * bobMul;
-    const tremX = nervousTremor > 0.01 ? (Math.random() - 0.5) * 0.0045 * nervousTremor : 0;
-    const tremY = nervousTremor > 0.01 ? (Math.random() - 0.5) * 0.0045 * nervousTremor : 0;
+    const tremScale = this.pistolDrawn ? 0.0085 : 0.0045;
+    const tremX = nervousTremor > 0.01 ? (Math.random() - 0.5) * tremScale * nervousTremor : 0;
+    const tremY = nervousTremor > 0.01 ? (Math.random() - 0.5) * tremScale * nervousTremor : 0;
 
     this.lanternGroup.position.set(0.27 + this.swayX + bx + tremX, -0.26 + this.swayY - by + tremY, -0.44);
 

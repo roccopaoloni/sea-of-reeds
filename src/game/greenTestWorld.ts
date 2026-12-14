@@ -1,0 +1,2018 @@
+import * as THREE from 'three';
+import { DISC_COLORS } from '../content/intake';
+import { loadGLBModel } from '../engine/assetLoader';
+import { GreenActionType, GreenWorldSnapshot } from '../net/protocol';
+import { BoxCollider, makeBoxFromCenter } from './collision';
+import { Interactable } from './interactable';
+import { BluePS1Textures, createBluePS1Textures } from './ps1Textures';
+
+export type GreenZone = 'exterior' | 'cellar' | 'bunker' | 'house1' | 'house2';
+
+export const GREEN_SPAWN_POS = new THREE.Vector3(0, 0, 26);
+export const GREEN_CELLAR_Y = -3.4;
+export const GREEN_BUNKER_Y = -14.5;
+export const GREEN_HOUSE1_Y = 0.2;
+export const GREEN_HOUSE2_Y = 3.4;
+
+/**
+ * Vast rolling abandoned farmland heightfield.
+ * Flat around the farmhouse footprint (X in [10..31], Z in [-23..-1.5])
+ * with plowed tilled soil furrows in the dead abandoned field (X in [-26..9], Z in [-18..22]).
+ */
+export function greenTerrainHeight(x: number, z: number): number {
+  const dxHouse = Math.max(0, 10.5 - x, x - 31.0);
+  const dzHouse = Math.max(0, -23.0 - z, z - -1.5);
+  const dHouse = Math.hypot(dxHouse, dzHouse);
+  const houseFlat = THREE.MathUtils.smoothstep(dHouse, 0.0, 6.5);
+
+  let furrow = 0;
+  if (x > -26.5 && x < 9.5 && z > -18.5 && z < 21.5) {
+    const fx = Math.min(x - -26.5, 9.5 - x, 3.0) / 3.0;
+    const fz = Math.min(z - -18.5, 21.5 - z, 3.0) / 3.0;
+    furrow = 0.09 * Math.sin(z * 2.15) * fx * fz;
+  }
+
+  const swell =
+    0.85 * Math.sin(x * 0.013 + 0.5) * Math.cos(z * 0.011 - 0.3) +
+    0.38 * Math.sin(x * 0.032 - z * 0.025 + 1.2) +
+    0.14 * Math.cos(x * 0.068 + z * 0.052);
+
+  const dMirror = Math.hypot(x, z - 26.0);
+  const mirrorFlat = THREE.MathUtils.smoothstep(dMirror, 3.5, 11.5);
+
+  return (swell * mirrorFlat + furrow) * houseFlat;
+}
+
+export interface GreenTestCallbacks {
+  onHatchOpen: () => void;
+  onDescendBunker: () => void;
+  onTakeDiary: () => void;
+  onTakeClippings: () => void;
+  onInspectRevolver: () => void;
+  onInspectEthernet: () => void;
+  onNeedEthernetFirst: () => void;
+  onTunnelFigureScare: () => void;
+  onAscendBunker: () => void;
+  onUncleanStealthStart: () => void;
+  onUncleanStealthWarning: () => void;
+  onUncleanStealthComplete: () => void;
+  onKitchenHatchLocked: () => void;
+  onKitchenHatchClimb: (direction: 'up' | 'down') => void;
+  onInspectFridge: () => void;
+  onLaptopOpen: () => void;
+  onLaptopPowerOff: () => void;
+  onLaptopStuckPull: () => void;
+  onInspectNailedDoor: () => void;
+  onOpenMasterDoor: () => void;
+  onOpenChildrenDoor: () => void;
+  onInspectDumbwaiter: () => void;
+  onInspectJewelry: () => void;
+  onWipeWindowReveal300: () => void;
+  onGroaningVibration: () => void;
+  onReturnTooEarly: () => void;
+  onReturnThroughRift: () => void;
+  onNetworkAction?: (action: GreenActionType) => void;
+}
+
+interface CrawlingTorsoRig {
+  root: THREE.Group;
+  head: THREE.Object3D | null;
+  armLU: THREE.Object3D | null;
+  armLF: THREE.Object3D | null;
+  armRU: THREE.Object3D | null;
+  armRF: THREE.Object3D | null;
+  baseX: number;
+  baseZ: number;
+  phaseOffset: number;
+  speed: number;
+  scale: number;
+  armLFBasePos: THREE.Vector3;
+  armRFBasePos: THREE.Vector3;
+}
+
+interface AnimatedPivot {
+  obj: THREE.Object3D | null;
+  axis: 'x' | 'y' | 'z';
+  current: number;
+  target: number;
+  speed: number;
+  baseRot: THREE.Euler;
+}
+
+/**
+ * Canon SCP-093 Green Test World (Act 1 — "The Farmhouse"):
+ * Unifies Blender 5.3 authored architecture/props (green_farmhouse.glb, green_props.glb,
+ * green_unclean_torso.glb) with Blue Test's signature shaders & atmospheric craft:
+ * - Vast 1200m verdant farmland with vertex-colored dead tilled soil + 24,000 swaying emerald reed tufts
+ * - Dynamic storm sky dome anchored to camera + exponential green horizon fog
+ * - Custom Mist-Shroud Shader on TWO Blender-sculpted colossal crawling torso Unclean with elastic arms
+ * - 300 smooth organic ink-charcoal achromatic Watchers (Lathe coat + curved arms + gaunt head)
+ * - Volumetric Fresnel light shafts, flickering cellar bulb, warm bunker desk pool & 160 floating dust motes
+ */
+export class GreenTestWorld {
+  public readonly scene = new THREE.Scene();
+  public readonly exteriorColliders: BoxCollider[] = [];
+  public readonly cellarColliders: BoxCollider[] = [];
+  public readonly bunkerColliders: BoxCollider[] = [];
+  public readonly house1Colliders: BoxCollider[] = [];
+  public readonly house2Colliders: BoxCollider[] = [];
+  public readonly interactables: Interactable[] = [];
+
+  public readonly spawnPos: THREE.Vector3;
+  public readonly spawnYaw = 0;
+
+  private tex: BluePS1Textures;
+  private cb: GreenTestCallbacks;
+  private loaded = false;
+
+  // Atmosphere & Lighting (Blue-parity verdant palette)
+  private surfaceFogColor = new THREE.Color(0x2e5938);
+  private interiorFogColor = new THREE.Color(0x040805);
+  private bunkerFogColor = new THREE.Color(0x09110b);
+  private fog: THREE.FogExp2;
+  private hemi: THREE.HemisphereLight;
+  private sun: THREE.DirectionalLight;
+  private skyDome: THREE.Mesh;
+  private grassMat: THREE.ShaderMaterial | null = null;
+  private uncleanMistMat: THREE.ShaderMaterial | null = null;
+
+  // Floating atmospheric dust motes & volumetric cones
+  private dustPoints: THREE.Points | null = null;
+  private dustBasePositions: Float32Array | null = null;
+  private cellarFlickerLight: THREE.PointLight | null = null;
+  private windowBeamMat: THREE.ShaderMaterial | null = null;
+  private bunkerDeskLight: THREE.PointLight | null = null;
+
+  // Loaded Blender scene roots & named animated nodes
+  private bunkerHatchPivot: AnimatedPivot = { obj: null, axis: 'x', current: 0, target: 0, speed: 2.2, baseRot: new THREE.Euler() };
+  private kitchenHatchPivot: AnimatedPivot = { obj: null, axis: 'x', current: 0, target: 0, speed: 1.8, baseRot: new THREE.Euler() };
+  private masterDoorPivot: AnimatedPivot = { obj: null, axis: 'y', current: 0, target: 0, speed: 2.8, baseRot: new THREE.Euler() };
+  private kidsDoorPivot: AnimatedPivot = { obj: null, axis: 'y', current: 0, target: 0, speed: 2.8, baseRot: new THREE.Euler() };
+  private laptopLidObj: THREE.Object3D | null = null;
+  private laptopScrObj: THREE.Object3D | null = null;
+  private laptopBaseObj: THREE.Object3D | null = null;
+  private reclinerCushionObj: THREE.Object3D | null = null;
+  private laptopLidBaseQuat = new THREE.Quaternion();
+  private laptopScrBaseQuat = new THREE.Quaternion();
+  private laptopOpenBlend = 0;
+  private laptopTargetOpen = 0;
+  private laptopLiftTimer = 0;
+  private laptopScreenTimer = -1;
+  private laptopBaseOriginY = 0;
+  private laptopLidOriginY = 0;
+  private laptopScrOriginY = 0;
+  private cushionOriginY = 0;
+  private laptopScreenMat: THREE.MeshStandardMaterial | null = null;
+  private laptopGlowLight: THREE.PointLight;
+  private cellarLamp1: THREE.Object3D | null = null;
+  private cellarLamp2: THREE.Object3D | null = null;
+  private cellarLamp1BaseX = 0;
+  private cellarLamp2BaseX = 0;
+  private bookMesh: THREE.Object3D | null = null;
+  private clippingsMesh: THREE.Object3D | null = null;
+  private dustyWindowMesh: THREE.Object3D | null = null;
+
+  // Dynamic world props
+  private entryRiftMesh: THREE.Mesh | null = null;
+  private entryRiftGlow: THREE.PointLight | null = null;
+  private bunkerTetherDrop: THREE.Mesh | null = null;
+  private tunnelPeeringFigure: THREE.Group;
+  private tunnelVoidLight: THREE.PointLight;
+  private tunnelFigureTimer = -1;
+  private tunnelFigureWithdrawing = false;
+
+  // Two Colossal Mist-Shrouded Crawling Torso Unclean
+  private torsoRigs: CrawlingTorsoRig[] = [];
+  private uncleanGroup = new THREE.Group();
+  public uncleanStealthActive = false;
+  public uncleanStealthCompleted = false;
+  public uncleanStealthProgress = 0; // 0..1 over ~36 seconds
+  private uncleanWarningCooldown = 0;
+  private uncleanAlertLook = 0;
+
+  // ~300 Smooth Organic Achromatic Watchers around the farmhouse (Blue-parity quality in InstancedMesh!)
+  private crowdGroup = new THREE.Group();
+  private crowdBodyInst: THREE.InstancedMesh | null = null;
+  private crowdArmLInst: THREE.InstancedMesh | null = null;
+  private crowdArmRInst: THREE.InstancedMesh | null = null;
+  private crowdHeadInst: THREE.InstancedMesh | null = null;
+  private crowdData: Array<{ x: number; y: number; z: number; yaw: number; scale: number; roll: number }> = [];
+  private crowdDummy = new THREE.Object3D();
+
+  // Story progression state flags
+  public hatchOpened = false;
+  public bunkerEntered = false;
+  public diaryTaken = false;
+  public clippingsTaken = false;
+  public revolverInspected = false;
+  public ethernetInspected = false;
+  public tunnelFigureSeen = false;
+  public hatchClosedAfterBunker = false;
+  public kitchenHatchOpened = false;
+  public fridgeInspected = false;
+  public laptopState: 'closed' | 'booting' | 'dead' | 'stuck' = 'closed';
+  public nailedDoorInspected = false;
+  public masterDoorOpened = false;
+  public kidsDoorOpened = false;
+  public dumbwaiterInspected = false;
+  public jewelryInspected = false;
+  public windowWiped = false;
+  public crowdRevealed = false;
+  public groanTriggered = false;
+
+  constructor(cb: GreenTestCallbacks) {
+    this.cb = cb;
+    this.tex = createBluePS1Textures();
+    const sy = greenTerrainHeight(GREEN_SPAWN_POS.x, GREEN_SPAWN_POS.z);
+    this.spawnPos = new THREE.Vector3(GREEN_SPAWN_POS.x, sy, GREEN_SPAWN_POS.z);
+
+    this.fog = new THREE.FogExp2(0x2e5938, 0.0128);
+    this.scene.fog = this.fog;
+    this.scene.background = this.surfaceFogColor.clone();
+
+    // Rich deep green world lighting with natural color separation underneath the green tinge
+    this.hemi = new THREE.HemisphereLight(0x96d6a2, 0x203224, 1.22);
+    this.scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0xd2ebd0, 1.68);
+    this.sun.position.set(-48, 32, 24);
+    this.scene.add(this.sun);
+
+    this.skyDome = this.buildGreenSkyDome();
+    this.scene.add(this.skyDome);
+
+    this.buildVastVerdantFarmland();
+    this.buildTetherAndRift();
+    this.buildChiaroscuroInteriorLights();
+    this.buildAtmosphericDust();
+
+    this.laptopGlowLight = new THREE.PointLight(0x4aff7e, 0.0, 4.5, 1.9);
+    this.laptopGlowLight.position.set(18.5, 1.05, -15.0);
+    this.scene.add(this.laptopGlowLight);
+
+    this.tunnelPeeringFigure = this.buildTunnelPeeringFigure();
+    this.tunnelPeeringFigure.visible = false;
+    this.scene.add(this.tunnelPeeringFigure);
+
+    this.tunnelVoidLight = new THREE.PointLight(0xa8e0b8, 0.0, 9.5, 1.7);
+    this.tunnelVoidLight.position.set(20.5, -4.4, -14.5);
+    this.scene.add(this.tunnelVoidLight);
+
+    this.uncleanGroup.visible = false;
+    this.scene.add(this.uncleanGroup);
+
+    this.build300StaringCrowd();
+    this.crowdGroup.visible = false;
+    this.scene.add(this.crowdGroup);
+
+    this.setupColliders();
+    this.setupInteractables();
+  }
+
+  public async load(): Promise<void> {
+    if (this.loaded) return;
+    this.loaded = true;
+
+    const [farmhouse, props, torsoProto] = await Promise.all([
+      loadGLBModel('./models/green_farmhouse.glb', false),
+      loadGLBModel('./models/green_props.glb', false),
+      loadGLBModel('./models/green_unclean_torso.glb', false),
+    ]);
+
+    this.scene.add(farmhouse);
+    this.scene.add(props);
+
+    const bindPivot = (name: string, pivot: AnimatedPivot, axis: 'x' | 'y' | 'z', speed: number) => {
+      const obj = farmhouse.getObjectByName(name) ?? null;
+      pivot.obj = obj;
+      pivot.axis = axis;
+      pivot.speed = speed;
+      if (obj) {
+        pivot.baseRot.copy(obj.rotation);
+      }
+    };
+
+    bindPivot('G_BunkerHatchLid', this.bunkerHatchPivot, 'x', 2.2);
+    bindPivot('G_KitchenFloorHatch', this.kitchenHatchPivot, 'x', 1.8);
+    bindPivot('G_DoorMaster', this.masterDoorPivot, 'y', 2.8);
+    bindPivot('G_DoorChildren', this.kidsDoorPivot, 'y', 2.8);
+
+    this.laptopLidObj = farmhouse.getObjectByName('G_LaptopLid') ?? null;
+    this.laptopScrObj = farmhouse.getObjectByName('G_LaptopScreen') ?? null;
+    this.laptopBaseObj = farmhouse.getObjectByName('G_LaptopBase') ?? null;
+    this.reclinerCushionObj = farmhouse.getObjectByName('G_ReclinerCushion') ?? null;
+
+    if (this.laptopBaseObj) this.laptopBaseOriginY = this.laptopBaseObj.position.y;
+    if (this.laptopLidObj) {
+      this.laptopLidOriginY = this.laptopLidObj.position.y;
+      this.laptopLidBaseQuat.copy(this.laptopLidObj.quaternion);
+    }
+    if (this.laptopScrObj) {
+      this.laptopScrOriginY = this.laptopScrObj.position.y;
+      this.laptopScrBaseQuat.copy(this.laptopScrObj.quaternion);
+      this.laptopScrObj.traverse((c) => {
+        const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (m && m.isMeshStandardMaterial) {
+          this.laptopScreenMat = m;
+          m.emissiveIntensity = 0.0;
+          m.color.setHex(0x161c17);
+        }
+      });
+    }
+    if (this.reclinerCushionObj) this.cushionOriginY = this.reclinerCushionObj.position.y;
+
+    this.cellarLamp1 = farmhouse.getObjectByName('G_CellarLamp1') ?? null;
+    this.cellarLamp2 = farmhouse.getObjectByName('G_CellarLamp2') ?? null;
+    if (this.cellarLamp1) this.cellarLamp1BaseX = this.cellarLamp1.position.x;
+    if (this.cellarLamp2) this.cellarLamp2BaseX = this.cellarLamp2.position.x;
+
+    this.bookMesh = farmhouse.getObjectByName('G_BoundBook') ?? null;
+    this.clippingsMesh = farmhouse.getObjectByName('G_NewspaperClippings') ?? null;
+    this.dustyWindowMesh = farmhouse.getObjectByName('G_DustyWindowGlass') ?? null;
+
+    this.buildTwoCrawlingUnclean(torsoProto);
+  }
+
+  private buildGreenSkyDome(): THREE.Mesh {
+    // Exact Blue sky dome architecture adapted for verdant storm overcast + uThreat darkening!
+    const mat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uFogColor: { value: this.surfaceFogColor.clone() },
+        uThreat: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uThreat;
+        void main() {
+          float h = clamp(vDir.y, 0.0, 1.0);
+          vec3 horizon = uFogColor;
+          vec3 mid = uFogColor * mix(vec3(0.54, 0.72, 0.56), vec3(0.32, 0.48, 0.34), uThreat);
+          vec3 zenith = uFogColor * mix(vec3(0.14, 0.28, 0.16), vec3(0.06, 0.14, 0.08), uThreat);
+          vec3 col = mix(horizon, mid, smoothstep(0.0, 0.26, h));
+          col = mix(col, zenith, smoothstep(0.22, 0.86, h));
+          float c1 = sin(vDir.x * 5.2 + uTime * 0.018) * cos(vDir.z * 6.4 - uTime * 0.014);
+          float c2 = sin(vDir.x * 13.0 - vDir.z * 11.0 + uTime * 0.03);
+          float cloud = c1 * 0.65 + c2 * 0.35;
+          col *= 1.0 + cloud * 0.11 * smoothstep(0.05, 0.52, h);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    return new THREE.Mesh(new THREE.SphereGeometry(520, 24, 14), mat);
+  }
+
+  private buildAtmosphericDust(): void {
+    // Exact Blue dust mote sprite & drifting system for the dusty 1950s farmhouse, cellar & bunker!
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(8, 8, 0.5, 8, 8, 7.5);
+    g.addColorStop(0, 'rgba(215, 238, 218, 0.85)');
+    g.addColorStop(0.45, 'rgba(185, 215, 188, 0.28)');
+    g.addColorStop(1, 'rgba(185, 215, 188, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 16, 16);
+    const moteTex = new THREE.CanvasTexture(c);
+
+    const count = 160;
+    const pos = new Float32Array(count * 3);
+    let seed = 8841;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < count; i++) {
+      let x = (rnd() - 0.5) * 16;
+      let z = (rnd() - 0.5) * 16;
+      if (Math.hypot(x, z) < 2.2) {
+        x = x >= 0 ? x + 2.2 : x - 2.2;
+      }
+      pos[i * 3] = x;
+      pos[i * 3 + 1] = rnd() * 3.0 - 0.6;
+      pos[i * 3 + 2] = z;
+    }
+    this.dustBasePositions = new Float32Array(pos);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      map: moteTex,
+      color: 0xc2dec4,
+      size: 0.04,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: true,
+    });
+    this.dustPoints = new THREE.Points(geo, mat);
+    this.dustPoints.frustumCulled = false;
+    this.scene.add(this.dustPoints);
+  }
+
+  private buildVolumetricCone(
+    colorHex: number,
+    baseOpacity: number,
+    radius: number,
+    height: number,
+    pos: THREE.Vector3,
+    rot?: THREE.Euler
+  ): THREE.ShaderMaterial {
+    // Exact Fresnel additive volumetric light beam shader from Blue's bunker corridor!
+    const geo = new THREE.ConeGeometry(radius, height, 16, 1, true);
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uOpacity: { value: baseOpacity },
+        uColor: { value: new THREE.Color(colorHex) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormalView = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform float uOpacity;
+        uniform vec3 uColor;
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        void main() {
+          float vert = smoothstep(0.0, 0.65, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+          float fres = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.2);
+          gl_FragColor = vec4(uColor, vert * fres * uOpacity);
+        }
+      `,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    if (rot) mesh.rotation.copy(rot);
+    this.scene.add(mesh);
+    return mat;
+  }
+
+  private buildVastVerdantFarmland(): void {
+    // Vast 1200m x 1200m rolling farmland (exact scale & vertex-color blend language as Blue!)
+    const size = 1200;
+    const segs = 160;
+    const rawGeo = new THREE.PlaneGeometry(size, size, segs, segs);
+    rawGeo.rotateX(-Math.PI / 2);
+
+    const pos = rawGeo.attributes.position as THREE.BufferAttribute;
+    const uv = rawGeo.attributes.uv as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      pos.setY(i, greenTerrainHeight(vx, vz));
+
+      // Blend dead dark barren tilled soil inside the abandoned field -> deep verdant meadow outside!
+      const dxTilled = Math.max(0, -26.0 - vx, vx - 9.0);
+      const dzTilled = Math.max(0, -18.0 - vz, vz - 20.0);
+      const dTilled = Math.hypot(dxTilled, dzTilled);
+      const meadowT = THREE.MathUtils.smoothstep(dTilled, 0.0, 6.5);
+
+      // Subtle worn soil track curving along the tether cable toward the shelter entrance
+      let onTrack = 0;
+      if (vz >= -3.0 && vz <= 28.0) {
+        const t = THREE.MathUtils.clamp((28.0 - vz) / 31.0, 0, 1);
+        const pathX = THREE.MathUtils.lerp(0.0, 17.5, t * t);
+        onTrack = Math.exp(-((vx - pathX) ** 2) / 1.4) * 0.24;
+      }
+
+      const furrowDark = meadowT < 0.8 ? (Math.sin(vz * 2.15) * 0.5 + 0.5) * 0.14 * (1.0 - meadowT) : 0;
+      const r = THREE.MathUtils.lerp(0.28, 0.42, meadowT) - furrowDark - onTrack * 0.10;
+      const g = THREE.MathUtils.lerp(0.26, 0.64, meadowT) - furrowDark - onTrack * 0.12;
+      const b = THREE.MathUtils.lerp(0.20, 0.40, meadowT) - furrowDark * 0.7 - onTrack * 0.08;
+      colors[i * 3] = Math.max(0.12, r);
+      colors[i * 3 + 1] = Math.max(0.14, g);
+      colors[i * 3 + 2] = Math.max(0.11, b);
+    }
+
+    // Carve clean yard cutout on coarse 1200m mesh, seamlessly filled by a 0.5m-resolution inner yard mesh below!
+    const idxAttr = rawGeo.index!;
+    const kept: number[] = [];
+    for (let i = 0; i < idxAttr.count; i += 3) {
+      const a = idxAttr.getX(i);
+      const b = idxAttr.getX(i + 1);
+      const c = idxAttr.getX(i + 2);
+      const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+      const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+      const inInnerYard = cx > 11.5 && cx < 30.5 && cz > -22.5 && cz < 0.5;
+      if (!inInnerYard) {
+        kept.push(a, b, c);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', pos);
+    geo.setAttribute('uv', uv);
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setIndex(kept);
+    geo.computeVertexNormals();
+
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: this.tex.plainsGround,
+      vertexColors: true,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    this.scene.add(new THREE.Mesh(geo, groundMat));
+
+    // High-resolution 0.5m inner yard patch around the farmhouse & shelter stairs (ZERO jagged stairwell tears!)
+    const yardW = 28;
+    const yardD = 30;
+    const yardGeoRaw = new THREE.PlaneGeometry(yardW, yardD, 56, 60);
+    yardGeoRaw.rotateX(-Math.PI / 2);
+    yardGeoRaw.translate(21.0, 0.0, -11.0); // X in [7..35], Z in [-26..4]
+    const yPos = yardGeoRaw.attributes.position as THREE.BufferAttribute;
+    const yUv = yardGeoRaw.attributes.uv as THREE.BufferAttribute;
+    const yCols = new Float32Array(yPos.count * 3);
+    for (let i = 0; i < yPos.count; i++) {
+      const vx = yPos.getX(i);
+      const vz = yPos.getZ(i);
+      yPos.setY(i, greenTerrainHeight(vx, vz) + 0.008);
+      yUv.setXY(i, vx / (size / 140), vz / (size / 140));
+      yCols[i * 3] = 0.42;
+      yCols[i * 3 + 1] = 0.62;
+      yCols[i * 3 + 2] = 0.39;
+    }
+    const yIdx = yardGeoRaw.index!;
+    const yKept: number[] = [];
+    for (let i = 0; i < yIdx.count; i += 3) {
+      const a = yIdx.getX(i);
+      const b = yIdx.getX(i + 1);
+      const c = yIdx.getX(i + 2);
+      const cx = (yPos.getX(a) + yPos.getX(b) + yPos.getX(c)) / 3;
+      const cz = (yPos.getZ(a) + yPos.getZ(b) + yPos.getZ(c)) / 3;
+      const inExactStairwell = cx > 16.92 && cx < 19.08 && cz > -6.38 && cz < -2.68;
+      const inExactHouse = cx > 14.32 && cx < 27.68 && cz > -19.68 && cz < -6.32;
+      if (!inExactStairwell && !inExactHouse) {
+        yKept.push(a, b, c);
+      }
+    }
+    const yardGeo = new THREE.BufferGeometry();
+    yardGeo.setAttribute('position', yPos);
+    yardGeo.setAttribute('uv', yUv);
+    yardGeo.setAttribute('color', new THREE.BufferAttribute(yCols, 3));
+    yardGeo.setIndex(yKept);
+    yardGeo.computeVertexNormals();
+    this.scene.add(new THREE.Mesh(yardGeo, groundMat));
+
+    // 24,000 Wind-Swaying Deep Emerald Grass & Reed Tufts (exact Blue shader & cross-card geometry!)
+    // Deliberately absent inside the dead tilled field ("Nothing grows in the tilled land") & parted along the tether!
+    const crossGeo = new THREE.PlaneGeometry(1.14, 0.78);
+    crossGeo.translate(0, 0.36, 0);
+    const g1 = crossGeo.clone();
+    const g2 = crossGeo.clone();
+    g2.rotateY(Math.PI * 0.5);
+    const mergedPos = new Float32Array(g1.attributes.position.array.length + g2.attributes.position.array.length);
+    mergedPos.set(g1.attributes.position.array, 0);
+    mergedPos.set(g2.attributes.position.array, g1.attributes.position.array.length);
+
+    const mergedUv = new Float32Array(g1.attributes.uv.array.length + g2.attributes.uv.array.length);
+    mergedUv.set(g1.attributes.uv.array, 0);
+    mergedUv.set(g2.attributes.uv.array, g1.attributes.uv.array.length);
+
+    const idx1 = g1.index!.array;
+    const idx2 = g2.index!.array;
+    const mergedIdx = new Uint16Array(idx1.length + idx2.length);
+    mergedIdx.set(idx1, 0);
+    for (let i = 0; i < idx2.length; i++) mergedIdx[idx1.length + i] = idx2[i] + 4;
+
+    const tuftGeo = new THREE.BufferGeometry();
+    tuftGeo.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+    tuftGeo.setAttribute('uv', new THREE.BufferAttribute(mergedUv, 2));
+    tuftGeo.setIndex(new THREE.BufferAttribute(mergedIdx, 1));
+
+    this.grassMat = new THREE.ShaderMaterial({
+      transparent: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uMap: { value: this.tex.grassBlade },
+        uTime: { value: 0 },
+        uFogColor: { value: this.surfaceFogColor.clone() },
+        uFogDensity: { value: 0.0128 },
+        uWindBoost: { value: 1.0 },
+      },
+      vertexShader: `
+        uniform float uTime;
+        uniform float uWindBoost;
+        varying vec2 vUv;
+        varying float vFogDepth;
+        varying float vShade;
+        void main() {
+          vUv = uv;
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          float tip = smoothstep(0.05, 0.85, uv.y);
+          float gust = (sin(uTime * 1.45 + worldPos.x * 0.09 + worldPos.z * 0.07) * 0.16
+                      + sin(uTime * 2.9 + worldPos.x * 0.21 - worldPos.z * 0.18) * 0.06) * uWindBoost;
+          worldPos.x += gust * tip;
+          worldPos.z += gust * 0.45 * tip;
+          vShade = 0.54 + 0.46 * uv.y;
+          vec4 mv = viewMatrix * worldPos;
+          vFogDepth = -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        varying vec2 vUv;
+        varying float vFogDepth;
+        varying float vShade;
+        void main() {
+          vec4 texel = texture2D(uMap, vUv);
+          if (texel.a < 0.45) discard;
+          vec3 linTex = pow(texel.rgb, vec3(2.2));
+          // Deep verdant green tint matching SCP-093 Green Test ("All greens are deeper")
+          vec3 grassCol = linTex * vec3(0.40, 0.98, 0.46) * (0.44 + 0.60 * vShade);
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+          vec3 col = mix(grassCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+
+    const count = 24000;
+    const inst = new THREE.InstancedMesh(tuftGeo, this.grassMat, count);
+    inst.frustumCulled = false;
+    const dummy = new THREE.Object3D();
+    let placed = 0;
+    let seed = 9302;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < count * 3 && placed < count; i++) {
+      const rx = -115 + nextRand() * 230;
+      const rz = -125 + nextRand() * 215;
+
+      // Canon: Nothing grows inside the abandoned tilled field!
+      if (rx > -25.5 && rx < 8.5 && rz > -17.5 && rz < 19.5) continue;
+      // Exclude farmhouse hull, porch & cellar shelter steps
+      if (rx > 10.6 && rx < 29.0 && rz > -21.0 && rz < -2.0) continue;
+      // Leave clean parted walking track along the steel tether cable
+      if (rz >= -2.5 && rz <= 29.0) {
+        const t = THREE.MathUtils.clamp((28.0 - rz) / 30.5, 0, 1);
+        const pathX = THREE.MathUtils.lerp(0.0, 17.5, t * t);
+        if (Math.abs(rx - pathX) < 1.15) continue;
+      }
+
+      const ry = greenTerrainHeight(rx, rz);
+      const s = 0.56 + nextRand() * 0.72;
+      dummy.position.set(rx, ry - 0.05, rz);
+      dummy.rotation.set(0, nextRand() * Math.PI, 0);
+      dummy.scale.set(s, s * (0.82 + nextRand() * 0.45), s);
+      dummy.updateMatrix();
+      inst.setMatrixAt(placed++, dummy.matrix);
+    }
+    inst.count = placed;
+    inst.instanceMatrix.needsUpdate = true;
+    this.scene.add(inst);
+
+    // Crooked weathered wooden fence posts + sagging wire framing the west side of the tilled field
+    const postGeo = new THREE.BoxGeometry(0.14, 1.38, 0.14);
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x352e22, roughness: 0.95 });
+    const wirePts: THREE.Vector3[] = [];
+    for (let fz = -24; fz <= 28; fz += 5.2) {
+      const fx = -27.2 + Math.sin(fz * 0.22) * 0.45;
+      const fy = greenTerrainHeight(fx, fz);
+      const m = new THREE.Mesh(postGeo, postMat);
+      m.position.set(fx, fy + 0.62, fz);
+      m.rotation.z = Math.sin(fz * 0.7) * 0.11;
+      this.scene.add(m);
+      wirePts.push(new THREE.Vector3(fx, fy + 0.96, fz));
+    }
+    const wireMat = new THREE.MeshStandardMaterial({ color: 0x222623, roughness: 0.65, metalness: 0.6 });
+    const wireGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wirePts), 48, 0.012, 4, false);
+    this.scene.add(new THREE.Mesh(wireGeo, wireMat));
+  }
+
+  private buildTetherAndRift(): void {
+    const riftY = greenTerrainHeight(0, 28.4) + 1.42;
+    const riftMat = new THREE.ShaderMaterial({
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uUrgent: { value: 0 },
+        uColor: { value: new THREE.Color(DISC_COLORS.green.hex) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uUrgent;
+        uniform vec3 uColor;
+        varying vec2 vUv;
+        void main() {
+          vec2 c = vUv * 2.0 - 1.0;
+          float d = length(vec2(c.x * 1.42, c.y));
+          float edge = smoothstep(1.0, 0.28, d);
+          float ripple = sin(d * 18.0 - uTime * 4.2) * 0.5 + 0.5;
+          vec3 col = mix(uColor * 0.72, vec3(0.92, 1.0, 0.94), ripple * 0.68);
+          float alpha = edge * (0.36 + ripple * 0.26 + uUrgent * 0.34);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    this.entryRiftMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 2.5), riftMat);
+    this.entryRiftMesh.position.set(0, riftY, 28.4);
+    this.scene.add(this.entryRiftMesh);
+
+    this.entryRiftGlow = new THREE.PointLight(0x78e69a, 2.8, 10.5, 1.7);
+    this.entryRiftGlow.position.set(0, riftY, 27.6);
+    this.scene.add(this.entryRiftGlow);
+
+    // High-contrast weathered dark steel tether cable matching Blue Test's crystal-clear wayfinding!
+    const cableMat = new THREE.MeshStandardMaterial({
+      color: 0x222a24,
+      emissive: 0x09140c,
+      emissiveIntensity: 0.42,
+      roughness: 0.45,
+      metalness: 0.38,
+    });
+
+    const cablePts = [
+      new THREE.Vector3(0, riftY - 0.15, 28.35),
+      new THREE.Vector3(0.4, greenTerrainHeight(0.4, 21) + 0.10, 21),
+      new THREE.Vector3(2.8, greenTerrainHeight(2.8, 13) + 0.10, 13),
+      new THREE.Vector3(8.4, greenTerrainHeight(8.4, 5) + 0.10, 5),
+      new THREE.Vector3(15.2, 0.10, -0.6),
+      new THREE.Vector3(18.0, 0.06, -2.7),
+      new THREE.Vector3(18.0, -3.28, -6.5),
+      new THREE.Vector3(19.6, -3.30, -10.8),
+      new THREE.Vector3(20.5, -3.28, -14.2),
+    ];
+    const curve = new THREE.CatmullRomCurve3(cablePts);
+    this.scene.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 96, 0.026, 6, false), cableMat));
+
+    const dropGeo = new THREE.CylinderGeometry(0.022, 0.022, 11.1, 6);
+    this.bunkerTetherDrop = new THREE.Mesh(dropGeo, cableMat);
+    this.bunkerTetherDrop.position.set(20.42, -8.95, -14.42);
+    this.bunkerTetherDrop.visible = false;
+    this.scene.add(this.bunkerTetherDrop);
+  }
+
+  private buildChiaroscuroInteriorLights(): void {
+    // High-contrast chiaroscuro pools inspired by Blue's Room 2 & Hub (dark corners cut by intentional pools!)
+    const addPt = (color: number, intensity: number, dist: number, x: number, y: number, z: number) => {
+      const l = new THREE.PointLight(color, intensity, dist, 1.85);
+      l.position.set(x, y, z);
+      this.scene.add(l);
+      return l;
+    };
+
+    // 1. Cellar: slanted green daylight spill down shelter stairs onto boy's clothes + dim dying cellar bulb!
+    addPt(0x7cd48c, 3.2, 9.5, 18.0, -0.5, -4.6);
+    this.buildVolumetricCone(0x78c884, 0.075, 1.5, 4.4, new THREE.Vector3(18.0, -1.35, -5.2), new THREE.Euler(0.42, 0, 0));
+    this.cellarFlickerLight = addPt(0x98ad8a, 1.55, 9.5, 20.5, -1.35, -14.5);
+
+    // 2. White Concrete Bunker: stark clinical overhead bulb cone + WARM tungsten desk lamp pool (echoing Blue Room 2!)
+    addPt(0xd2f0d8, 4.6, 12.0, 21.0, -11.9, -16.2);
+    this.buildVolumetricCone(0xb2dec0, 0.075, 2.0, 2.8, new THREE.Vector3(21.0, -13.0, -16.2));
+    this.bunkerDeskLight = addPt(0xffb45c, 4.4, 6.8, 24.15, -13.25, -14.35);
+    addPt(0xb8d4be, 1.4, 8.5, 20.5, -8.5, -14.5); // white shaft bounce
+
+    // 3. 1st Floor Kitchen & Living Room: moody dusty 1950s twilight + warm floor lamp pool near recliner!
+    addPt(0x98b89c, 2.7, 11.5, 24.8, 2.5, -11.5);
+    addPt(0xa4bea6, 2.6, 12.0, 17.8, 2.5, -13.0);
+    addPt(0xffcc84, 2.2, 7.2, 16.2, 2.0, -10.8); // warm dusty living-room floor lamp spill
+    addPt(0x7e9e82, 1.5, 8.5, 22.8, 2.6, -17.2);
+
+    // 4. 2nd Floor Hallway, Master Bedroom & Children's Bedroom + Hero Window Sunbeam!
+    addPt(0x88aa8e, 1.9, 9.5, 21.0, 5.6, -12.0);
+    addPt(0xb4b89c, 2.4, 10.0, 25.0, 5.5, -10.6);
+    addPt(0xa2e2ad, 3.8, 12.0, 16.0, 5.35, -11.5);
+    this.windowBeamMat = this.buildVolumetricCone(
+      0x86da94,
+      0.06,
+      1.65,
+      4.2,
+      new THREE.Vector3(16.1, 4.6, -11.5),
+      new THREE.Euler(0, 0, -0.78)
+    );
+  }
+
+  private buildTunnelPeeringFigure(): THREE.Group {
+    // Smooth organic ink-black achromatic humanoid peering straight down the white concrete shaft!
+    const g = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({ color: 0x050606 });
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.175, 18, 14), mat);
+    head.scale.set(0.84, 1.20, 0.90);
+    g.add(head);
+
+    const shoulders = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.30, 0.54, 14), mat);
+    shoulders.position.set(0, 0.16, -0.28);
+    shoulders.rotation.x = Math.PI * 0.42;
+    g.add(shoulders);
+
+    g.position.set(20.5, -3.55, -14.08);
+    return g;
+  }
+
+  private buildTwoCrawlingUnclean(proto: THREE.Group): void {
+    // Apply Blue's exact Mist-Shroud Shader (calibrated to verdant green fog!) to BOTH Blender torso giants!
+    this.uncleanMistMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: true,
+      uniforms: {
+        uFogColor: { value: this.surfaceFogColor.clone() },
+        uGroundY: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec3 vNormalWorld;
+        varying vec3 vWorldPos;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vNormalWorld = normalize(mat3(modelMatrix) * normal);
+          vec4 mv = viewMatrix * wp;
+          vDist = -mv.z;
+          vNormalView = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uFogColor;
+        uniform float uGroundY;
+        varying vec3 vNormalWorld;
+        varying vec3 vWorldPos;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vec3 n = normalize(vNormalWorld);
+          float skyLight = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+          // Deep ominous dark shadow silhouette looming out of the green farmland mist!
+          vec3 bodyCol = mix(vec3(0.003, 0.006, 0.004), vec3(0.015, 0.032, 0.019), skyLight * 0.72);
+          float distMist = clamp(1.0 - exp(-pow(vDist * 0.0112, 1.75)), 0.24, 0.78);
+          float heightFade = smoothstep(0.0, 6.5, vWorldPos.y - uGroundY);
+          float totalMist = clamp(mix(1.0, distMist, heightFade), 0.22, 0.84);
+          vec3 col = mix(bodyCol, uFogColor, totalMist);
+          float alpha = smoothstep(0.0, 2.8, vWorldPos.y - uGroundY) * smoothstep(0.02, 0.22, ndv);
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    // Positioned across the wide-open SOUTH / SOUTH-WEST farmland (BOTH framed together when peeking out the cellar steps!)
+    const configs = [
+      { baseX: -38, baseZ: 46, phaseOffset: 0.0, speed: 1.05, scale: 2.35 },
+      { baseX: -72, baseZ: 60, phaseOffset: 2.1, speed: 0.92, scale: 2.60 },
+    ];
+
+    for (const cfg of configs) {
+      const clone = proto.clone(true);
+      clone.traverse((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        (o as THREE.Mesh).material = this.uncleanMistMat!;
+      });
+
+      const root = new THREE.Group();
+      root.add(clone);
+      root.scale.setScalar(cfg.scale);
+      // Crawling West-to-East across the open South field, slightly angled so featureless faces show at an angle!
+      root.rotation.y = Math.PI * 0.58;
+      root.position.set(cfg.baseX, greenTerrainHeight(cfg.baseX, cfg.baseZ) - 0.5, cfg.baseZ);
+      this.uncleanGroup.add(root);
+
+      const armLU = clone.getObjectByName('ArmLeftUpper') ?? null;
+      const armLF = clone.getObjectByName('ArmLeftForearm') ?? null;
+      const armRU = clone.getObjectByName('ArmRightUpper') ?? null;
+      const armRF = clone.getObjectByName('ArmRightForearm') ?? null;
+      const head = clone.getObjectByName('Head') ?? null;
+
+      this.torsoRigs.push({
+        root,
+        head,
+        armLU,
+        armLF,
+        armRU,
+        armRF,
+        baseX: cfg.baseX,
+        baseZ: cfg.baseZ,
+        phaseOffset: cfg.phaseOffset,
+        speed: cfg.speed,
+        scale: cfg.scale,
+        armLFBasePos: armLF ? armLF.position.clone() : new THREE.Vector3(),
+        armRFBasePos: armRF ? armRF.position.clone() : new THREE.Vector3(),
+      });
+    }
+  }
+
+  private build300StaringCrowd(): void {
+    // Blue-parity smooth organic sculpted achromatic Watchers (20-seg Lathe coat + curved hanging arms + gaunt cranium!)
+    const bodyPoints = [
+      new THREE.Vector2(0.01, 0.0),
+      new THREE.Vector2(0.16, 0.02),
+      new THREE.Vector2(0.175, 0.38),
+      new THREE.Vector2(0.165, 0.78),
+      new THREE.Vector2(0.155, 1.02),
+      new THREE.Vector2(0.215, 1.32),
+      new THREE.Vector2(0.205, 1.44),
+      new THREE.Vector2(0.115, 1.50),
+      new THREE.Vector2(0.068, 1.54),
+      new THREE.Vector2(0.062, 1.60),
+      new THREE.Vector2(0.01, 1.62),
+    ];
+    const bodyGeo = new THREE.LatheGeometry(bodyPoints, 20);
+    bodyGeo.scale(1.0, 1.0, 0.62);
+    bodyGeo.computeVertexNormals();
+
+    const makeArmGeo = (side: -1 | 1) => {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.195, 1.42, 0.0),
+        new THREE.Vector3(side * 0.225, 1.16, 0.02),
+        new THREE.Vector3(side * 0.205, 0.88, 0.045),
+      ]);
+      return new THREE.TubeGeometry(curve, 10, 0.044, 10, false);
+    };
+    const armGeoL = makeArmGeo(-1);
+    const armGeoR = makeArmGeo(1);
+
+    const headGeo = new THREE.SphereGeometry(0.118, 18, 14);
+    headGeo.scale(0.84, 1.24, 0.92);
+
+    // Exact Blue linear-space deep ink-charcoal shader (ZERO green tint bleed!)
+    const achromaticMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: true,
+      vertexShader: `
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vec4 mv = viewMatrix * wp;
+          vDist = -mv.z;
+          vNormalView = normalize(mat3(viewMatrix * modelMatrix * instanceMatrix) * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+          float coreShade = mix(0.0025, 0.0095, pow(ndv, 1.4));
+          vec3 col = vec3(coreShade);
+          float farFade = smoothstep(65.0, 145.0, vDist) * 0.22;
+          col = mix(col, vec3(0.016, 0.017, 0.018), farFade);
+          float alpha = smoothstep(0.02, 0.24, ndv);
+          if (alpha < 0.04) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    const count = 300;
+    this.crowdBodyInst = new THREE.InstancedMesh(bodyGeo, achromaticMat, count);
+    this.crowdArmLInst = new THREE.InstancedMesh(armGeoL, achromaticMat, count);
+    this.crowdArmRInst = new THREE.InstancedMesh(armGeoR, achromaticMat, count);
+    this.crowdHeadInst = new THREE.InstancedMesh(headGeo, achromaticMat, count);
+    this.crowdBodyInst.frustumCulled = false;
+    this.crowdArmLInst.frustumCulled = false;
+    this.crowdArmRInst.frustumCulled = false;
+    this.crowdHeadInst.frustumCulled = false;
+
+    let seed = 9300300;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    const houseCX = 21.0;
+    const houseCZ = -13.0;
+    let placed = 0;
+    let guard = 0;
+    while (placed < count && guard < 4500) {
+      guard++;
+      const westBias = rand() < 0.64;
+      const angle = westBias
+        ? Math.PI * 0.64 + rand() * Math.PI * 0.74
+        : rand() * Math.PI * 2.0;
+      const dist = 10.4 + Math.pow(rand(), 0.76) * 26.5;
+      const x = houseCX + Math.cos(angle) * dist;
+      const z = houseCZ + Math.sin(angle) * dist;
+
+      if (x > 10.6 && x < 29.0 && z > -21.0 && z < -2.2) continue;
+      if (z > -2.5 && z < 29.0) {
+        const t = THREE.MathUtils.clamp((28.0 - z) / 30.5, 0, 1);
+        const pathX = THREE.MathUtils.lerp(0.0, 17.5, t * t);
+        if (Math.abs(x - pathX) < 2.25) continue;
+      }
+
+      const y = greenTerrainHeight(x, z);
+      const yaw = Math.atan2(14.3 - x, -11.5 - z);
+      const scale = 0.90 + rand() * 0.21;
+      const roll = (rand() - 0.5) * 0.22;
+      this.crowdData.push({ x, y, z, yaw, scale, roll });
+      placed++;
+    }
+
+    this.updateCrowdTransforms(new THREE.Vector3(14.3, 4.8, -11.5), true);
+    this.crowdGroup.add(this.crowdBodyInst);
+    this.crowdGroup.add(this.crowdArmLInst);
+    this.crowdGroup.add(this.crowdArmRInst);
+    this.crowdGroup.add(this.crowdHeadInst);
+  }
+
+  private updateCrowdTransforms(targetPos: THREE.Vector3, lookingUpAtWindow: boolean): void {
+    if (!this.crowdBodyInst || !this.crowdArmLInst || !this.crowdArmRInst || !this.crowdHeadInst) return;
+    const dummy = this.crowdDummy;
+
+    for (let i = 0; i < this.crowdData.length; i++) {
+      const f = this.crowdData[i];
+      const desiredYaw = Math.atan2(targetPos.x - f.x, targetPos.z - f.z);
+      let diff = desiredYaw - f.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      f.yaw += diff * 0.065;
+
+      dummy.position.set(f.x, f.y - 0.04, f.z);
+      dummy.rotation.set(0, f.yaw, 0);
+      dummy.scale.setScalar(f.scale);
+      dummy.updateMatrix();
+      this.crowdBodyInst.setMatrixAt(i, dummy.matrix);
+      this.crowdArmLInst.setMatrixAt(i, dummy.matrix);
+      this.crowdArmRInst.setMatrixAt(i, dummy.matrix);
+
+      const horizDist = Math.max(1.5, Math.hypot(targetPos.x - f.x, targetPos.z - f.z));
+      const pitchUp = Math.atan2(targetPos.y - (f.y + 1.68 * f.scale), horizDist);
+      const headPitch = lookingUpAtWindow
+        ? -Math.min(0.64, Math.max(0.20, pitchUp))
+        : -THREE.MathUtils.clamp(pitchUp, -0.35, 0.45);
+
+      dummy.position.set(f.x, f.y + 1.67 * f.scale, f.z);
+      dummy.rotation.set(headPitch, f.yaw, f.roll);
+      dummy.scale.setScalar(f.scale);
+      dummy.updateMatrix();
+      this.crowdHeadInst.setMatrixAt(i, dummy.matrix);
+    }
+
+    this.crowdBodyInst.instanceMatrix.needsUpdate = true;
+    this.crowdArmLInst.instanceMatrix.needsUpdate = true;
+    this.crowdArmRInst.instanceMatrix.needsUpdate = true;
+    this.crowdHeadInst.instanceMatrix.needsUpdate = true;
+  }
+
+  private setupColliders(): void {
+    // Exterior farmhouse walls split cleanly around the South cellar stairwell mouth (X in [16.9..19.1], Z = -6.2)
+    this.exteriorColliders.push(
+      makeBoxFromCenter(21.0, 3.0, -13.4, 14.0, 7.0, 13.2), // main house body behind stairwell
+      makeBoxFromCenter(15.5, 3.0, -6.4, 2.8, 7.0, 0.8),    // South wall West of stairwell
+      makeBoxFromCenter(23.5, 3.0, -6.4, 8.8, 7.0, 0.8),    // South wall East of stairwell
+      makeBoxFromCenter(16.85, 0.5, -4.5, 0.35, 2.0, 3.8),
+      makeBoxFromCenter(19.15, 0.5, -4.5, 0.35, 2.0, 3.8),
+      makeBoxFromCenter(-2.5, 1.2, 2.0, 0.6, 2.8, 0.6)
+    );
+
+    this.cellarColliders.push(
+      makeBoxFromCenter(14.3, -1.8, -13.0, 0.4, 3.5, 13.6),
+      makeBoxFromCenter(27.7, -1.8, -13.0, 0.4, 3.5, 13.6),
+      makeBoxFromCenter(21.0, -1.8, -19.7, 13.6, 3.5, 0.4),
+      makeBoxFromCenter(15.65, -1.8, -6.3, 2.7, 3.5, 0.4),
+      makeBoxFromCenter(23.4, -1.8, -6.3, 8.8, 3.5, 0.4),
+      makeBoxFromCenter(16.85, -1.8, -4.5, 0.35, 3.5, 3.8),
+      makeBoxFromCenter(19.15, -1.8, -4.5, 0.35, 3.5, 3.8),
+      makeBoxFromCenter(20.6, -2.0, -19.1, 10.6, 2.6, 0.7)
+    );
+
+    this.bunkerColliders.push(
+      makeBoxFromCenter(16.9, -13.0, -15.0, 0.4, 3.4, 7.6),
+      makeBoxFromCenter(25.1, -13.0, -15.0, 0.4, 3.4, 7.6),
+      makeBoxFromCenter(21.0, -13.0, -18.6, 8.6, 3.4, 0.4),
+      makeBoxFromCenter(21.0, -13.0, -11.4, 8.6, 3.4, 0.4),
+      makeBoxFromCenter(18.2, -13.8, -16.9, 1.75, 1.2, 2.2),
+      makeBoxFromCenter(18.0, -13.8, -13.4, 1.15, 1.2, 2.1),
+      makeBoxFromCenter(23.8, -13.8, -17.0, 1.15, 1.2, 2.1),
+      makeBoxFromCenter(24.35, -13.8, -14.3, 1.0, 1.2, 1.7),
+      makeBoxFromCenter(19.15, -14.0, -14.85, 0.8, 1.0, 0.8)
+    );
+
+    this.house1Colliders.push(
+      makeBoxFromCenter(14.2, 1.7, -13.0, 0.4, 3.4, 13.8),
+      makeBoxFromCenter(27.8, 1.7, -13.0, 0.4, 3.4, 13.8),
+      makeBoxFromCenter(21.0, 1.7, -19.8, 13.8, 3.4, 0.4),
+      makeBoxFromCenter(21.0, 1.7, -6.2, 13.8, 3.4, 0.4),
+      makeBoxFromCenter(21.5, 1.7, -7.3, 0.28, 3.4, 2.2),
+      makeBoxFromCenter(21.5, 1.7, -12.9, 0.28, 3.4, 3.0),
+      makeBoxFromCenter(21.75, 1.7, -17.1, 0.24, 3.4, 4.6),
+      makeBoxFromCenter(23.85, 1.7, -17.1, 0.24, 3.4, 4.6),
+      makeBoxFromCenter(27.05, 1.0, -13.5, 1.1, 2.0, 1.2),
+      makeBoxFromCenter(27.15, 0.7, -9.0, 0.95, 1.2, 4.8),
+      makeBoxFromCenter(24.8, 0.7, -6.85, 4.8, 1.2, 0.95),
+      makeBoxFromCenter(23.6, 0.6, -12.6, 1.3, 1.0, 1.7),
+      makeBoxFromCenter(15.5, 0.6, -10.2, 1.05, 1.0, 2.4),
+      makeBoxFromCenter(17.15, 0.4, -10.2, 0.75, 0.8, 1.4),
+      makeBoxFromCenter(16.2, 0.7, -18.4, 0.9, 1.2, 1.25),
+      makeBoxFromCenter(18.5, 0.6, -15.0, 1.15, 1.1, 1.15),
+      makeBoxFromCenter(17.8, 0.7, -6.58, 1.9, 1.4, 0.65) // Fireplace hearth
+    );
+
+    this.house2Colliders.push(
+      makeBoxFromCenter(14.2, 4.9, -13.0, 0.4, 3.4, 13.8),
+      makeBoxFromCenter(27.8, 4.9, -13.0, 0.4, 3.4, 13.8),
+      makeBoxFromCenter(21.0, 4.9, -19.8, 13.8, 3.4, 0.4),
+      makeBoxFromCenter(21.0, 4.9, -6.2, 13.8, 3.4, 0.4),
+      makeBoxFromCenter(22.2, 4.9, -8.85, 0.26, 3.4, 4.9),
+      makeBoxFromCenter(22.2, 4.9, -13.55, 0.26, 3.4, 2.1),
+      makeBoxFromCenter(19.8, 4.9, -8.85, 0.26, 3.4, 4.9),
+      makeBoxFromCenter(19.8, 4.9, -14.55, 0.26, 3.4, 4.1),
+      makeBoxFromCenter(17.1, 4.9, -16.6, 5.4, 3.4, 0.26),
+      makeBoxFromCenter(24.9, 4.9, -14.6, 5.4, 3.4, 0.26),
+      makeBoxFromCenter(22.8, 4.0, -14.62, 2.2, 1.2, 0.2),
+      makeBoxFromCenter(21.72, 4.0, -16.0, 0.2, 1.2, 2.8),
+      makeBoxFromCenter(26.1, 3.9, -10.6, 2.15, 1.0, 1.9),
+      makeBoxFromCenter(26.95, 4.4, -7.8, 0.85, 2.2, 1.55),
+      makeBoxFromCenter(15.6, 3.8, -15.2, 2.0, 0.9, 1.1),
+      makeBoxFromCenter(15.6, 3.8, -7.8, 2.0, 0.9, 1.1)
+    );
+  }
+
+  public getCollidersForZone(zone: GreenZone): BoxCollider[] {
+    let base: BoxCollider[];
+    switch (zone) {
+      case 'exterior':
+        base = this.exteriorColliders;
+        break;
+      case 'cellar':
+        base = this.cellarColliders;
+        break;
+      case 'bunker':
+        base = this.bunkerColliders;
+        break;
+      case 'house1':
+        base = this.house1Colliders;
+        break;
+      case 'house2':
+        base = this.house2Colliders;
+        break;
+    }
+
+    if (zone === 'house2') {
+      const out = [...base];
+      if (!this.masterDoorOpened) {
+        out.push(makeBoxFromCenter(22.2, 4.6, -11.9, 0.28, 2.4, 1.25));
+      }
+      if (!this.kidsDoorOpened) {
+        out.push(makeBoxFromCenter(19.8, 4.6, -11.9, 0.28, 2.4, 1.25));
+      }
+      return out;
+    }
+    return base;
+  }
+
+  public resolveZoneAndFloor(x: number, z: number, currentZone: GreenZone): { zone: GreenZone; floorY: number; onSilentStairs: boolean } {
+    if (currentZone === 'bunker') {
+      return { zone: 'bunker', floorY: GREEN_BUNKER_Y, onSilentStairs: false };
+    }
+
+    if (currentZone === 'exterior' || currentZone === 'cellar') {
+      const inStairs = x >= 16.85 && x <= 19.15 && z >= -6.6 && z <= -2.6;
+      if (inStairs) {
+        const t = THREE.MathUtils.clamp((-2.8 - z) / 3.6, 0, 1);
+        const stairY = THREE.MathUtils.lerp(0.0, GREEN_CELLAR_Y, t);
+        const nextZone: GreenZone = t > 0.38 ? 'cellar' : 'exterior';
+        return { zone: nextZone, floorY: stairY, onSilentStairs: false };
+      }
+      if (currentZone === 'cellar') {
+        return { zone: 'cellar', floorY: GREEN_CELLAR_Y, onSilentStairs: false };
+      }
+      return { zone: 'exterior', floorY: greenTerrainHeight(x, z), onSilentStairs: false };
+    }
+
+    const inHouseStairs = x >= 21.75 && x <= 23.85 && z <= -14.6 && z >= -19.4;
+    if (inHouseStairs) {
+      const t = THREE.MathUtils.clamp((-14.8 - z) / 4.2, 0, 1);
+      const stairY = THREE.MathUtils.lerp(GREEN_HOUSE1_Y, GREEN_HOUSE2_Y, t);
+      const nextZone: GreenZone = t > 0.55 ? 'house2' : 'house1';
+      return { zone: nextZone, floorY: stairY, onSilentStairs: true };
+    }
+
+    if (currentZone === 'house2') {
+      return { zone: 'house2', floorY: GREEN_HOUSE2_Y, onSilentStairs: false };
+    }
+    return { zone: 'house1', floorY: GREEN_HOUSE1_Y, onSilentStairs: false };
+  }
+
+  private setupInteractables(): void {
+    const self = this;
+
+    this.interactables.push({
+      id: 'green_bunker_hatch',
+      position: new THREE.Vector3(20.5, GREEN_CELLAR_Y + 0.35, -14.5),
+      radius: 2.5,
+      enabled: () => true,
+      get label() {
+        if (!self.hatchOpened) return 'E · TURN SUBMARINE HATCH HANDLE';
+        if (self.hatchClosedAfterBunker) return 'BULKHEAD HATCH · SEALED SHUT';
+        return 'E · DESCEND WHITE CONCRETE TUNNEL';
+      },
+      onInteract: () => {
+        if (this.hatchClosedAfterBunker) return;
+        if (!this.hatchOpened) {
+          this.dispatchOrApply('hatch_open');
+        } else {
+          this.cb.onDescendBunker();
+        }
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_diary',
+      position: new THREE.Vector3(20.55, GREEN_BUNKER_Y + 0.25, -16.75),
+      radius: 2.4,
+      enabled: () => !this.diaryTaken,
+      label: 'E · RECOVER BOUND BOOK (FIELD KIT)',
+      onInteract: () => this.dispatchOrApply('take_diary'),
+    });
+
+    this.interactables.push({
+      id: 'green_clippings',
+      position: new THREE.Vector3(24.28, GREEN_BUNKER_Y + 0.85, -14.25),
+      radius: 2.5,
+      enabled: () => !this.clippingsTaken,
+      label: 'E · RECOVER CLIPPED ARTICLES (FIELD KIT)',
+      onInteract: () => this.dispatchOrApply('take_clippings'),
+    });
+
+    this.interactables.push({
+      id: 'green_revolver',
+      position: new THREE.Vector3(22.05, GREEN_BUNKER_Y + 0.25, -16.05),
+      radius: 2.3,
+      enabled: () => true,
+      get label() {
+        return self.revolverInspected ? 'EMPTY SIX-SHOOTER · LEAVE IT ALONE' : 'E · INSPECT SIX-SHOOTER & 3 CASINGS';
+      },
+      onInteract: () => {
+        if (!this.revolverInspected) {
+          this.revolverInspected = true;
+          this.cb.onInspectRevolver();
+        }
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_ethernet',
+      position: new THREE.Vector3(21.35, GREEN_BUNKER_Y + 1.25, -11.75),
+      radius: 2.5,
+      enabled: () => true,
+      get label() {
+        return self.ethernetInspected ? 'ETHERNET JACK · AMBER SUBSTANCE (REFUSED)' : 'E · INSPECT WALL JACK & AMBER OOZE';
+      },
+      onInteract: () => this.dispatchOrApply('inspect_ethernet'),
+    });
+
+    this.interactables.push({
+      id: 'green_bunker_ladder',
+      position: new THREE.Vector3(20.5, GREEN_BUNKER_Y + 1.15, -14.95),
+      radius: 2.4,
+      enabled: () => true,
+      label: 'E · GRIP LADDER TO EXIT BUNKER',
+      onInteract: () => {
+        if (!this.ethernetInspected) {
+          this.cb.onNeedEthernetFirst();
+          return;
+        }
+        if (!this.tunnelFigureSeen) {
+          this.dispatchOrApply('tunnel_figure_scare');
+        } else {
+          this.cb.onAscendBunker();
+        }
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_kitchen_hatch_up',
+      position: new THREE.Vector3(25.0, GREEN_CELLAR_Y + 1.4, -10.5),
+      radius: 2.6,
+      enabled: () => true,
+      get label() {
+        if (!self.uncleanStealthCompleted) return 'E · CEILING HATCH TO FARMHOUSE';
+        return 'E · OPEN RUSTY HATCH TO KITCHEN';
+      },
+      onInteract: () => {
+        if (!this.uncleanStealthCompleted) {
+          this.cb.onKitchenHatchLocked();
+          return;
+        }
+        this.dispatchOrApply('kitchen_hatch_open');
+        this.cb.onKitchenHatchClimb('up');
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_kitchen_hatch_down',
+      position: new THREE.Vector3(25.0, GREEN_HOUSE1_Y + 0.35, -10.0),
+      radius: 2.4,
+      enabled: () => this.kitchenHatchOpened,
+      label: 'E · DESCEND HATCH TO CELLAR',
+      onInteract: () => this.cb.onKitchenHatchClimb('down'),
+    });
+
+    this.interactables.push({
+      id: 'green_fridge',
+      position: new THREE.Vector3(26.6, GREEN_HOUSE1_Y + 1.0, -13.5),
+      radius: 2.4,
+      enabled: () => !this.fridgeInspected,
+      label: 'E · INSPECT OPEN REFRIGERATOR',
+      onInteract: () => {
+        this.fridgeInspected = true;
+        this.cb.onInspectFridge();
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_laptop',
+      position: new THREE.Vector3(18.5, GREEN_HOUSE1_Y + 0.72, -15.0),
+      radius: 2.5,
+      enabled: () => true,
+      get label() {
+        if (self.laptopState === 'closed') return 'E · OPEN DUSTY 1950s LAPTOP';
+        if (self.laptopState === 'booting') return 'FAITHFUL OS · SHUTTING DOWN...';
+        if (self.laptopState === 'dead') return 'E · ATTEMPT TO RECOVER LAPTOP';
+        return 'LAPTOP FUSED TO RECLINER CUSHION';
+      },
+      onInteract: () => {
+        if (this.laptopState === 'closed') {
+          this.dispatchOrApply('laptop_open');
+        } else if (this.laptopState === 'dead') {
+          this.dispatchOrApply('laptop_pull');
+        }
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_front_door',
+      position: new THREE.Vector3(14.55, GREEN_HOUSE1_Y + 1.3, -12.8),
+      radius: 2.3,
+      enabled: () => !this.nailedDoorInspected,
+      label: 'E · INSPECT BOARDED FRONT DOOR',
+      onInteract: () => {
+        this.nailedDoorInspected = true;
+        this.cb.onInspectNailedDoor();
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_door_master',
+      position: new THREE.Vector3(22.05, GREEN_HOUSE2_Y + 1.2, -11.9),
+      radius: 2.3,
+      enabled: () => !this.masterDoorOpened,
+      label: 'E · OPEN LEFT DOOR (MASTER BEDROOM)',
+      onInteract: () => this.dispatchOrApply('open_master_door'),
+    });
+
+    this.interactables.push({
+      id: 'green_jewelry',
+      position: new THREE.Vector3(25.6, GREEN_HOUSE2_Y + 0.8, -10.6),
+      radius: 2.5,
+      enabled: () => this.masterDoorOpened && !this.jewelryInspected,
+      label: 'E · INSPECT JEWELRY ON BED',
+      onInteract: () => this.dispatchOrApply('inspect_jewelry'),
+    });
+
+    this.interactables.push({
+      id: 'green_dumbwaiter',
+      position: new THREE.Vector3(21.0, GREEN_HOUSE2_Y + 1.2, -6.65),
+      radius: 2.2,
+      enabled: () => !this.dumbwaiterInspected,
+      label: 'E · INSPECT INLAID DUMBWAITER',
+      onInteract: () => {
+        this.dumbwaiterInspected = true;
+        this.cb.onInspectDumbwaiter();
+      },
+    });
+
+    this.interactables.push({
+      id: 'green_door_kids',
+      position: new THREE.Vector3(19.95, GREEN_HOUSE2_Y + 1.2, -11.9),
+      radius: 2.3,
+      enabled: () => !this.kidsDoorOpened,
+      label: "E · OPEN SECOND DOOR (CHILDREN'S ROOM)",
+      onInteract: () => this.dispatchOrApply('open_children_door'),
+    });
+
+    this.interactables.push({
+      id: 'green_kids_window',
+      position: new THREE.Vector3(14.75, GREEN_HOUSE2_Y + 1.4, -11.5),
+      radius: 2.7,
+      enabled: () => this.kidsDoorOpened && !this.windowWiped,
+      label: 'E · WIPE DUSTY WINDOW WITH CURTAIN',
+      onInteract: () => this.dispatchOrApply('wipe_window'),
+    });
+
+    this.interactables.push({
+      id: 'green_return_rift',
+      position: new THREE.Vector3(0, greenTerrainHeight(0, 28.4) + 1.4, 28.0),
+      radius: 3.4,
+      enabled: () => true,
+      get label() {
+        return self.windowWiped ? 'E · CROSS BACK THROUGH MIRROR' : 'E · MIRROR RIFT (EXPLORE FARMHOUSE FIRST)';
+      },
+      onInteract: () => {
+        if (!this.windowWiped) {
+          this.cb.onReturnTooEarly();
+          return;
+        }
+        this.cb.onReturnThroughRift();
+      },
+    });
+  }
+
+  private dispatchOrApply(action: GreenActionType): void {
+    if (this.cb.onNetworkAction) {
+      this.cb.onNetworkAction(action);
+      return;
+    }
+    this.applyAction(action);
+  }
+
+  public applyAction(action: GreenActionType): void {
+    switch (action) {
+      case 'hatch_open':
+        if (this.hatchOpened) return;
+        this.hatchOpened = true;
+        this.bunkerHatchPivot.target = -1.78;
+        if (this.bunkerTetherDrop) this.bunkerTetherDrop.visible = true;
+        this.cb.onHatchOpen();
+        break;
+
+      case 'take_diary':
+        if (this.diaryTaken) return;
+        this.diaryTaken = true;
+        if (this.bookMesh) this.bookMesh.visible = false;
+        this.cb.onTakeDiary();
+        break;
+
+      case 'take_clippings':
+        if (this.clippingsTaken) return;
+        this.clippingsTaken = true;
+        if (this.clippingsMesh) this.clippingsMesh.visible = false;
+        this.cb.onTakeClippings();
+        break;
+
+      case 'inspect_ethernet':
+        if (this.ethernetInspected) return;
+        this.ethernetInspected = true;
+        this.cb.onInspectEthernet();
+        break;
+
+      case 'tunnel_figure_scare':
+        if (this.tunnelFigureSeen) return;
+        this.tunnelFigureSeen = true;
+        this.tunnelPeeringFigure.visible = true;
+        this.tunnelPeeringFigure.position.set(20.5, -3.55, -14.08);
+        this.tunnelVoidLight.intensity = 3.8;
+        this.tunnelFigureTimer = 2.25;
+        this.tunnelFigureWithdrawing = false;
+        this.cb.onTunnelFigureScare();
+        break;
+
+      case 'close_hatch_after_bunker':
+        if (this.hatchClosedAfterBunker) return;
+        this.hatchClosedAfterBunker = true;
+        this.bunkerHatchPivot.target = 0.0;
+        if (this.bunkerTetherDrop) this.bunkerTetherDrop.visible = false;
+        break;
+
+      case 'start_unclean_stealth':
+        if (this.uncleanStealthActive || this.uncleanStealthCompleted) return;
+        this.uncleanStealthActive = true;
+        this.uncleanStealthProgress = 0;
+        this.uncleanGroup.visible = true;
+        if (this.grassMat) this.grassMat.uniforms.uWindBoost.value = 1.65;
+        (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.65;
+        this.cb.onUncleanStealthStart();
+        break;
+
+      case 'complete_unclean_stealth':
+        if (this.uncleanStealthCompleted) return;
+        this.uncleanStealthActive = false;
+        this.uncleanStealthCompleted = true;
+        this.uncleanStealthProgress = 1;
+        this.uncleanGroup.visible = false;
+        if (this.grassMat) this.grassMat.uniforms.uWindBoost.value = 1.05;
+        (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.28;
+        this.cb.onUncleanStealthComplete();
+        break;
+
+      case 'kitchen_hatch_open':
+        if (this.kitchenHatchOpened) return;
+        this.kitchenHatchOpened = true;
+        this.kitchenHatchPivot.target = -1.72;
+        break;
+
+      case 'laptop_open':
+        if (this.laptopState !== 'closed') return;
+        this.laptopState = 'booting';
+        this.laptopTargetOpen = 1.0;
+        this.laptopScreenTimer = 2.6;
+        if (this.laptopScreenMat) {
+          this.laptopScreenMat.color.setHex(0xffffff);
+          this.laptopScreenMat.emissiveIntensity = 1.9;
+        }
+        this.laptopGlowLight.intensity = 2.8;
+        this.cb.onLaptopOpen();
+        break;
+
+      case 'laptop_pull':
+        if (this.laptopState !== 'dead') return;
+        this.laptopState = 'stuck';
+        this.laptopLiftTimer = 1.5;
+        this.cb.onLaptopStuckPull();
+        break;
+
+      case 'open_master_door':
+        if (this.masterDoorOpened) return;
+        this.masterDoorOpened = true;
+        this.masterDoorPivot.target = 1.48;
+        this.cb.onOpenMasterDoor();
+        break;
+
+      case 'inspect_jewelry':
+        if (this.jewelryInspected) return;
+        this.jewelryInspected = true;
+        this.cb.onInspectJewelry();
+        break;
+
+      case 'open_children_door':
+        if (this.kidsDoorOpened) return;
+        this.kidsDoorOpened = true;
+        this.kidsDoorPivot.target = -1.48;
+        this.cb.onOpenChildrenDoor();
+        break;
+
+      case 'wipe_window':
+        if (this.windowWiped) return;
+        this.windowWiped = true;
+        this.crowdRevealed = true;
+        if (this.dustyWindowMesh) this.dustyWindowMesh.visible = false;
+        if (this.windowBeamMat) this.windowBeamMat.uniforms.uOpacity.value = 0.11;
+        if (this.entryRiftMesh) (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 1.0;
+        if (this.grassMat) this.grassMat.uniforms.uWindBoost.value = 1.78;
+        (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.85;
+        this.crowdGroup.visible = true;
+        this.updateCrowdTransforms(new THREE.Vector3(14.3, 4.8, -11.5), true);
+        this.cb.onWipeWindowReveal300();
+        break;
+
+      case 'groaning_vibration':
+        if (this.groanTriggered) return;
+        this.groanTriggered = true;
+        this.cb.onGroaningVibration();
+        break;
+    }
+  }
+
+  public getSnapshot(tapeTimeSec: number): GreenWorldSnapshot {
+    return {
+      hatchOpened: this.hatchOpened,
+      diaryTaken: this.diaryTaken,
+      clippingsTaken: this.clippingsTaken,
+      ethernetInspected: this.ethernetInspected,
+      tunnelFigureSeen: this.tunnelFigureSeen,
+      hatchClosedAfterBunker: this.hatchClosedAfterBunker,
+      uncleanStealthActive: this.uncleanStealthActive,
+      uncleanStealthCompleted: this.uncleanStealthCompleted,
+      uncleanStealthProgress: this.uncleanStealthProgress,
+      kitchenHatchOpened: this.kitchenHatchOpened,
+      laptopState: this.laptopState,
+      masterDoorOpened: this.masterDoorOpened,
+      jewelryInspected: this.jewelryInspected,
+      kidsDoorOpened: this.kidsDoorOpened,
+      windowWiped: this.windowWiped,
+      groanTriggered: this.groanTriggered,
+      tapeTimeSec,
+    };
+  }
+
+  public applySnapshot(snap: GreenWorldSnapshot): void {
+    if (snap.hatchOpened && !this.hatchOpened) {
+      this.hatchOpened = true;
+      this.bunkerHatchPivot.target = -1.78;
+      if (this.bunkerTetherDrop) this.bunkerTetherDrop.visible = true;
+    }
+    if (snap.diaryTaken) {
+      this.diaryTaken = true;
+      if (this.bookMesh) this.bookMesh.visible = false;
+    }
+    if (snap.clippingsTaken) {
+      this.clippingsTaken = true;
+      if (this.clippingsMesh) this.clippingsMesh.visible = false;
+    }
+    if (snap.ethernetInspected) this.ethernetInspected = true;
+    if (snap.tunnelFigureSeen) this.tunnelFigureSeen = true;
+    if (snap.hatchClosedAfterBunker) {
+      this.hatchClosedAfterBunker = true;
+      this.bunkerHatchPivot.target = 0;
+      if (this.bunkerTetherDrop) this.bunkerTetherDrop.visible = false;
+    }
+    this.uncleanStealthActive = snap.uncleanStealthActive;
+    this.uncleanStealthCompleted = snap.uncleanStealthCompleted;
+    this.uncleanStealthProgress = snap.uncleanStealthProgress;
+    this.uncleanGroup.visible = this.uncleanStealthActive;
+    if (snap.kitchenHatchOpened) {
+      this.kitchenHatchOpened = true;
+      this.kitchenHatchPivot.target = -1.72;
+    }
+    this.laptopState = snap.laptopState;
+    if (this.laptopState !== 'closed') {
+      this.laptopTargetOpen = 1.0;
+    }
+    if (snap.masterDoorOpened) {
+      this.masterDoorOpened = true;
+      this.masterDoorPivot.target = 1.48;
+    }
+    if (snap.jewelryInspected) this.jewelryInspected = true;
+    if (snap.kidsDoorOpened) {
+      this.kidsDoorOpened = true;
+      this.kidsDoorPivot.target = -1.48;
+    }
+    if (snap.windowWiped) {
+      this.windowWiped = true;
+      this.crowdRevealed = true;
+      if (this.dustyWindowMesh) this.dustyWindowMesh.visible = false;
+      this.crowdGroup.visible = true;
+    }
+    this.groanTriggered = snap.groanTriggered;
+  }
+
+  public reset(): void {
+    this.hatchOpened = false;
+    this.bunkerEntered = false;
+    this.diaryTaken = false;
+    this.clippingsTaken = false;
+    this.revolverInspected = false;
+    this.ethernetInspected = false;
+    this.tunnelFigureSeen = false;
+    this.hatchClosedAfterBunker = false;
+    this.uncleanStealthActive = false;
+    this.uncleanStealthCompleted = false;
+    this.uncleanStealthProgress = 0;
+    this.uncleanAlertLook = 0;
+    this.kitchenHatchOpened = false;
+    this.fridgeInspected = false;
+    this.laptopState = 'closed';
+    this.laptopOpenBlend = 0;
+    this.laptopTargetOpen = 0;
+    this.laptopScreenTimer = -1;
+    this.laptopLiftTimer = 0;
+    this.nailedDoorInspected = false;
+    this.masterDoorOpened = false;
+    this.kidsDoorOpened = false;
+    this.dumbwaiterInspected = false;
+    this.jewelryInspected = false;
+    this.windowWiped = false;
+    this.crowdRevealed = false;
+    this.groanTriggered = false;
+    this.tunnelFigureTimer = -1;
+    this.tunnelPeeringFigure.visible = false;
+    this.tunnelVoidLight.intensity = 0;
+    this.uncleanGroup.visible = false;
+    this.crowdGroup.visible = false;
+
+    this.bunkerHatchPivot.current = 0;
+    this.bunkerHatchPivot.target = 0;
+    this.kitchenHatchPivot.current = 0;
+    this.kitchenHatchPivot.target = 0;
+    this.masterDoorPivot.current = 0;
+    this.masterDoorPivot.target = 0;
+    this.kidsDoorPivot.current = 0;
+    this.kidsDoorPivot.target = 0;
+
+    if (this.bunkerTetherDrop) this.bunkerTetherDrop.visible = false;
+    if (this.bookMesh) this.bookMesh.visible = true;
+    if (this.clippingsMesh) this.clippingsMesh.visible = true;
+    if (this.dustyWindowMesh) this.dustyWindowMesh.visible = true;
+    if (this.windowBeamMat) this.windowBeamMat.uniforms.uOpacity.value = 0.06;
+    if (this.grassMat) this.grassMat.uniforms.uWindBoost.value = 1.0;
+    (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.0;
+    if (this.entryRiftMesh) (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 0.0;
+    if (this.laptopScreenMat) {
+      this.laptopScreenMat.emissiveIntensity = 0;
+      this.laptopScreenMat.color.setHex(0x161c17);
+    }
+    this.laptopGlowLight.intensity = 0;
+  }
+
+  public getCurrentObjectiveHint(zone: GreenZone): string {
+    // Check later/active stages first so HUD guidance always reflects the current moment!
+    if (this.windowWiped) {
+      return 'RETURN ALONG TETHER CABLE TO MIRROR RIFT';
+    }
+    if (zone === 'house2') {
+      if (!this.masterDoorOpened) return 'OPEN LEFT DOOR (MASTER BEDROOM)';
+      if (!this.kidsDoorOpened) return "OPEN SECOND DOOR (CHILDREN'S BEDROOM)";
+      return 'WIPE DUSTY BEDROOM WINDOW WITH CURTAIN';
+    }
+    if (zone === 'house1') {
+      if (this.laptopState === 'closed') return 'EXPLORE 1950s KITCHEN & LIVING AREA (LAPTOP)';
+      return 'ASCEND THE SILENT STAIRCASE UPSTAIRS';
+    }
+    if (this.uncleanStealthActive) {
+      const pct = Math.min(99, Math.round(this.uncleanStealthProgress * 100));
+      return `STAY CROUCHED & STILL · LIGHT OFF (${pct}%)`;
+    }
+    if (this.uncleanStealthCompleted) {
+      return 'ENTER FARMHOUSE VIA CELLAR CEILING HATCH';
+    }
+    if (this.hatchClosedAfterBunker) {
+      return 'APPROACH CELLAR SHELTER STEPS CAUTIOUSLY';
+    }
+    if (zone === 'bunker' || this.bunkerEntered) {
+      if (!this.diaryTaken || !this.clippingsTaken) {
+        const rem = [!this.diaryTaken ? 'BOUND BOOK' : '', !this.clippingsTaken ? 'CLIPPED ARTICLES' : ''].filter(Boolean).join(' & ');
+        return `RECOVER ${rem} IN THE BUNKER`;
+      }
+      if (!this.ethernetInspected) return 'INSPECT WALL JACK NEAR THE EXIT LADDER';
+      return 'CLIMB BACK UP TO THE CELLAR';
+    }
+    if (!this.hatchOpened) {
+      return zone === 'exterior'
+        ? 'FOLLOW TETHER PAST SCARECROW TO FARMHOUSE SHELTER'
+        : 'INSPECT CELLAR & TURN SUBMARINE FLOOR HATCH';
+    }
+    return 'DESCEND WHITE CONCRETE TUNNEL';
+  }
+
+  public update(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    camera: THREE.Camera,
+    zone: GreenZone,
+    crouchBlend: number,
+    lanternOn: boolean,
+    speedRatio: number,
+    isHostOrSolo: boolean
+  ): { dreadBoost: number } {
+    let dreadBoost = 0;
+
+    // 1. Anchor sky dome to camera & drive wind grass + rift shaders (exact Blue pattern!)
+    this.skyDome.position.copy(camera.position);
+    (this.skyDome.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
+    if (this.grassMat) {
+      this.grassMat.uniforms.uTime.value = elapsed;
+    }
+    if (this.entryRiftMesh) {
+      (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
+    }
+    if (this.entryRiftGlow) {
+      this.entryRiftGlow.intensity = (this.windowWiped ? 5.2 : 2.6) + Math.sin(elapsed * 3.0) * 0.65;
+    }
+
+    // 2. Drifting atmospheric dust motes inside the dusty farmhouse, cellar & bunker
+    if (this.dustPoints && this.dustBasePositions) {
+      const indoors = zone !== 'exterior';
+      this.dustPoints.visible = indoors;
+      if (indoors) {
+        const pAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
+        const arr = pAttr.array as Float32Array;
+        for (let i = 0; i < arr.length; i += 3) {
+          const bx = this.dustBasePositions[i];
+          const by = this.dustBasePositions[i + 1];
+          const bz = this.dustBasePositions[i + 2];
+          arr[i] = playerPos.x + bx * 0.42 + Math.sin(elapsed * 0.42 + i) * 0.22;
+          arr[i + 1] = playerPos.y + 1.4 + (((by - elapsed * 0.1 + 3.0) % 3.0) - 0.8);
+          arr[i + 2] = playerPos.z + bz * 0.42;
+        }
+        pAttr.needsUpdate = true;
+      }
+    }
+
+    // 3. Flickering weak cellar bulb & subtle bunker desk lamp warmth
+    if (this.cellarFlickerLight) {
+      const f = Math.sin(elapsed * 23.0) * Math.sin(elapsed * 11.3);
+      this.cellarFlickerLight.intensity = f > 0.58 ? 0.42 : 1.55 + Math.sin(elapsed * 5.0) * 0.12;
+    }
+    if (this.bunkerDeskLight) {
+      this.bunkerDeskLight.intensity = 4.35 + Math.sin(elapsed * 6.5) * 0.18;
+    }
+
+    // 4. Smoothly adapt fog & daylight between verdant Exterior, dark Cellar, clinical White Bunker, and dusty Farmhouse
+    const outdoorVis = zone === 'exterior' ? 1.0 : zone === 'house2' ? 0.88 : 0.18;
+    const targetFogColor =
+      zone === 'exterior' || (zone === 'house2' && this.windowWiped)
+        ? this.surfaceFogColor
+        : zone === 'bunker'
+          ? this.bunkerFogColor
+          : this.interiorFogColor;
+    const targetFogDensity =
+      zone === 'exterior'
+        ? this.windowWiped
+          ? 0.0138
+          : 0.0118
+        : zone === 'house2'
+          ? this.windowWiped
+            ? 0.0056
+            : 0.0125
+          : zone === 'bunker'
+            ? 0.022
+            : 0.030;
+    this.fog.color.lerp(targetFogColor, Math.min(1, dt * 4.5));
+    this.fog.density = THREE.MathUtils.lerp(this.fog.density, targetFogDensity, Math.min(1, dt * 4.5));
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(this.fog.color);
+    }
+    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, 1.68 * outdoorVis, Math.min(1, dt * 4.0));
+    this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, zone === 'exterior' ? 1.18 : 0.28, Math.min(1, dt * 4.0));
+    this.skyDome.visible = zone === 'exterior' || zone === 'house2';
+
+    // 5. Animate hinged doors & hatches
+    for (const piv of [this.bunkerHatchPivot, this.kitchenHatchPivot, this.masterDoorPivot, this.kidsDoorPivot]) {
+      if (!piv.obj) continue;
+      piv.current = THREE.MathUtils.lerp(piv.current, piv.target, Math.min(1, dt * piv.speed * 2.5));
+      piv.obj.rotation.copy(piv.baseRot);
+      piv.obj.rotation[piv.axis] += piv.current;
+    }
+
+    // 6. Gently swaying broken cellar light fixtures
+    if (this.cellarLamp1) {
+      this.cellarLamp1.position.x = this.cellarLamp1BaseX + Math.sin(elapsed * 1.15) * 0.06;
+      this.cellarLamp1.rotation.z = Math.sin(elapsed * 1.15) * 0.09;
+    }
+    if (this.cellarLamp2) {
+      this.cellarLamp2.position.x = this.cellarLamp2BaseX + Math.cos(elapsed * 0.92 + 1.1) * 0.05;
+      this.cellarLamp2.rotation.z = Math.cos(elapsed * 0.92 + 1.1) * 0.08;
+    }
+
+    // 7. Faithful OS Laptop lid open (quaternion local-Z hinge opens upright facing the player!), abrupt power-off, and fused cushion lift
+    this.laptopOpenBlend = THREE.MathUtils.lerp(this.laptopOpenBlend, this.laptopTargetOpen, Math.min(1, dt * 4.2));
+    if (this.laptopLidObj && this.laptopScrObj) {
+      const hingeQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.75 * this.laptopOpenBlend);
+      this.laptopLidObj.quaternion.copy(this.laptopLidBaseQuat).multiply(hingeQ);
+      this.laptopScrObj.quaternion.copy(this.laptopScrBaseQuat).multiply(hingeQ);
+    }
+    if (this.laptopScreenTimer > 0) {
+      this.laptopScreenTimer -= dt;
+      if (this.laptopScreenTimer <= 0) {
+        this.laptopScreenTimer = -1;
+        this.laptopState = 'dead';
+        if (this.laptopScreenMat) {
+          this.laptopScreenMat.emissiveIntensity = 0.0;
+          this.laptopScreenMat.color.setHex(0x121714);
+        }
+        this.laptopGlowLight.intensity = 0.0;
+        this.cb.onLaptopPowerOff();
+      }
+    }
+    if (this.laptopLiftTimer > 0) {
+      this.laptopLiftTimer = Math.max(0, this.laptopLiftTimer - dt);
+      const lift = Math.sin((this.laptopLiftTimer / 1.5) * Math.PI) * 0.24;
+      if (this.reclinerCushionObj) this.reclinerCushionObj.position.y = this.cushionOriginY + lift;
+      if (this.laptopBaseObj) this.laptopBaseObj.position.y = this.laptopBaseOriginY + lift;
+      if (this.laptopLidObj) this.laptopLidObj.position.y = this.laptopLidOriginY + lift;
+      if (this.laptopScrObj) this.laptopScrObj.position.y = this.laptopScrOriginY + lift;
+    }
+
+    // 8. Tunnel Peering Figure Scare -> rim-lit gaunt silhouette withdraws right as you climb!
+    if (this.tunnelFigureTimer > 0) {
+      this.tunnelFigureTimer -= dt;
+      dreadBoost = Math.max(dreadBoost, 0.78);
+      if (this.tunnelFigureTimer < 0.78) {
+        this.tunnelFigureWithdrawing = true;
+      }
+      if (this.tunnelFigureWithdrawing) {
+        this.tunnelPeeringFigure.position.z += dt * 1.45;
+        this.tunnelVoidLight.intensity = Math.max(0, this.tunnelVoidLight.intensity - dt * 5.2);
+      }
+      if (this.tunnelFigureTimer <= 0) {
+        this.tunnelFigureTimer = -1;
+        this.tunnelPeeringFigure.visible = false;
+        this.tunnelVoidLight.intensity = 0;
+        this.cb.onAscendBunker();
+      }
+    }
+
+    // 9. Trigger Crawling Torso Unclean Stealth Watch when approaching cellar shelter steps after bunker!
+    if (
+      isHostOrSolo &&
+      this.hatchClosedAfterBunker &&
+      !this.uncleanStealthActive &&
+      !this.uncleanStealthCompleted &&
+      playerPos.x > 16.5 &&
+      playerPos.x < 19.6 &&
+      playerPos.z > -6.5 &&
+      playerPos.z < -2.4
+    ) {
+      this.dispatchOrApply('start_unclean_stealth');
+    }
+
+    // 10. Animate TWO Colossal Mist-Shrouded Crawling Torso Unclean with stretching/shortening elastic arms!
+    if (this.uncleanStealthActive) {
+      dreadBoost = Math.max(dreadBoost, 0.64);
+      const stealthDurationSec = 36.0;
+      if (isHostOrSolo) {
+        this.uncleanStealthProgress = Math.min(1.0, this.uncleanStealthProgress + dt / stealthDurationSec);
+      }
+
+      this.uncleanWarningCooldown = Math.max(0, this.uncleanWarningCooldown - dt);
+      const exposed = zone === 'exterior' || playerPos.z > -4.8;
+      const noisy = exposed && (lanternOn || speedRatio > 0.35 || crouchBlend < 0.35);
+      this.uncleanAlertLook = THREE.MathUtils.lerp(this.uncleanAlertLook, noisy ? 1.0 : 0.0, Math.min(1, dt * 2.5));
+
+      for (let i = 0; i < this.torsoRigs.length; i++) {
+        const rig = this.torsoRigs[i];
+        const crawlPhase = elapsed * rig.speed + rig.phaseOffset;
+        const travel = this.uncleanStealthProgress * 195.0;
+        const curX = rig.baseX + travel;
+        const curZ = rig.baseZ - travel * 0.12;
+        const dragLurch = Math.max(0, Math.sin(crawlPhase)) * 1.35;
+        const curY = greenTerrainHeight(curX, curZ) - 0.5 + Math.abs(Math.sin(crawlPhase)) * 0.45;
+        rig.root.position.set(curX + dragLurch, curY, curZ);
+
+        // Elastic stretching & retracting arms!
+        const leftReach = 0.72 + Math.pow(Math.sin(crawlPhase * 0.5) * 0.5 + 0.5, 1.4) * 1.55;
+        const rightReach = 0.72 + Math.pow(Math.cos(crawlPhase * 0.5) * 0.5 + 0.5, 1.4) * 1.55;
+        if (rig.armLU) rig.armLU.scale.set(1.0, 1.0, leftReach);
+        if (rig.armLF) {
+          rig.armLF.position.set(rig.armLFBasePos.x, rig.armLFBasePos.y, rig.armLFBasePos.z * leftReach);
+          rig.armLF.scale.set(1.0, 1.0, 0.85 + leftReach * 0.35);
+        }
+        if (rig.armRU) rig.armRU.scale.set(1.0, 1.0, rightReach);
+        if (rig.armRF) {
+          rig.armRF.position.set(rig.armRFBasePos.x, rig.armRFBasePos.y, rig.armRFBasePos.z * rightReach);
+          rig.armRF.scale.set(1.0, 1.0, 0.85 + rightReach * 0.35);
+        }
+        if (rig.head) {
+          // If the player moves or shines their lantern, the closer giant slowly turns its blank face toward the house!
+          const alertTurn = i === 0 ? this.uncleanAlertLook * 0.58 : 0.0;
+          rig.head.rotation.y = Math.sin(crawlPhase * 0.35) * 0.24 + alertTurn;
+        }
+      }
+
+      if (noisy) {
+        dreadBoost = Math.max(dreadBoost, 0.86);
+        if (this.uncleanWarningCooldown <= 0) {
+          this.uncleanWarningCooldown = 6.5;
+          this.cb.onUncleanStealthWarning();
+        }
+      }
+
+      if (isHostOrSolo && this.uncleanStealthProgress >= 1.0) {
+        this.dispatchOrApply('complete_unclean_stealth');
+      }
+    }
+
+    // 11. Update ~300 Smooth Achromatic Watchers (stare up at window when indoors, track player outdoors on egress!)
+    if (this.crowdRevealed) {
+      const lookUp = zone === 'house2' || zone === 'house1';
+      const target = lookUp
+        ? new THREE.Vector3(14.3, 4.85, -11.5)
+        : new THREE.Vector3(playerPos.x, playerPos.y + 1.55, playerPos.z);
+      this.updateCrowdTransforms(target, lookUp);
+
+      if (zone === 'exterior') {
+        dreadBoost = Math.max(dreadBoost, 0.52);
+        if (isHostOrSolo && !this.groanTriggered && playerPos.z > 10.5) {
+          this.dispatchOrApply('groaning_vibration');
+        }
+      }
+    }
+
+    return { dreadBoost };
+  }
+}

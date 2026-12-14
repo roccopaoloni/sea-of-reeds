@@ -130,6 +130,52 @@ export const DOCUMENTS: Record<string, GameDocument> = {
     boardTitle: 'Survivor Shelter Ledger',
     boardTag: 'ROOM 2',
   },
+
+  green_jakulsiv_diary: {
+    id: 'green_jakulsiv_diary',
+    code: 'DOC-E093-G1',
+    title: 'BOUND DIARY OF HERVERF JAKULSIV',
+    date: 'CIRCA 1954 · RECOVERED CANON',
+    location: 'Green Farmhouse · Underground Bunker Floor',
+    summary: 'Leather-bound farmer diary retrieved beside the floor skeleton and empty revolver.',
+    body: [
+      'A traveling Blessed man traded me this book and told me to build a deeper shelter beneath the cellar and hide from other Blessed. We found his clothes and gear a mile down the road, empty, no body.',
+      'The smell of rotting meat came before it did. Trev looked straight at it and screamed. Its featureless head pressed down over him and he vanished right out of his clothes on the cellar stairs.',
+      'Opheri, Lisstieria, and I sealed ourselves in the concrete bunker below. The food turned rotten. Something thick and amber forced its way through the wall jack by the ladder. Dozens of faceless things circle the farmhouse every night. She will be first, then my wife, my love, then me.',
+    ],
+    highlighted: [
+      'Trev vanished from his clothes on the cellar stairs.',
+      'Something amber forced through the bunker wall jack; three shots left in the revolver.',
+    ],
+    discLayerTitle: 'SKETCHED INSIDE THE BACK COVER',
+    discLayerText:
+      '"My grandfather carved this symbol on his necklace and said it meant: run, hide, never go back. The day after he told me the Unclean are everything sinful in us, he was gone. [SYMBOL MATCHES DEEP ENGRAVING ON SCP-093]"',
+    boardTitle: 'Jakulsiv Family Diary',
+    boardTag: 'GREEN BUNKER',
+  },
+
+  green_silver_feathers_clippings: {
+    id: 'green_silver_feathers_clippings',
+    code: 'DOC-E093-G2',
+    title: 'CLIPPED NEWSPAPER ARTICLES (SILVER FEATHERS)',
+    date: '1954 · RECOVERED CANON',
+    location: 'Green Farmhouse · Underground Bunker Desk',
+    summary: 'Three carefully cut newspaper articles documenting the fall of the outlying farmlands.',
+    body: [
+      'CLIPPING I — OUTLYING FARMS AROUND SILVER FEATHERS UNREACHABLE. The Regional High Father has authorized no investigation. Citizens are instructed to report to their Blessed Voice and stock underground shelters.',
+      'CLIPPING II — CONCERN FOR SAFETY AND LIVELIHOOD DECLARED. Blessed Voices across outlying districts have vanished. All farmland residents must evacuate into concrete shelters immediately; scattered Unclean sightings remain unverified.',
+      'CLIPPING III — GLORIOUS SONG GOES SILENT. Silver Feathers Militia reports incursions at the perimeter and confirms conventional arms do nothing to the Unclean — only the most holy of implements. Denounce sinful neighbors without delay.',
+    ],
+    highlighted: [
+      'City of Silver Feathers (~4 km from the farm) & Glorious Song fell silent.',
+      'Conventional arms have no effect on the Unclean.',
+    ],
+    discLayerTitle: 'MARGIN NOTE IN RED PENCIL',
+    discLayerText:
+      '"They stopped answering on Faithful OS three days after Glorious Song went dark. The screen still wakes up with no power cord plugged in."',
+    boardTitle: 'Silver Feathers Clippings',
+    boardTag: 'GREEN BUNKER',
+  },
 };
 
 export const DOCUMENT_LIST: GameDocument[] = Object.values(DOCUMENTS);
