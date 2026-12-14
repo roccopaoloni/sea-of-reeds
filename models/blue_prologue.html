@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sea of Reeds — Blue Prologue World Sketch (E-093)</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #0d1d30; color: #cbd6e2;
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    user-select: none;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; image-rendering: pixelated; }
+  .hud {
+    position: fixed; left: 14px; right: 14px; bottom: 14px;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+    pointer-events: none;
+  }
+  .bar {
+    display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+    background: rgba(8, 13, 20, 0.86); border: 1px solid rgba(150, 185, 220, 0.24);
+    padding: 5px 6px; pointer-events: auto;
+  }
+  button {
+    appearance: none; border: 1px solid rgba(150, 185, 220, 0.22);
+    background: rgba(18, 28, 40, 0.88); color: #b5c6d8;
+    font: inherit; padding: 4px 8px; cursor: pointer;
+    transition: background .12s, color .12s, border-color .12s;
+  }
+  button:hover { background: rgba(34, 52, 74, 0.95); color: #eef5fc; }
+  button.active { background: #1e4b78; border-color: #63a4e6; color: #ffffff; }
+  .sep { width: 1px; height: 18px; background: rgba(150, 185, 220, 0.22); margin: 0 3px; }
+  .caption {
+    position: fixed; left: 14px; top: 14px; max-width: 520px;
+    background: rgba(8, 13, 20, 0.82); border: 1px solid rgba(150, 185, 220, 0.22);
+    padding: 8px 11px; pointer-events: none;
+  }
+  .caption strong { display: block; color: #eaf2fa; letter-spacing: .04em; margin-bottom: 2px; }
+  .caption span { color: #9ab0c7; }
+  .hint { color: #7e95ad; padding: 0 6px; }
+</style>
+</head>
+<body>
+<div class="caption" id="caption">
+  <strong>SEA OF REEDS · E-093 BLUE PROLOGUE WORLD SKETCH</strong>
+  <span>Loading Blender GLB world…</span>
+</div>
+
+<div class="hud">
+  <div class="bar">
+    <button data-view="arrival" class="active">1 Plains Arrival</button>
+    <button data-view="watchers">2 Mirror &amp; Watchers</button>
+    <button data-view="hole">3 Hole Rim</button>
+    <button data-view="corridor">4 Bunker Hall</button>
+    <button data-view="room2">5 Shelter Room</button>
+    <button data-view="room1">6 Sludge Room</button>
+    <button data-view="door7">7 Door 7 Crack</button>
+    <button data-view="overview">8 Overview</button>
+    <div class="sep"></div>
+    <button id="ps1Btn" class="active">PS1 Shader: ON</button>
+  </div>
+  <div class="bar"><span class="hint">drag orbit · right-drag pan · scroll zoom · keys 1–8</span></div>
+</div>
+
+<!-- Offline file:// fallback bundle -->
+<script src="./assets/blue_prologue_bundle.js"></script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const SURFACE_FOG = new THREE.Color(0x162b44);
+const BUNKER_FOG  = new THREE.Color(0x020304);
+scene.background = SURFACE_FOG.clone();
+scene.fog = new THREE.FogExp2(0x162b44, 0.0082);
+
+const camera = new THREE.PerspectiveCamera(56, innerWidth / innerHeight, 0.08, 480);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.maxDistance = 240;
+
+/* Low-res PS1 render target (270p HDR -> ACES -> sRGB -> Bayer 4x4 dither -> 5-bit depth) */
+let ps1Enabled = true;
+const PS1_HEIGHT = 270;
+let rt = makeRT();
+function makeRT() {
+  const aspect = Math.max(1, innerWidth / Math.max(1, innerHeight));
+  const w = Math.max(240, Math.round(PS1_HEIGHT * aspect));
+  return new THREE.WebGLRenderTarget(w, PS1_HEIGHT, {
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.HalfFloatType
+  });
+}
+
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tDiffuse: { value: rt.texture },
+    uRes: { value: new THREE.Vector2(rt.width, rt.height) }
+  },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uRes;
+    varying vec2 vUv;
+    float bayer4(vec2 p) {
+      int x = int(mod(p.x, 4.0));
+      int y = int(mod(p.y, 4.0));
+      int i = y * 4 + x;
+      if (i == 0) return 0.0/16.0;  if (i == 1) return 8.0/16.0;  if (i == 2) return 2.0/16.0;  if (i == 3) return 10.0/16.0;
+      if (i == 4) return 12.0/16.0; if (i == 5) return 4.0/16.0;  if (i == 6) return 14.0/16.0; if (i == 7) return 6.0/16.0;
+      if (i == 8) return 3.0/16.0;  if (i == 9) return 11.0/16.0; if (i == 10) return 1.0/16.0; if (i == 11) return 9.0/16.0;
+      if (i == 12) return 15.0/16.0;if (i == 13) return 7.0/16.0;  if (i == 14) return 13.0/16.0;return 5.0/16.0;
+    }
+    vec3 acesFilm(vec3 x) {
+      const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+    void main() {
+      vec3 lin = texture2D(tDiffuse, vUv).rgb * 1.08;
+      vec3 srgb = pow(acesFilm(lin), vec3(1.0 / 2.2));
+      vec2 px = floor(vUv * uRes);
+      float d = (bayer4(px) - 0.5) / 28.0;
+      vec3 col = clamp(srgb + d, 0.0, 1.0);
+      col = floor(col * 31.0 + 0.5) / 31.0;
+      float scan = 0.94 + 0.06 * mod(px.y, 2.0);
+      vec2 v = vUv * 2.0 - 1.0;
+      float vig = clamp(1.0 - 0.24 * dot(v, v), 0.65, 1.0);
+      gl_FragColor = vec4(col * scan * vig, 1.0);
+    }
+  `
+});
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+/* ---------- Lighting (Note: Blender (x, y, z) -> glTF/Three (x, z, -y)) ---------- */
+const hemi = new THREE.HemisphereLight(0x3a6496, 0x070d14, 0.62);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0x5b96db, 1.55);
+sun.position.set(-48, 16, -24);
+scene.add(sun);
+
+const flickers = [];
+function addPoint(color, intensity, dist, bx, by, bz, flickerAmt = 0) {
+  const l = new THREE.PointLight(color, intensity, dist, 1.9);
+  l.position.set(bx, bz, -by);
+  scene.add(l);
+  if (flickerAmt > 0) flickers.push({ light: l, base: intensity, amt: flickerAmt, phase: Math.random() * 10 });
+  return l;
+}
+
+// Mirror portal glow & shaft drop-lamp
+addPoint(0x68b8f8, 14.0, 14.0, -2.3, -35.2, 2.3, 0.35);
+addPoint(0xff963c, 15.0, 12.0, -0.36, 0.22, -3.35, 0.55);
+
+// Suffocating dark bunker chiaroscuro lights (z0 = -11.40, y_end = 30.20)
+const z0 = -11.40;
+addPoint(0x88c8f8,  4.2, 7.5,  0.0,  6.6,  z0 + 2.48, 0.55); // Dim entrance lamp
+addPoint(0xffa848,  4.5, 7.5,  0.0, 22.6,  z0 + 2.48, 0.75); // Dying far flicker lamp
+addPoint(0x8cc8f8,  8.5, 8.5,  0.0, 27.8,  z0 + 2.52, 0.35); // Tight cold spot over Door 7
+addPoint(0xffa848,  8.5, 7.5, -0.18, 14.1, z0 + 0.24, 0.22); // Dropped floor lantern
+addPoint(0xf28220, 14.0, 8.5, -3.55, 8.40, z0 + 2.25, 0.30); // Room 1 wet sludge light
+addPoint(0xd86e18,  4.0, 5.5, -2.65, 8.55, z0 + 1.25, 0.15); // Room 1 warm amber fill
+addPoint(0xffaa44, 11.5, 8.5,  3.22, 9.88, z0 + 1.24, 0.15); // Room 2 warm desk lamp
+addPoint(0xffa442,  4.5, 6.5,  2.15, 8.40, z0 + 1.65, 0.10); // Room 2 doorway spill
+addPoint(0xb8e0ff,  5.5, 4.2,  0.68, 30.8, z0 + 1.72, 0.10); // Door 7 peering crack rim
+
+/* ---------- Camera Presets (Blender (x,y,z) -> Three (x,z,-y)) ---------- */
+function b2t(x, y, z) { return [x, z, -y]; }
+const VIEWS = {
+  arrival:  { pos: b2t(-1.6, -24.5, 2.25), tgt: b2t(2.0, 50.0, 7.2), underground: false,
+              title: 'VAST BLUE PLAINS ARRIVAL', desc: '520m storm-twilight steppe: 36m tether cable, endless receding telegraph poles, water tower, silo, and colossal Unclean 190m-255m out in the fog.' },
+  watchers: { pos: b2t(2.8, -26.5, 2.25),  tgt: b2t(-5.2, -41.5, 2.2), underground: false,
+              title: 'ENTRY MIRROR & 37 SILENT WATCHERS', desc: 'All 37 featureless achromatic figures arrayed across the misty southern ridge behind the mirror — untouched by the blue world light.' },
+  hole:     { pos: b2t(-0.15, -3.15, 2.15), tgt: b2t(0.0, 0.35, -2.15), underground: false,
+              title: 'THE CRUDELY DUG HOLE (11.4m DROP)', desc: 'Rotting timber shoring, tripod pulley, shovel, and taut steel cable dropping straight into the dark earthen throat.' },
+  corridor: { pos: b2t(0.05, 5.15, z0 + 1.56), tgt: b2t(0.05, 29.5, z0 + 1.28), underground: true,
+              title: '26m BURIED 1954 BUNKER CORRIDOR', desc: 'Suffocating pitch-black hallway: dying entrance lamp, dropped lantern beam, and the barricaded 7th Door at the vanishing point.' },
+  room2:    { pos: b2t(2.68, 7.02, z0 + 1.44), tgt: b2t(4.05, 9.95, z0 + 1.18), underground: true,
+              title: 'ROOM 2 · SURVIVOR SHELTER', desc: 'Fragile warm desk lamp pool surrounded by dark tomb corners — iron cot, tube radio, cereal boxes, bottles, and canon newspaper clipping.' },
+  room1:    { pos: b2t(-2.45, 8.82, z0 + 1.48), tgt: b2t(-4.55, 8.55, z0 + 0.68), underground: true,
+              title: 'ROOM 1 · CONTAMINATED MELTED SLUDGE', desc: 'Wet, glossy, viscous brown-amber melted-plastic pools, wall rivulets, and conformal liquid pour running down the overturned cot.' },
+  door7:    { pos: b2t(0.18, 26.85, z0 + 1.48), tgt: b2t(0.16, 30.5, z0 + 1.46), underground: true,
+              title: 'DOOR 7 · BARRICADED END', desc: 'Toppled steel shelving wedged against Door 7 — four pale featureless fingers curling around the cracked steel edge in the dark.' },
+  overview: { pos: b2t(32.0, -52.0, 21.5), tgt: b2t(0.0, 42.0, 4.5), underground: false,
+              title: 'VAST WORLD OVERVIEW · E-093 BLUE', desc: 'Sweeping storm-twilight steppe, 14 receding poles, water tower, ruined silo, boundary cairn, barren hole, and twin colossal horizon Unclean.' },
+};
+
+let animCam = null;
+function setAtmosphere(underground) {
+  if (underground) {
+    scene.background.copy(BUNKER_FOG);
+    scene.fog.color.copy(BUNKER_FOG);
+    scene.fog.density = 0.048;
+    hemi.intensity = 0.03;
+    sun.intensity = 0.0;
+  } else {
+    scene.background.copy(SURFACE_FOG);
+    scene.fog.color.copy(SURFACE_FOG);
+    scene.fog.density = 0.0082;
+    hemi.intensity = 0.62;
+    sun.intensity = 1.55;
+  }
+}
+
+function setView(name, instant = false) {
+  const v = VIEWS[name];
+  if (!v) return;
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  document.getElementById('caption').innerHTML = `<strong>${v.title}</strong><span>${v.desc}</span>`;
+  setAtmosphere(v.underground);
+  if (instant) {
+    camera.position.set(...v.pos);
+    controls.target.set(...v.tgt);
+    controls.update();
+    animCam = null;
+  } else {
+    animCam = {
+      t: 0,
+      p0: camera.position.clone(),
+      p1: new THREE.Vector3(...v.pos),
+      t0: controls.target.clone(),
+      t1: new THREE.Vector3(...v.tgt)
+    };
+  }
+}
+
+document.querySelectorAll('[data-view]').forEach(btn => btn.addEventListener('click', () => setView(btn.dataset.view)));
+const ps1Btn = document.getElementById('ps1Btn');
+ps1Btn.addEventListener('click', () => {
+  ps1Enabled = !ps1Enabled;
+  ps1Btn.textContent = ps1Enabled ? 'PS1 Shader: ON' : 'PS1 Shader: OFF';
+  ps1Btn.classList.toggle('active', ps1Enabled);
+});
+const keyOrder = ['arrival', 'watchers', 'hole', 'corridor', 'room2', 'room1', 'door7', 'overview'];
+addEventListener('keydown', (e) => {
+  const idx = parseInt(e.key, 10) - 1;
+  if (idx >= 0 && idx < keyOrder.length) setView(keyOrder[idx]);
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  rt.dispose();
+  rt = makeRT();
+  postMat.uniforms.tDiffuse.value = rt.texture;
+  postMat.uniforms.uRes.value.set(rt.width, rt.height);
+});
+controls.addEventListener('start', () => { animCam = null; });
+
+/* ---------- GLB Loader ---------- */
+const loader = new GLTFLoader();
+function enforcePS1Textures(root) {
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((mat) => {
+      if (!mat) return;
+      // Keep viscous liquid sludge smoothly filtered (fluid reflections & normal ripples!)
+      if (mat.name === 'BP_AmberSludge') {
+        ['map', 'roughnessMap', 'normalMap'].forEach((slot) => {
+          if (mat[slot]) {
+            mat[slot].magFilter = THREE.LinearFilter;
+            mat[slot].minFilter = THREE.LinearMipmapLinearFilter;
+            mat[slot].generateMipmaps = true;
+            mat[slot].needsUpdate = true;
+          }
+        });
+        return;
+      }
+      ['map', 'emissiveMap'].forEach((slot) => {
+        if (mat[slot]) {
+          mat[slot].magFilter = THREE.NearestFilter;
+          mat[slot].minFilter = THREE.NearestFilter;
+          mat[slot].generateMipmaps = false;
+          mat[slot].needsUpdate = true;
+        }
+      });
+    });
+  });
+}
+function b64ToArrayBuffer(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+function loadWorld() {
+  return new Promise((resolve, reject) => {
+    const useBundle = () => {
+      const b64 = window.__BLUE_PROLOGUE_GLB__;
+      if (!b64) return reject(new Error('Missing blue_prologue bundle'));
+      loader.parse(b64ToArrayBuffer(b64), '', (gltf) => {
+        enforcePS1Textures(gltf.scene);
+        resolve(gltf.scene);
+      }, reject);
+    };
+    if (location.protocol === 'file:' && window.__BLUE_PROLOGUE_GLB__) return useBundle();
+    loader.load('./assets/blue_prologue.glb', (gltf) => {
+      enforcePS1Textures(gltf.scene);
+      resolve(gltf.scene);
+    }, undefined, () => useBundle());
+  });
+}
+
+async function init() {
+  const world = await loadWorld();
+  scene.add(world);
+  setView('arrival', true);
+}
+
+const clock = new THREE.Clock();
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+  for (const f of flickers) {
+    const wave = Math.sin(t * 7.5 + f.phase) * Math.sin(t * 19.3 + f.phase * 2.1);
+    f.light.intensity = Math.max(0.2, f.base + wave * f.amt * f.base * 0.22);
+  }
+  if (animCam) {
+    animCam.t = Math.min(1, animCam.t + dt * 2.4);
+    const s = animCam.t * animCam.t * (3 - 2 * animCam.t);
+    camera.position.lerpVectors(animCam.p0, animCam.p1, s);
+    controls.target.lerpVectors(animCam.t0, animCam.t1, s);
+    if (animCam.t >= 1) animCam = null;
+  }
+  controls.update();
+  if (ps1Enabled) {
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    renderer.render(postScene, postCam);
+  } else {
+    renderer.setRenderTarget(null);
+    renderer.render(scene, camera);
+  }
+}
+
+init().then(tick).catch((err) => {
+  document.getElementById('caption').innerHTML = `<strong>LOAD ERROR</strong><span>${err.message}</span>`;
+});
+</script>
+</body>
+</html>

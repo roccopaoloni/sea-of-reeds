@@ -1,0 +1,360 @@
+# 07 - Decisions
+
+One entry per decision, however small. Status: **Accepted** (user chose it), **Proposed** (my suggestion, not yet confirmed), **Superseded**.
+
+---
+
+## D-001 - Adapt SCP-093
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: The project is an adaptation of SCP-093 (NekoChris, SCP Wiki, CC BY-SA 3.0).
+- Rationale: The source already contains a world, a structure and a tone that fit the intended game.
+- Consequences: Attribution and share-alike obligations apply.
+
+## D-002 - Adventure, not friendslop
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Build an atmospheric adventure game, not a 1-4 player party horror game.
+- Rationale: The logs are reports, not a party scenario; adventure pacing and eerie vastness pull against four people shouting.
+- Consequences: Co-op becomes optional and later, not the core.
+
+## D-003 - Solo-first, co-op later
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: Design and build single player first; keep co-op as a later option.
+- Rationale: Netcode multiplies scope; the adventure must be fun alone.
+- Consequences: No multiplayer in the first playable.
+
+## D-004 - The player is the next expedition
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The player is a Foundation agent sent through after the previous test program, when the mirror reactivates.
+- Rationale: Gives a reason to be in the hub, a reason to go back, and a clean knowledge boundary.
+- Consequences: The previous expedition's fate becomes the opening mystery.
+
+## D-005 - Recap as a quick cinematic
+- Date: 2026-12-13
+- Status: Accepted direction; format Proposed
+- Decision: Recap the previous expedition in 1-2 minutes, not a long cutscene. Proposed format: a ~90 s CRT debrief tape in the hub.
+- Rationale: The player needs the emotional context without losing control or sitting through lore.
+- Consequences: The tape is optional to watch; the world must repeat what matters.
+
+## D-006 - Memories are an overlay
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Memory sequences play over the present room; the player stays where they are. They are not entered scenes.
+- Rationale: Tenser, simpler, and keeps the body vulnerable in the present.
+- Consequences: The present must be observable enough to stay fair while the memory plays.
+
+## D-007 - Memory danger is attention, not permanent debuffs
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Listening is risky, but it never applies a permanent penalty. Costs are immediate and situational: attracted Unclean, elapsed time, drained battery, closed doors. Listening can be stopped at any time and what was heard is kept.
+- Rationale: Permanent taxes get optimized away and make players skip the best content; the game is already tough.
+- Consequences: Essential clues must arrive early; full listening is optional depth.
+
+## D-008 - Knowledge-gated progression
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: Progress comes from understanding (documents, conclusions, memory) rather than keys or stats.
+- Rationale: Matches the source's documentary form and keeps scope cheap.
+- Consequences: The journal must be a real puzzle board, not a lore dump.
+
+## D-009 - The Unclean absorb, they do not kill
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: Being caught is a state with escape and memory-space consequences, not a death screen.
+- Rationale: The source says absorbed people stay conscious inside; that is more interesting than combat.
+- Consequences: Needs an escape sequence design and a failure-state plan.
+
+## D-010 - Documents are 3D objects; light reveals layers
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: Notes are handled physically; the disc's colored light reveals different text layers.
+- Rationale: Reading becomes an action, tied to the game's central object.
+- Consequences: Needs a document rendering system and legibility testing.
+
+## D-011 - No long cinematics, no walls of text
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Keep every note to a screen and every cutscene short. Everything else is environment, sound or a playable beat.
+- Rationale: The user explicitly asked for dynamic delivery.
+- Consequences: Writers must cut canon aggressively.
+
+## D-012 - Never fully explain He
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: He remains a cosmic entity the player can only partially understand.
+- Rationale: The source deliberately withholds it; explanation kills the horror.
+- Consequences: Endings must work with partial knowledge.
+
+## D-013 - Keep the design record in this folder
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: All decisions go into `docs/*.md`, with each decision logged here.
+- Rationale: The project outlives any one conversation.
+- Consequences: These docs are the source of truth for design.
+
+## D-014 - PS1 aesthetic through the render pipeline
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: Achieve the look with a low-res render target, vertex snapping, affine UVs, baked lighting, fog and dithering.
+- Rationale: Cheap, authentic, and makes every authored asset look correct.
+- Consequences: Text readability and shader portability must be tested early.
+
+## D-015 - Five tests become acts around one hub
+- Date: 2026-12-13
+- Status: Proposed
+- Decision: Use Blue as prologue, Green/Violet/Yellow as acts, Red as finale, with the containment cell as hub.
+- Rationale: The source is already episodic; this compresses it without losing its spine.
+- Consequences: Not every room of every log survives the cut.
+
+## D-016 - One player, one color
+- Date: 2026-12-13
+- Status: Accepted in principle; details Open
+- Decision: Each player has a single color, and that color is their lens on E-093. The disc takes the hue of whoever holds it (source rule: hue reflects the holder's regrets). A player's color determines what their light reveals, which layer of a room they can see, which memories they can hear, and which destination the mirror opens for them. In co-op, players in the same room see different layers and must describe them to each other. Solo play still follows the rule: one player, one color.
+- Rationale: It is the most SCP-specific rule in the source, it gives co-op asymmetry without extra content, and it turns the disc into a character rather than a key.
+- Consequences: Essential content can never be gated behind another player's color. Assignment is settled in D-017; how often it changes is settled in D-018.
+
+## D-017 - Color comes from a short intake about regrets
+- Date: 2026-12-13 (Superseded 2026-12-14 by **D-043**)
+- Status: **Superseded**
+- Decision: At the start (and for each co-op player), a short intake asks what you regret. The answers set your color.
+- Rationale: Originally intended to tie the disc's color rule to a personal prompt.
+- Consequences: Implemented initially as a 3-question CRT intake, then removed in D-043 in favor of instant random per-player color assignment so multiplayer portal routing stays snappy and unpredictable.
+
+## D-018 - Color is fixed per crossing, re-read at act breaks
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: A color does not change mid-crossing. At act breaks it is re-evaluated against what the player has done.
+- Rationale: Stable enough to plan around, but able to evolve with the story. Avoids mood-ring reactivity.
+- Consequences: The player must be able to understand why it changed.
+
+## D-019 - The first slice is the Blue prologue
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The first playable is the Blue prologue: plains, hole, bunker corridor.
+- Rationale: No enemy, cheapest art, and it teaches scale, descent, documents and the first memory overlay.
+- Consequences: No Unclean AI is needed for the slice; the memory and document systems are.
+
+## D-020 - First-person camera
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The game is first person.
+- Rationale: The player is the camera of a recovered feed; it also matches the memory overlay, where the present must be visible around the past.
+- Consequences: No fixed-angle camera system. FOV and head bob are tuning matters.
+
+## D-021 - Being absorbed is an escape sequence
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: When the Unclean catches you, you enter a short playable escape sequence inside it. Escape costs time and items and shows the minds within. It is not a plain game over.
+- Rationale: The source says absorbed people remain conscious inside; that is the best horror idea available.
+- Consequences: Needs its own small level/state per act, budgeted carefully.
+
+## D-022 - Frequent checkpoints
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The game autosaves at frequent checkpoints.
+- Rationale: Horror without lost progress; the tension stays in the moment.
+- Consequences: Checkpoint placement must not defuse the Unclean encounters.
+
+## D-023 - Tears are mechanical and narrative
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Using Tears attracts the Unclean and changes which memories the player can hear. Heavy use is an ending path, not a game over.
+- Rationale: It makes the sacrament a real trade and ties it to the memory system.
+- Consequences: Needs a visible enough feedback loop that players understand the trade.
+
+## D-024 - Absorption first, rare death
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Absorption by the Unclean is the main failure. Physical death is rare. The game uses checkpoints.
+- Rationale: Keeps the horror of the source (being taken) as the main stake instead of a shooter's death loop.
+- Consequences: Death still needs rules; the escape sequence carries most of the failure design.
+
+## D-025 - The ending is a final choice where both options cost
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The player chooses between sealing the mirror and staying. Both cost something the player chose earlier.
+- Rationale: A choice between two losses is more SCP than a good/bad ending.
+- Consequences: The costly thing must be established in act 1.
+
+## D-026 - The toll is something the player chose earlier
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: To return, the disc takes an object, person or memory the player chose earlier.
+- Rationale: The cost is personal and premeditated by the player.
+- Consequences: Needs a clean way to select and remember the pledge.
+
+## D-027 - The revolver is a story object
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: If the player finds the magnetic-rail revolver, it is a story object. It never solves the Unclean.
+- Rationale: The source's gun is a narrative artifact with a disturbing history, not a combat solution.
+- Consequences: It can open a scene, a confession or a bad ending, but no enemy needs a combat AI.
+
+## D-028 - The journal is a hub evidence board
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: In the field, documents file themselves automatically with no menu. Deduction happens only on the evidence wall in the containment cell, where the player pins clues together and the game confirms conclusions.
+- Rationale: Keeps the knowledge-gating pillar without turning exploration into spreadsheet management. The board is a place you choose to visit.
+- Consequences: The hub must stay interesting to return to; the board needs a clean UI and a reason to use it beyond the main path.
+
+## D-029 - The 1972 agent is a found journal plus one echo
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: His report is a document the player finds, and one memory echo shows a moment of his last crossing.
+- Rationale: Gives the report a face without turning him into a companion.
+- Consequences: The echo must not contradict what the report says.
+
+## D-030 - The handler is a human voice with limited knowledge
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: A dry human radio voice in the hub, who knows less than they pretend.
+- Rationale: A fallible voice keeps the mystery alive; an AI or a liar would make the hub about them.
+- Consequences: They need reasons to be wrong that are not plot holes.
+
+## D-031 - The pond kid is an easter egg document
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The modern-sounding kid from the source appears as a missable document, not a companion.
+- Rationale: It is a wonderful inexplicable detail, not a load-bearing character.
+- Consequences: It must be findable but not required.
+
+## D-032 - The High Fathers are one distant glimpse
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: They are shown once, far away (a sky platform), and never converse.
+- Rationale: The rulers who left are scarier as a rumor with one silhouette.
+- Consequences: No dialogue or AI for them.
+
+## D-033 - Handler voice only in the slice
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Only the handler is voiced; everything else is text and sound.
+- Rationale: Cheap, keeps the quiet, and gives the hub one human presence.
+- Consequences: Text must carry the rest; subtitles always.
+
+## D-034 - Co-op shape is shared expedition, drop-in
+- Date: 2026-12-13
+- Status: Accepted (later feature)
+- Decision: If co-op is built, it is 1-4 players in the same world, drop-in, splitting up to follow different clues.
+- Rationale: The user chose it over the asymmetric field/hub version.
+- Consequences: Still solo-first (D-003); the one-player-one-color rule must not block solo progress.
+
+## D-035 - Target length is 4-6 hours
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The full game is a tight 4-6 hours.
+- Rationale: One strong idea per act, replayable, no filler.
+- Consequences: Canon must be cut hard; each act earns its length.
+
+## D-036 - Text renders at native resolution
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The world renders at 320x240, but documents and UI text render crisp at native resolution.
+- Rationale: The aesthetic should not make the game unreadable.
+- Consequences: Two rendering layers to maintain; the UI must still look period-correct.
+
+## D-037 - Stack: TypeScript + Vite + Three.js
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Build with TypeScript, Vite and Three.js (WebGL2).
+- Rationale: Types for content data and systems, fast builds, the rendering library the concept is built around.
+- Consequences: The repo needs a clean content-data layer, not just scene code.
+
+## D-038 - Co-op transport: PeerJS / WebRTC
+- Date: 2026-12-13
+- Status: Accepted (later feature)
+- Decision: If co-op is built, players connect directly through PeerJS/WebRTC rather than a game server.
+- Rationale: Friends can play without infrastructure.
+- Consequences: Host-authoritative simulation; NAT/signaling edge cases; no dedicated-server features.
+
+## D-039 - Plan for CC BY-SA compliance
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Credit the source author, keep the same license on adapted content, and verify the terms before release.
+- Rationale: The source is CC BY-SA 3.0; the project is a derivative.
+- Consequences: The repo and the game need visible attribution; distribution terms must be checked before launch.
+
+## D-040 - Working title: Sea of Reeds
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: The working title is **Sea of Reeds**.
+- Rationale: It is the older name of the Red Sea, so it points at the source without being SCP-obvious, and it evokes a crossing into another land.
+- Consequences: It is a working title; the final name can change.
+
+## D-041 - Physics: capsule + raycasts
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Use capsule movement, raycast interaction and simple collision volumes. No physics engine in the slice.
+- Rationale: The game is walking, hiding and listening; an engine would add tuning cost for verbs the game does not need. Collision stays behind an interface so an engine can be added later.
+- Consequences: Scripted doors and props; no ragdolls or stacking in v1.
+
+## D-042 - Locked Art Direction: 1974 Reopened Annex & Masked Field Explorer
+- Date: 2026-12-13
+- Status: Accepted
+- Decision: Lock in the hybrid visual direction combining aged 1960s/70s Cold War containment brutalism with decaying analog archive horror (peeling damp concrete walls, broken lighting, draped quarantine tarp over a tarnished mirror, 04:00 stopped clock, reel-to-reel tape mainframe, CRT debrief station) and a masked Cold War military-surplus Field Explorer protagonist (waxed-canvas parka, wool watch-cap + caver headlamp, vintage rubber hood-mask with brass eyepieces, snout, corrugated hose and chest filter canister, aluminum-frame rucksack, 16mm shoulder cam, boxy 1960s lantern). Full visual specification recorded in `04a-art-direction-spec.md` with reference assets in `models/`.
+- Rationale: Pure clean bunker/military felt too modern and generic; pure domestic tape vault lost the Foundation containment weight; an exposed low-poly face broke the uncanny horror tone. The aged 1974 annex + masked surplus explorer hits the exact eerie, timeless, expedition-focused mood of SCP-093.
+- Consequences: All future environments, props, first-person hands, mirror reflections, and co-op avatars follow `04a-art-direction-spec.md` (no modern SWAT gear, no exposed player face, strict 1950s–70s analog materiality, 64–128px nearest-filtered textures, and high-contrast chiaroscuro lighting).
+
+## D-043 - Random per-player disc color assignment (Supersedes D-017)
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision: Remove the cryptic 3-question intake mechanic entirely and assign each player a random SCP-093 disc color (`blue`, `green`, `violet`, or `yellow`) via `pickRandomDiscColor()`.
+- Rationale: Answering cryptic questions slowed down lobby entry and didn't scale cleanly to multiplayer. Random per-player color assignment keeps lobby flow immediate and makes each player's assigned color directly determine where the mirror portal takes the expedition when multiplayer and additional worlds are added.
+- Consequences: Removed `INTAKE_QUESTIONS`, `showIntakeFlow`, and the Desk CRT intake prompt; untouched pedestal disc shifts immediately to the player's random color upon pickup.
+
+## D-044 - First-person lobby disc placement animation on the mirror
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision: Before crossing into a portal from the Annex 093 Hub, play a first-person animation of the character stepping up to the mirror, reaching forward to press their glowing disc flat onto the glass, retracting their hand as the disc adheres to the surface, and triggering a colored liquid-mirror activation ripple before stepping through.
+- Rationale: Physically placing SCP-093 against the mirror is the iconic SCP-093 ritual and visually signals whose color is opening the portal (especially important for future multiplayer).
+- Consequences: Added `mirrorPlaceSeq` in `gameApp.ts`, reach/retract pose controls in `firstPersonRig.ts`, and world-space placed disc + ripple shader in `hubScene.ts`.
+
+## D-045 - Bunker return gated on exploring all 7 doors
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision: Prevent Control from recalling the player early—and prevent the shaft tether cable from pulling the player back up—until every single door in the bunker corridor (`L-1`, `R-1`, `L-2`, `R-2`, `L-3`, `R-3`, and `07`, including L-1's room event, R-2's scare, and Door 07's scare) has been explored.
+- Rationale: Previously, returning after L-1 or R-2 triggered extraction too soon and let players skip half the bunker. Gating return on all 7 doors ensures every environmental story beat and scare is experienced cleanly regardless of exploration order.
+- Consequences: Added `getMissingBunkerDoorLabels()` / `areAllBunkerDoorsExplored()` in `blueTestWorld.ts`, updated HUD objective tracking, added early-return reminder + order-independent Control recall lines in `gameApp.ts`.
+
+## D-046 - Door 07 climax: dead silence, three knocks, silhouette reveal, slam + sludge, and cascading corridor lamp blowout
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision: Inspecting Door 07 (the barricaded last door) triggers a multi-beat scare: fluorescent hum cuts to dead silence -> three slow heavy knocks behind the steel -> door creaks open revealing a motionless achromatic silhouette inches away -> door slams violently shut as wet brown sludge seeps under the threshold -> every corridor fluorescent lamp blows out in sequence from Door 07 back to the dirt tunnel, forcing retreat on lantern light with frantic updated Control dialog.
+- Rationale: Gives the corridor's dead end a true climax that physically forces the player back down the dark hall rather than ending on a static locked message.
+- Consequences: Added `door7Silhouette`, `door7VoidLight`, `door7SludgePool`, and per-fixture `blown` cascade in `blueTestWorld.ts`, plus new blackout radio lines (`blue_door7_blackout_retreat`, `blue_door7_blackout_more`).
+
+## D-047 - Watchers always track the player
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision: All 37 achromatic Watchers continuously turn their bodies and heads to face the player (turning faster when you walk right among them, with subtle eye-level head pitch).
+- Rationale: Walking among 37 motionless silhouettes that silently pivot to stay locked onto you delivers pure uncanny dread without breaking their stillness.
+- Consequences: Updated `watcherFigures` in `blueTestWorld.ts` to track per-watcher head mesh, turn speed, and smooth shortest-angle yaw/pitch updates.
+
+## D-048 - Watching Giant final stage: Uncanny VHS Dropout Snap-Kill + .38 Revolver counterplay
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision: Remove the Watching Giant's `34m` stop limit. It remains eerily motionless while observed, advancing in unseen leaps or VHS stare-dropouts down to a crushing `16.5m` overhead loom (with an urgent Control warning). Letting either timer expire one more time from close range triggers a violent VHS blackout snap-kill where its colossal smooth featureless face (showing any `.38` bullet craters) fills the screen inches away before cutting to `BLUE TEST · SIGNAL LOST` with an instant `RETRY RETURN SPRINT` button. Firing the canon 5-round `.38` revolver into its face craters it and staggers its advance timers (`2.4s`) without killing it.
+- Rationale: Keeps the Giant unsettlingly still (pure analog horror, no clunky chase loop) while reminding curious players who linger or stare too long that it is lethal, and gives the canon `.38` revolver meaningful tension-driven counterplay.
+- Consequences: Added `uCloseKill` mist pullback, `snapGiantInFrontOfFace`, stagger timer, `blue_giant_overhead` warning, and `showBlueTestKilled` / `retryReturnSprint`.
+
+## D-049 - 1974 Analog Tether-Radio DSP & 21-Line Drop-In Voice Sheet
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision: Route all radio voice lines through a live Web Audio 1974 Mission Control DSP chain (tape wow/flutter, carbon-mic EQ, saturation, room slapback, keyed static, NASA Quindar tones) with `.wav`/`.ogg`/`.mp3` drop-in overrides in `public/audio/voice/lines/` and 1969 Public Domain NASA fallback recordings. Track all active lines in `public/audio/voice/CHATTERBOX_BATCH_SHEET.md`.
+- Rationale: Keeps production lightweight while making any clean dry voice recording (live mic or Chatterbox) sound authentically like 1974 tethered console audio.
+- Consequences: 9 of 21 active lines are currently recorded in `public/audio/voice/lines/`; 12 remain queued in `CHATTERBOX_BATCH_SHEET.md`.
+
+## D-050 - 5-Player Canon-Ordered Multiplayer Lobbies & WebRTC Voice (Expands D-034, D-038, D-043)
+- Date: 2026-12-14
+- Status: Accepted & Implemented
+- Decision:
+  - **Max 5 players** per lobby, matching the 5 original SCP-093 canon test colors in strict order: **Blue → Green → Violet → Yellow → Red** (`CANON_COLOR_ORDER` in `src/content/intake.ts`).
+  - **Transport & Lobbies:** Host-authoritative **PeerJS / WebRTC** (`src/net/networkManager.ts`) with shareable 6-character room codes and `?join=CODE` invite links; no dedicated server required.
+  - **Annex 093 Hub as Live 3D Lobby:** Hosting or joining drops players directly into the 3D Annex 093 Hub. Each player receives a unique random color (guaranteeing the current required canon color—starting with Blue—is always assigned). Anyone can pick up their disc from the pedestal; only the holder of the next required canon color can activate the mirror, pulling the entire squad through together (routing to Blue Test until later color worlds are built).
+  - **WebRTC Proximity + 1974 Radio Voice Chat (`src/net/voiceAudio.ts`):** Mesh WebRTC audio routed through dual Web Audio paths—3D HRTF proximity audio when close and at the same elevation, seamlessly crossfading into the 1974 tether-radio DSP filter over distance, across the 48m shaft, or while spectating. Supports Push-to-Talk (`V`), Open Mic, Mute (`M`), and silent listen-only fallback without a mic.
+  - **Blue Test Co-op & Spectator Mode:** Shared host-authoritative doors, scares, 7-door checklist, Watchers, and Watching Giant; independent pulley shaft rides; remote masked explorer avatars (`player.glb` in `src/game/remotePlayerAvatar.ts`) with visible colored discs, aimed lantern beams, and `.38` muzzle flashes; Giant snap-kill or early extraction transitions the player into live teammate Spectator Mode (`[A/D]` switch feed) until all survivors extract or a team wipe triggers host-led return-sprint retry.
+- Rationale: Ties lobby size and progression directly to SCP-093's 5-color canon (preventing starting on Red), preserves the eerie atmospheric tone via spatial/radio voice and masked explorer avatars, and keeps hosting zero-infrastructure via PeerJS.
+- Consequences: Added `peerjs`, `src/net/` (`protocol.ts`, `networkManager.ts`, `voiceAudio.ts`), `src/game/remotePlayerAvatar.ts`, multiplayer HUD/Pause/Lobby/Settings UI, and host-authoritative sync hooks in `hubScene.ts`, `blueTestWorld.ts`, and `gameApp.ts`.

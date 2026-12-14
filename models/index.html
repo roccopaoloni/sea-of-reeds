@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sea of Reeds — Site-19 Annex 093 &amp; 1974 Explorer</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #060706; color: #c8c2b0;
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    user-select: none;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; image-rendering: pixelated; }
+  .hud {
+    position: fixed; left: 14px; right: 14px; bottom: 14px;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+    pointer-events: none;
+  }
+  .bar {
+    display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+    background: rgba(10, 11, 10, 0.86); border: 1px solid rgba(180, 172, 150, 0.22);
+    padding: 5px 6px; pointer-events: auto;
+  }
+  button {
+    appearance: none; border: 1px solid rgba(180, 172, 150, 0.22);
+    background: rgba(24, 26, 23, 0.88); color: #bdb6a2;
+    font: inherit; padding: 4px 9px; cursor: pointer;
+    transition: background .12s, color .12s, border-color .12s;
+  }
+  button:hover { background: rgba(46, 48, 43, 0.95); color: #efeae0; }
+  button.active { background: #7a2316; border-color: #c74732; color: #fff6ec; }
+  .sep { width: 1px; height: 18px; background: rgba(180, 172, 150, 0.2); margin: 0 3px; }
+  .caption {
+    position: fixed; left: 14px; top: 14px; max-width: 470px;
+    background: rgba(10, 11, 10, 0.82); border: 1px solid rgba(180, 172, 150, 0.20);
+    padding: 8px 11px; pointer-events: none;
+  }
+  .caption strong { display: block; color: #ece6d8; letter-spacing: .04em; margin-bottom: 2px; }
+  .caption span { color: #9c9684; }
+  .hint { color: #8b8575; padding: 0 6px; }
+</style>
+</head>
+<body>
+<div class="caption" id="caption">
+  <strong>SEA OF REEDS · SITE-19 ANNEX 093 (1974)</strong>
+  <span>Loading Blender GLB assets…</span>
+</div>
+
+<div class="hud">
+  <div class="bar">
+    <button data-view="diorama" class="active">Hub + Explorer</button>
+    <button data-view="player">Explorer Close-Up</button>
+    <button data-view="interior">Inside Hub</button>
+    <div class="sep"></div>
+    <button id="ps1Btn" class="active">PS1 Shader: ON</button>
+  </div>
+  <div class="bar"><span class="hint">drag orbit · right-drag pan · scroll zoom · keys 1–3</span></div>
+</div>
+
+<!-- Offline file:// fallback bundle generated from assets/*.glb -->
+<script src="./assets/bundle.js"></script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const PLAYER_POS = [-0.78, 0, 1.38];
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x060706);
+scene.fog = new THREE.FogExp2(0x060706, 0.022);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.08, 100);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.maxDistance = 26;
+
+/* Low-res PS1 render target (270p HDR -> ACES -> sRGB -> Bayer 4x4 dither -> 5-bit depth) */
+let ps1Enabled = true;
+const PS1_HEIGHT = 270;
+let rt = makeRT();
+function makeRT() {
+  const aspect = Math.max(1, innerWidth / Math.max(1, innerHeight));
+  const w = Math.max(240, Math.round(PS1_HEIGHT * aspect));
+  return new THREE.WebGLRenderTarget(w, PS1_HEIGHT, {
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.HalfFloatType
+  });
+}
+
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tDiffuse: { value: rt.texture },
+    uRes: { value: new THREE.Vector2(rt.width, rt.height) }
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uRes;
+    varying vec2 vUv;
+    float bayer4(vec2 p) {
+      int x = int(mod(p.x, 4.0));
+      int y = int(mod(p.y, 4.0));
+      int i = y * 4 + x;
+      if (i == 0) return 0.0/16.0;  if (i == 1) return 8.0/16.0;  if (i == 2) return 2.0/16.0;  if (i == 3) return 10.0/16.0;
+      if (i == 4) return 12.0/16.0; if (i == 5) return 4.0/16.0;  if (i == 6) return 14.0/16.0; if (i == 7) return 6.0/16.0;
+      if (i == 8) return 3.0/16.0;  if (i == 9) return 11.0/16.0; if (i == 10) return 1.0/16.0; if (i == 11) return 9.0/16.0;
+      if (i == 12) return 15.0/16.0;if (i == 13) return 7.0/16.0;  if (i == 14) return 13.0/16.0;return 5.0/16.0;
+    }
+    vec3 acesFilm(vec3 x) {
+      const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+    void main() {
+      vec3 lin = texture2D(tDiffuse, vUv).rgb * 1.05;
+      vec3 srgb = pow(acesFilm(lin), vec3(1.0 / 2.2));
+      vec2 px = floor(vUv * uRes);
+      float d = (bayer4(px) - 0.5) / 28.0;
+      vec3 col = clamp(srgb + d, 0.0, 1.0);
+      col = floor(col * 31.0 + 0.5) / 31.0;
+      float scan = 0.94 + 0.06 * mod(px.y, 2.0);
+      vec2 v = vUv * 2.0 - 1.0;
+      float vig = clamp(1.0 - 0.24 * dot(v, v), 0.65, 1.0);
+      gl_FragColor = vec4(col * scan * vig, 1.0);
+    }
+  `
+});
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+/* ---------- Stage & 1974 Annex Lighting ---------- */
+scene.add(new THREE.HemisphereLight(0x58625c, 0x100e0c, 0.42));
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(60, 60),
+  new THREE.MeshStandardMaterial({ color: 0x0b0c0b, roughness: 0.96, metalness: 0.04 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.26;
+scene.add(ground);
+
+const flickers = [];
+function addPoint(color, intensity, dist, x, y, z, flickerAmt = 0) {
+  const l = new THREE.PointLight(color, intensity, dist, 1.85);
+  l.position.set(x, y, z);
+  scene.add(l);
+  if (flickerAmt > 0) flickers.push({ light: l, base: intensity, amt: flickerAmt, phase: Math.random() * 10 });
+}
+
+addPoint(0xc2f0c8,  8.5, 9.0,  0.85, 2.95, -0.70, 0.75); // dying flickering fluorescent
+addPoint(0xffb85c, 13.5, 9.5,  0.11, 2.08, -0.30, 0.45); // hanging bare caged work-lamp
+addPoint(0xffc26c,  4.2, 4.5, -2.15, 2.15, -0.58, 0.15); // evidence board clip-lamp
+addPoint(0xffbe68,  4.2, 4.5,  1.95, 1.15,  0.72, 0.15); // desk gooseneck lamp
+addPoint(0x62b8b4,  5.5, 6.0, -0.22, 1.65, -1.80, 0.25); // spectral cold mirror bleed
+addPoint(0xff3018,  4.2, 4.5, -0.22, 1.12, -1.30, 0.20); // SCP-093 cinnabar glow
+addPoint(0x3bf078,  5.0, 5.0,  1.62, 1.25, -0.08, 0.40); // debrief CRT phosphor
+addPoint(0xff2214,  3.2, 4.0,  1.94, 2.50, -2.25, 0.65); // red bulkhead containment light
+addPoint(0x9eb2ae,  3.8, 8.5, -1.80, 2.20,  3.60);       // subtle front rim on explorer
+
+/* ---------- GLB Loader (HTTP + file:// fallback) ---------- */
+const loader = new GLTFLoader();
+function enforcePS1Textures(root) {
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((mat) => {
+      if (!mat) return;
+      ['map', 'emissiveMap'].forEach((slot) => {
+        if (mat[slot]) {
+          mat[slot].magFilter = THREE.NearestFilter;
+          mat[slot].minFilter = THREE.NearestFilter;
+          mat[slot].generateMipmaps = false;
+          mat[slot].needsUpdate = true;
+        }
+      });
+    });
+  });
+}
+
+function b64ToArrayBuffer(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+function loadGLB(filename) {
+  return new Promise((resolve, reject) => {
+    const useBundle = () => {
+      const b64 = window.__GLB_BUNDLE__ && window.__GLB_BUNDLE__[filename];
+      if (!b64) return reject(new Error('Missing ' + filename));
+      loader.parse(b64ToArrayBuffer(b64), '', (gltf) => {
+        enforcePS1Textures(gltf.scene);
+        resolve(gltf.scene);
+      }, reject);
+    };
+    if (location.protocol === 'file:' && window.__GLB_BUNDLE__) return useBundle();
+    loader.load('./assets/' + filename, (gltf) => {
+      enforcePS1Textures(gltf.scene);
+      resolve(gltf.scene);
+    }, undefined, () => useBundle());
+  });
+}
+
+let playerModel = null;
+let currentView = 'diorama';
+let animCam = null;
+
+function getPose(view) {
+  const [px, , pz] = PLAYER_POS;
+  if (view === 'player') return { pos: [px - 0.50, 1.34, pz + 2.05], tgt: [px, 1.04, pz] };
+  if (view === 'interior') return { pos: [0.18, 1.60, 2.15], tgt: [-0.15, 1.40, -1.95] };
+  return { pos: [3.85, 3.45, 5.55], tgt: [-0.12, 1.20, -0.35] };
+}
+
+function setView(view, instant = false) {
+  currentView = view;
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  const { pos, tgt } = getPose(view);
+  if (instant) {
+    camera.position.set(...pos);
+    controls.target.set(...tgt);
+    controls.update();
+    animCam = null;
+  } else {
+    animCam = {
+      t: 0,
+      p0: camera.position.clone(),
+      p1: new THREE.Vector3(...pos),
+      t0: controls.target.clone(),
+      t1: new THREE.Vector3(...tgt)
+    };
+  }
+}
+
+document.querySelectorAll('[data-view]').forEach((btn) => {
+  btn.addEventListener('click', () => setView(btn.dataset.view));
+});
+
+const ps1Btn = document.getElementById('ps1Btn');
+ps1Btn.addEventListener('click', () => {
+  ps1Enabled = !ps1Enabled;
+  ps1Btn.textContent = ps1Enabled ? 'PS1 Shader: ON' : 'PS1 Shader: OFF';
+  ps1Btn.classList.toggle('active', ps1Enabled);
+});
+
+addEventListener('keydown', (e) => {
+  const map = { '1': 'diorama', '2': 'player', '3': 'interior' };
+  if (map[e.key]) setView(map[e.key]);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  rt.dispose();
+  rt = makeRT();
+  postMat.uniforms.tDiffuse.value = rt.texture;
+  postMat.uniforms.uRes.value.set(rt.width, rt.height);
+});
+
+controls.addEventListener('start', () => { animCam = null; });
+
+async function init() {
+  const [hub, player] = await Promise.all([loadGLB('hub.glb'), loadGLB('player.glb')]);
+  scene.add(hub);
+  player.position.set(...PLAYER_POS);
+  scene.add(player);
+  playerModel = player;
+
+  document.getElementById('caption').innerHTML =
+    '<strong>SEA OF REEDS · SITE-19 ANNEX 093 (1974)</strong>' +
+    '<span>Locked visual direction: aged 1960s/70s reopened containment annex &amp; masked Cold War Field Explorer.</span>';
+  setView('diorama', true);
+}
+
+const clock = new THREE.Clock();
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
+
+  for (const f of flickers) {
+    const pulse = Math.sin(elapsed * 5.4 + f.phase) * 0.55
+                + Math.sin(elapsed * 19.7 + f.phase * 2.3) * 0.35
+                + (Math.sin(elapsed * 37.0 + f.phase) > 0.92 ? -0.8 : 0.0);
+    f.light.intensity = Math.max(0.4, f.base + pulse * f.amt);
+  }
+  if (playerModel) {
+    if (currentView === 'player') playerModel.rotation.y += dt * 0.45;
+    else playerModel.rotation.y *= 0.88;
+  }
+  if (animCam) {
+    animCam.t = Math.min(1, animCam.t + dt * 2.8);
+    const s = 1 - Math.pow(1 - animCam.t, 3);
+    camera.position.lerpVectors(animCam.p0, animCam.p1, s);
+    controls.target.lerpVectors(animCam.t0, animCam.t1, s);
+    if (animCam.t >= 1) animCam = null;
+  }
+
+  controls.update();
+  if (ps1Enabled) {
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    renderer.render(postScene, postCam);
+  } else {
+    renderer.setRenderTarget(null);
+    renderer.render(scene, camera);
+  }
+}
+
+init().catch((err) => {
+  document.getElementById('caption').innerHTML = `<strong>LOAD ERROR</strong><span>${err.message}</span>`;
+  console.error(err);
+});
+tick();
+</script>
+</body>
+</html>

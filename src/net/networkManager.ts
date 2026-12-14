@@ -1,0 +1,809 @@
+import Peer, { DataConnection, MediaConnection } from 'peerjs';
+import {
+  DiscColor,
+  MAX_LOBBY_PLAYERS,
+  assignRandomLobbyColors,
+  getRequiredCanonColor,
+  pickUniqueLobbyColor,
+} from '../content/intake';
+import {
+  BlueActionPayload,
+  BlueWorldSnapshot,
+  GameArea,
+  GiantSyncEvent,
+  LobbyPlayerInfo,
+  LobbySnapshot,
+  NetMessage,
+  PlayerPose,
+} from './protocol';
+import { VoiceAudioManager } from './voiceAudio';
+
+const PEER_PREFIX = 'seaofreeds-093-';
+const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+export type NetRole = 'offline' | 'host' | 'client';
+
+export interface NetworkCallbacks {
+  onLobbyUpdated: (lobby: LobbySnapshot) => void;
+  onPoseReceived: (pose: PlayerPose) => void;
+  onHubMirrorSequence: (placerId: string, color: DiscColor) => void;
+  onHubMirrorRejected: (requiredColor: DiscColor, stageNumber: number) => void;
+  onEnterBlue: (crossingColor: DiscColor) => void;
+  onEnterHub: (lobby: LobbySnapshot) => void;
+  onRetryReturnSprint: (lobby: LobbySnapshot) => void;
+  onBlueAction: (payload: BlueActionPayload) => void;
+  onBlueSnapshot: (state: BlueWorldSnapshot) => void;
+  onGiantEvent: (event: GiantSyncEvent) => void;
+  onGiantPose: (pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number) => void;
+  onPeerDisconnected: (peerId: string) => void;
+  onHostDisconnected: (reason: string) => void;
+  getBlueSnapshotForJoiner: () => BlueWorldSnapshot | undefined;
+}
+
+export function generateRoomCode(): string {
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function sanitizeRoomCode(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+}
+
+export function buildInviteLink(roomCode: string): string {
+  const url = new URL(window.location.href);
+  url.searchParams.set('join', roomCode);
+  return url.toString();
+}
+
+export class NetworkManager {
+  public role: NetRole = 'offline';
+  public myId = '';
+  public roomCode = '';
+  public lobby: LobbySnapshot | null = null;
+
+  private peer: Peer | null = null;
+  private hostConn: DataConnection | null = null;
+  private clientConns: Map<string, DataConnection> = new Map();
+  private voiceCalls: Map<string, MediaConnection> = new Map();
+  private localStream: MediaStream | null = null;
+
+  private latestPoses: Map<string, PlayerPose> = new Map();
+  private poseBroadcastAccum = 0;
+
+  private voice: VoiceAudioManager;
+  private cb: NetworkCallbacks;
+
+  constructor(voice: VoiceAudioManager, cb: NetworkCallbacks) {
+    this.voice = voice;
+    this.cb = cb;
+  }
+
+  public isOnline(): boolean {
+    return this.role !== 'offline' && this.lobby !== null;
+  }
+
+  public isHost(): boolean {
+    return this.role === 'host';
+  }
+
+  public getMyPlayerInfo(): LobbyPlayerInfo | null {
+    if (!this.lobby) return null;
+    return this.lobby.players.find((p) => p.id === this.myId) ?? null;
+  }
+
+  public getPlayerInfo(peerId: string): LobbyPlayerInfo | null {
+    if (!this.lobby) return null;
+    return this.lobby.players.find((p) => p.id === peerId) ?? null;
+  }
+
+  public async hostLobby(preferredCode?: string): Promise<LobbySnapshot> {
+    this.disconnect();
+    const code = sanitizeRoomCode(preferredCode || generateRoomCode()) || generateRoomCode();
+    const peerId = `${PEER_PREFIX}${code}`;
+
+    this.localStream = await this.voice.ensureLocalStream();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const peer = new Peer(peerId, { debug: 1 });
+      this.peer = peer;
+
+      const timeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.disconnect();
+          reject(new Error('Signaling server timed out. Check your connection and try again.'));
+        }
+      }, 12000);
+
+      peer.on('open', (id) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+
+        this.role = 'host';
+        this.myId = id;
+        this.roomCode = code;
+
+        const required = getRequiredCanonColor(0);
+        this.lobby = {
+          roomCode: code,
+          hostId: id,
+          canonStageIndex: 0,
+          activeArea: 'hub',
+          crossingColor: required,
+          players: [
+            {
+              id,
+              slot: 1,
+              color: required, // Guarantees Stage 1 (Blue) is held by someone right away
+              hasDisc: false,
+              alive: true,
+              extracted: false,
+              isHost: true,
+            },
+          ],
+          mirrorPlacerId: null,
+          mirrorPlaceColor: null,
+        };
+
+        this.setupPeerListeners(peer);
+        this.cb.onLobbyUpdated(this.lobby);
+        resolve(this.lobby);
+      });
+
+      peer.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timeout);
+          this.disconnect();
+          reject(new Error(err.message || 'Failed to host lobby.'));
+        }
+      });
+    });
+  }
+
+  public async joinLobby(rawCode: string): Promise<LobbySnapshot> {
+    const code = sanitizeRoomCode(rawCode);
+    if (code.length < 4) {
+      throw new Error('Enter a valid lobby code.');
+    }
+
+    this.disconnect();
+    const hostPeerId = `${PEER_PREFIX}${code}`;
+    this.localStream = await this.voice.ensureLocalStream();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const peer = new Peer({ debug: 1 });
+      this.peer = peer;
+
+      const timeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.disconnect();
+          reject(new Error(`Could not reach lobby ${code}. Check the code and ensure the host is live.`));
+        }
+      }, 12000);
+
+      peer.on('open', (id) => {
+        this.myId = id;
+        this.roomCode = code;
+        this.setupPeerListeners(peer);
+
+        const conn = peer.connect(hostPeerId, { reliable: true });
+        this.hostConn = conn;
+
+        conn.on('open', () => {
+          this.sendToHost({ type: 'join_req', peerId: id });
+        });
+
+        conn.on('data', (raw) => {
+          const msg = raw as NetMessage;
+          if (!msg || typeof msg !== 'object') return;
+
+          if (!settled && msg.type === 'join_reject') {
+            settled = true;
+            window.clearTimeout(timeout);
+            this.disconnect();
+            reject(new Error(msg.reason));
+            return;
+          }
+
+          if (!settled && msg.type === 'welcome') {
+            settled = true;
+            window.clearTimeout(timeout);
+            this.role = 'client';
+            this.myId = msg.yourId;
+            this.lobby = msg.lobby;
+            this.syncVoiceMesh();
+            this.cb.onLobbyUpdated(msg.lobby);
+            if (msg.blueState) {
+              this.cb.onBlueSnapshot(msg.blueState);
+            }
+            resolve(msg.lobby);
+            return;
+          }
+
+          this.handleClientMessage(msg);
+        });
+
+        conn.on('close', () => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timeout);
+            this.disconnect();
+            reject(new Error('Connection to host closed.'));
+            return;
+          }
+          if (this.role === 'client') {
+            this.disconnect();
+            this.cb.onHostDisconnected('Host closed the lobby or lost connection.');
+          }
+        });
+
+        conn.on('error', () => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timeout);
+            this.disconnect();
+            reject(new Error(`Failed to connect to lobby ${code}.`));
+          }
+        });
+      });
+
+      peer.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timeout);
+          this.disconnect();
+          const kind = (err as { type?: string }).type;
+          if (kind === 'peer-unavailable') {
+            reject(new Error(`Lobby "${code}" not found.`));
+          } else {
+            reject(new Error(err.message || 'Network error joining lobby.'));
+          }
+        }
+      });
+    });
+  }
+
+  private setupPeerListeners(peer: Peer): void {
+    // Incoming WebRTC data connection (Host only)
+    peer.on('connection', (conn) => {
+      if (this.role !== 'host') {
+        conn.close();
+        return;
+      }
+
+      conn.on('data', (raw) => {
+        const msg = raw as NetMessage;
+        if (!msg || typeof msg !== 'object') return;
+        this.handleHostMessage(conn, msg);
+      });
+
+      conn.on('close', () => {
+        this.handleClientDisconnect(conn.peer);
+      });
+
+      conn.on('error', () => {
+        this.handleClientDisconnect(conn.peer);
+      });
+    });
+
+    // Incoming WebRTC voice media call (Host & Clients)
+    peer.on('call', (call) => {
+      const existing = this.voiceCalls.get(call.peer);
+      if (existing) {
+        try {
+          existing.close();
+        } catch {
+          // ignore
+        }
+      }
+      this.voiceCalls.set(call.peer, call);
+      call.answer(this.localStream ?? undefined);
+      call.on('stream', (remoteStream) => {
+        this.voice.attachRemoteStream(call.peer, remoteStream);
+      });
+      call.on('close', () => {
+        if (this.voiceCalls.get(call.peer) === call) {
+          this.voiceCalls.delete(call.peer);
+        }
+        this.voice.removeRemoteStream(call.peer);
+      });
+      call.on('error', () => {
+        if (this.voiceCalls.get(call.peer) === call) {
+          this.voiceCalls.delete(call.peer);
+        }
+        this.voice.removeRemoteStream(call.peer);
+      });
+    });
+  }
+
+  private syncVoiceMesh(): void {
+    if (!this.peer || !this.lobby) return;
+    const activeIds = new Set(this.lobby.players.map((p) => p.id));
+
+    // Clean up calls to departed peers
+    for (const [peerId, call] of this.voiceCalls) {
+      if (!activeIds.has(peerId)) {
+        try {
+          call.close();
+        } catch {
+          // ignore
+        }
+        this.voiceCalls.delete(peerId);
+        this.voice.removeRemoteStream(peerId);
+      }
+    }
+
+    // Deterministic tie-breaker: smaller peerId initiates the WebRTC voice call
+    for (const p of this.lobby.players) {
+      if (p.id === this.myId) continue;
+      if (this.voiceCalls.has(p.id)) continue;
+      if (this.myId < p.id && this.localStream) {
+        try {
+          const call = this.peer.call(p.id, this.localStream);
+          if (!call) continue;
+          this.voiceCalls.set(p.id, call);
+          call.on('stream', (remoteStream) => {
+            this.voice.attachRemoteStream(p.id, remoteStream);
+          });
+          call.on('close', () => {
+            if (this.voiceCalls.get(p.id) === call) {
+              this.voiceCalls.delete(p.id);
+            }
+            this.voice.removeRemoteStream(p.id);
+          });
+          call.on('error', () => {
+            if (this.voiceCalls.get(p.id) === call) {
+              this.voiceCalls.delete(p.id);
+            }
+            this.voice.removeRemoteStream(p.id);
+          });
+        } catch {
+          // ignore call startup errors
+        }
+      }
+    }
+  }
+
+  private allocateSlot(players: LobbyPlayerInfo[]): number {
+    const used = new Set(players.map((p) => p.slot));
+    for (let s = 1; s <= MAX_LOBBY_PLAYERS; s++) {
+      if (!used.has(s)) return s;
+    }
+    return players.length + 1;
+  }
+
+  private ensureRequiredColorHeld(): void {
+    if (!this.lobby || this.lobby.players.length === 0) return;
+    const req = getRequiredCanonColor(this.lobby.canonStageIndex);
+    if (this.lobby.players.some((p) => p.color === req)) return;
+    // Assign the required canon color to a random active player so the lobby is never softlocked
+    const idx = Math.floor(Math.random() * this.lobby.players.length);
+    this.lobby.players[idx].color = req;
+  }
+
+  private handleHostMessage(conn: DataConnection, msg: NetMessage): void {
+    if (!this.lobby) return;
+
+    switch (msg.type) {
+      case 'join_req': {
+        if (this.lobby.players.length >= MAX_LOBBY_PLAYERS) {
+          conn.send({
+            type: 'join_reject',
+            reason: `Lobby is full (${MAX_LOBBY_PLAYERS}/${MAX_LOBBY_PLAYERS} SCP-093 colors in use).`,
+          } satisfies NetMessage);
+          setTimeout(() => conn.close(), 120);
+          return;
+        }
+
+        const peerId = conn.peer;
+        this.clientConns.set(peerId, conn);
+
+        const reqColor = getRequiredCanonColor(this.lobby.canonStageIndex);
+        const taken = this.lobby.players.map((p) => p.color);
+        const assignedColor = pickUniqueLobbyColor(taken, reqColor);
+
+        const newPlayer: LobbyPlayerInfo = {
+          id: peerId,
+          slot: this.allocateSlot(this.lobby.players),
+          color: assignedColor,
+          hasDisc: this.lobby.activeArea === 'blue',
+          alive: true,
+          extracted: false,
+          isHost: false,
+        };
+        this.lobby.players.push(newPlayer);
+
+        const blueState = this.lobby.activeArea === 'blue' ? this.cb.getBlueSnapshotForJoiner() : undefined;
+        conn.send({
+          type: 'welcome',
+          yourId: peerId,
+          lobby: this.lobby,
+          blueState,
+        } satisfies NetMessage);
+
+        this.broadcastLobbyState();
+        break;
+      }
+
+      case 'pose': {
+        const pose = { ...msg.pose, id: conn.peer };
+        this.latestPoses.set(conn.peer, pose);
+        this.cb.onPoseReceived(pose);
+        break;
+      }
+
+      case 'hub_take_disc': {
+        const p = this.lobby.players.find((pl) => pl.id === conn.peer);
+        if (p && !p.hasDisc) {
+          p.hasDisc = true;
+          this.broadcastLobbyState();
+        }
+        break;
+      }
+
+      case 'hub_request_mirror': {
+        this.hostTryActivateMirror(conn.peer, conn);
+        break;
+      }
+
+      case 'blue_action': {
+        const payload: BlueActionPayload = { ...msg.payload, actorId: conn.peer };
+        this.handleHostBlueAction(payload);
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  private handleClientMessage(msg: NetMessage): void {
+    switch (msg.type) {
+      case 'lobby_state':
+        this.lobby = msg.lobby;
+        this.syncVoiceMesh();
+        this.cb.onLobbyUpdated(msg.lobby);
+        break;
+
+      case 'poses':
+        for (const p of msg.poses) {
+          if (p.id !== this.myId) {
+            this.latestPoses.set(p.id, p);
+            this.cb.onPoseReceived(p);
+          }
+        }
+        break;
+
+      case 'hub_mirror_sequence':
+        if (this.lobby) {
+          this.lobby.mirrorPlacerId = msg.placerId;
+          this.lobby.mirrorPlaceColor = msg.color;
+        }
+        this.cb.onHubMirrorSequence(msg.placerId, msg.color);
+        break;
+
+      case 'hub_mirror_rejected':
+        this.cb.onHubMirrorRejected(msg.requiredColor, msg.stageNumber);
+        break;
+
+      case 'enter_blue':
+        if (this.lobby) {
+          this.lobby.activeArea = 'blue';
+          this.lobby.crossingColor = msg.crossingColor;
+          this.lobby.mirrorPlacerId = null;
+          this.lobby.mirrorPlaceColor = null;
+        }
+        this.cb.onEnterBlue(msg.crossingColor);
+        break;
+
+      case 'enter_hub':
+        this.lobby = msg.lobby;
+        this.syncVoiceMesh();
+        this.cb.onEnterHub(msg.lobby);
+        break;
+
+      case 'retry_return_sprint':
+        this.lobby = msg.lobby;
+        this.cb.onRetryReturnSprint(msg.lobby);
+        break;
+
+      case 'blue_action':
+        this.cb.onBlueAction(msg.payload);
+        break;
+
+      case 'blue_snapshot':
+        this.cb.onBlueSnapshot(msg.state);
+        break;
+
+      case 'giant_event':
+        this.cb.onGiantEvent(msg.event);
+        break;
+
+      case 'giant_pose':
+        this.cb.onGiantPose(msg.pos, msg.yaw, msg.headYaw, msg.shotsHit);
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  private handleClientDisconnect(peerId: string): void {
+    if (!this.clientConns.has(peerId)) return;
+    this.clientConns.delete(peerId);
+    this.latestPoses.delete(peerId);
+
+    const call = this.voiceCalls.get(peerId);
+    if (call) {
+      try {
+        call.close();
+      } catch {
+        // ignore
+      }
+      this.voiceCalls.delete(peerId);
+    }
+    this.voice.removeRemoteStream(peerId);
+
+    if (this.lobby) {
+      this.lobby.players = this.lobby.players.filter((p) => p.id !== peerId);
+      if (this.lobby.mirrorPlacerId === peerId) {
+        this.lobby.mirrorPlacerId = null;
+        this.lobby.mirrorPlaceColor = null;
+      }
+      this.ensureRequiredColorHeld();
+      this.broadcastLobbyState();
+    }
+    this.cb.onPeerDisconnected(peerId);
+  }
+
+  // ---- High-level gameplay triggers (called by GameApp) ----
+
+  public notifyTakeDisc(): void {
+    if (!this.isOnline() || !this.lobby) return;
+    if (this.isHost()) {
+      const me = this.lobby.players.find((p) => p.id === this.myId);
+      if (me && !me.hasDisc) {
+        me.hasDisc = true;
+        this.broadcastLobbyState();
+      }
+    } else {
+      this.sendToHost({ type: 'hub_take_disc', peerId: this.myId });
+    }
+  }
+
+  public requestMirrorActivation(): void {
+    if (!this.isOnline() || !this.lobby) return;
+    if (this.isHost()) {
+      this.hostTryActivateMirror(this.myId);
+    } else {
+      this.sendToHost({ type: 'hub_request_mirror', peerId: this.myId });
+    }
+  }
+
+  private hostTryActivateMirror(requesterId: string, replyConn?: DataConnection): void {
+    if (!this.lobby || this.lobby.activeArea !== 'hub' || this.lobby.mirrorPlacerId) return;
+    const player = this.lobby.players.find((p) => p.id === requesterId);
+    if (!player || !player.hasDisc) return;
+
+    const requiredColor = getRequiredCanonColor(this.lobby.canonStageIndex);
+    if (player.color !== requiredColor) {
+      const rejectMsg: NetMessage = {
+        type: 'hub_mirror_rejected',
+        requiredColor,
+        stageNumber: this.lobby.canonStageIndex + 1,
+      };
+      if (replyConn) {
+        replyConn.send(rejectMsg);
+      } else {
+        this.cb.onHubMirrorRejected(requiredColor, this.lobby.canonStageIndex + 1);
+      }
+      return;
+    }
+
+    this.lobby.mirrorPlacerId = requesterId;
+    this.lobby.mirrorPlaceColor = player.color;
+    this.broadcast({ type: 'hub_mirror_sequence', placerId: requesterId, color: player.color });
+    this.cb.onHubMirrorSequence(requesterId, player.color);
+    this.broadcastLobbyState();
+  }
+
+  public hostCommitEnterBlue(crossingColor: DiscColor): void {
+    if (!this.isHost() || !this.lobby) return;
+    this.lobby.activeArea = 'blue';
+    this.lobby.crossingColor = crossingColor;
+    this.lobby.mirrorPlacerId = null;
+    this.lobby.mirrorPlaceColor = null;
+    for (const p of this.lobby.players) {
+      p.hasDisc = true;
+      p.alive = true;
+      p.extracted = false;
+    }
+    this.broadcastLobbyState();
+    this.broadcast({ type: 'enter_blue', crossingColor });
+    this.cb.onEnterBlue(crossingColor);
+  }
+
+  public hostReturnToHub(advanceCanonStage: boolean): void {
+    if (!this.isHost() || !this.lobby) return;
+    if (advanceCanonStage) {
+      this.lobby.canonStageIndex = (this.lobby.canonStageIndex + 1) % MAX_LOBBY_PLAYERS;
+    }
+    const reqColor = getRequiredCanonColor(this.lobby.canonStageIndex);
+    const assigned = assignRandomLobbyColors(
+      this.lobby.players.map((p) => p.id),
+      reqColor
+    );
+
+    this.lobby.activeArea = 'hub';
+    this.lobby.crossingColor = reqColor;
+    this.lobby.mirrorPlacerId = null;
+    this.lobby.mirrorPlaceColor = null;
+    for (const p of this.lobby.players) {
+      p.color = assigned[p.id] ?? reqColor;
+      p.hasDisc = false;
+      p.alive = true;
+      p.extracted = false;
+    }
+    this.broadcast({ type: 'enter_hub', lobby: this.lobby });
+    this.cb.onEnterHub(this.lobby);
+  }
+
+  public hostRetryReturnSprint(): void {
+    if (!this.isHost() || !this.lobby) return;
+    for (const p of this.lobby.players) {
+      p.alive = true;
+      p.extracted = false;
+    }
+    this.broadcast({ type: 'retry_return_sprint', lobby: this.lobby });
+    this.cb.onRetryReturnSprint(this.lobby);
+  }
+
+  public sendBlueAction(payload: Omit<BlueActionPayload, 'actorId'>): void {
+    if (!this.isOnline()) return;
+    const full: BlueActionPayload = { ...payload, actorId: this.myId };
+    if (this.isHost()) {
+      this.handleHostBlueAction(full);
+    } else {
+      this.sendToHost({ type: 'blue_action', payload: full });
+    }
+  }
+
+  private handleHostBlueAction(payload: BlueActionPayload): void {
+    if (!this.lobby) return;
+    if (payload.action === 'player_extracted') {
+      const p = this.lobby.players.find((pl) => pl.id === payload.actorId);
+      if (p && p.alive && !p.extracted) {
+        p.extracted = true;
+        this.broadcastLobbyState();
+      }
+    }
+    this.broadcast({ type: 'blue_action', payload });
+    this.cb.onBlueAction(payload);
+  }
+
+  public hostMarkPlayerKilled(peerId: string): void {
+    if (!this.isHost() || !this.lobby) return;
+    const p = this.lobby.players.find((pl) => pl.id === peerId);
+    if (p && p.alive) {
+      p.alive = false;
+      this.broadcastLobbyState();
+    }
+  }
+
+  public hostBroadcastGiantEvent(event: GiantSyncEvent): void {
+    if (!this.isHost()) return;
+    if (event.kind === 'snap_kill' && event.targetId) {
+      this.hostMarkPlayerKilled(event.targetId);
+    }
+    this.broadcast({ type: 'giant_event', event });
+  }
+
+  public hostBroadcastGiantPose(pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number): void {
+    if (!this.isHost()) return;
+    this.broadcast({ type: 'giant_pose', pos, yaw, headYaw, shotsHit });
+  }
+
+  public updatePoseTick(dt: number, localPose: PlayerPose): void {
+    if (!this.isOnline()) return;
+    this.latestPoses.set(this.myId, localPose);
+    this.poseBroadcastAccum += dt;
+    if (this.poseBroadcastAccum < 0.05) return; // 20 Hz
+    this.poseBroadcastAccum = 0;
+
+    if (this.isHost()) {
+      const poses = [...this.latestPoses.values()];
+      if (poses.length > 0) {
+        this.broadcast({ type: 'poses', poses });
+      }
+    } else {
+      this.sendToHost({ type: 'pose', pose: localPose });
+    }
+  }
+
+  private broadcastLobbyState(): void {
+    if (!this.lobby) return;
+    this.syncVoiceMesh();
+    this.broadcast({ type: 'lobby_state', lobby: this.lobby });
+    this.cb.onLobbyUpdated(this.lobby);
+  }
+
+  private broadcast(msg: NetMessage): void {
+    for (const conn of this.clientConns.values()) {
+      if (conn.open) {
+        try {
+          conn.send(msg);
+        } catch {
+          // ignore send errors on closing peer
+        }
+      }
+    }
+  }
+
+  private sendToHost(msg: NetMessage): void {
+    if (this.hostConn && this.hostConn.open) {
+      try {
+        this.hostConn.send(msg);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public disconnect(): void {
+    this.poseBroadcastAccum = 0;
+    this.latestPoses.clear();
+
+    for (const call of this.voiceCalls.values()) {
+      try {
+        call.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.voiceCalls.clear();
+    this.voice.disposeAllRemote();
+
+    for (const conn of this.clientConns.values()) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.clientConns.clear();
+
+    if (this.hostConn) {
+      try {
+        this.hostConn.close();
+      } catch {
+        // ignore
+      }
+      this.hostConn = null;
+    }
+
+    if (this.peer) {
+      try {
+        this.peer.destroy();
+      } catch {
+        // ignore
+      }
+      this.peer = null;
+    }
+
+    this.role = 'offline';
+    this.myId = '';
+    this.roomCode = '';
+    this.lobby = null;
+  }
+}

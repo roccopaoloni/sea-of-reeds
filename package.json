@@ -1,0 +1,21 @@
+{
+  "name": "sea-of-reeds",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Sea of Reeds — SCP-093 PS1 atmospheric horror adventure MVP (Blue Prologue vertical slice)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "peerjs": "^1.5.5",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}

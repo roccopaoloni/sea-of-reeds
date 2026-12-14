@@ -1,0 +1,2460 @@
+import * as THREE from 'three';
+import {
+  DISC_COLORS,
+  DiscColor,
+  MAX_LOBBY_PLAYERS,
+  getRequiredCanonColor,
+  pickRandomDiscColor,
+} from '../content/intake';
+import { AudioEngine } from '../engine/audio';
+import { InputManager } from '../engine/input';
+import { PS1Pipeline } from '../engine/ps1Pipeline';
+import { RadioVoiceEngine } from '../engine/radioVoice';
+import { GameSettings, settingsManager } from '../engine/settings';
+import { NetworkManager, buildInviteLink, sanitizeRoomCode } from '../net/networkManager';
+import {
+  BlueActionPayload,
+  BlueWorldSnapshot,
+  GiantSyncEvent,
+  LobbySnapshot,
+  PlayerPose,
+} from '../net/protocol';
+import { VoiceAudioManager } from '../net/voiceAudio';
+import { UIManager } from '../ui/uiManager';
+import {
+  BLUE_CORRIDOR_START_Z,
+  BLUE_HOLE_Z,
+  BLUE_SHAFT_BOTTOM_Y,
+  BlueTestWorld,
+  SurfacePlayerTarget,
+  blueCanonTerrainHeight,
+} from './blueTestWorld';
+import { resolveHorizontalCollisions } from './collision';
+import { FirstPersonRig } from './firstPersonRig';
+import { HubScene } from './hubScene';
+import { findFocusedInteractable } from './interactable';
+import { RemotePlayerAvatar } from './remotePlayerAvatar';
+import { GameStateStore } from './state';
+
+type Area = 'hub' | 'blue';
+
+interface ShaftSequence {
+  direction: 'down' | 'up';
+  progress: number;
+  duration: number;
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  lightSwitchedOn: boolean;
+  creakAccum: number;
+}
+
+interface MirrorPlaceSequence {
+  elapsed: number;
+  duration: number;
+  startPos: THREE.Vector3;
+  standPos: THREE.Vector3;
+  enterPos: THREE.Vector3;
+  startYaw: number;
+  targetYaw: number;
+  startPitch: number;
+  targetPitch: number;
+  discPlacedOnGlass: boolean;
+  fadeStarted: boolean;
+  color: DiscColor;
+}
+
+interface RemoteMirrorSequence {
+  elapsed: number;
+  color: DiscColor;
+  discPlacedOnGlass: boolean;
+  committed: boolean;
+}
+
+export class GameApp {
+  private pipeline: PS1Pipeline;
+  private audio: AudioEngine;
+  private voice: RadioVoiceEngine;
+  private voiceAudio: VoiceAudioManager;
+  private net: NetworkManager;
+  private input: InputManager;
+  private ui: UIManager;
+  private store = new GameStateStore();
+
+  private camera: THREE.PerspectiveCamera;
+  private fpRig: FirstPersonRig;
+  private hubScene: HubScene;
+  private blueWorld: BlueTestWorld;
+
+  private activeArea: Area = 'hub';
+  private inTitle = true;
+  private hasDisc = false;
+  private soloCanonStageIndex = 0;
+
+  // Multiplayer avatars, spectator mode & sync timers
+  private remoteAvatars: Map<string, RemotePlayerAvatar> = new Map();
+  private remoteMirrorSeq: RemoteMirrorSequence | null = null;
+  private pendingBlueSnapshot: BlueWorldSnapshot | null = null;
+  private localDead = false;
+  private localExtracted = false;
+  private spectating = false;
+  private spectateReason: 'dead' | 'extracted' | null = null;
+  private spectateTargetId: string | null = null;
+  private mpRoundEnded = false;
+  private lastSpeedRatio = 0;
+  private mpHudAccum = 0;
+  private giantPoseSyncAccum = 0;
+  private knownLobbyPeers: Set<string> = new Set();
+
+  // Player kinematic capsule
+  private playerPos = new THREE.Vector3(0, 0, 1.55);
+  private playerVelY = 0;
+  private yaw = 0;
+  private pitch = 0;
+  private isGrounded = true;
+  private crouchBlend = 0;
+  private stepDistAccum = 0;
+  private bobTime = 0;
+  private underground = false;
+
+  // Scripted canon Blue Test milestones (pared down for maximum dread & silence!)
+  private tapeTimeSec = 0;
+  private sawHoleCue = false;
+  private enteredConcreteCue = false;
+  private allDoorsDoneCue = false;
+  private earlyReturnWarnCooldown = 0;
+  private autoPullTriggered = false;
+  private sawBendCue = false;
+  private sawWatchersCue = false;
+  private giantSpawned = false;
+  private extractionTriggered = false;
+
+  // Dynamic analog horror shader & audio FX drivers
+  private dreadLevel = 0;
+  private glitchLevel = 0;
+  private flashLevel = 0;
+  private dropoutBlackTimer = 0;
+  private heartbeatAccum = 0;
+  private fireCooldown = 0;
+
+  // Transitions & effects
+  private shaftSeq: ShaftSequence | null = null;
+  private mirrorPlaceSeq: MirrorPlaceSequence | null = null;
+  private giantKillTimer = -1;
+  private fadeAlpha = 0;
+  private fadeTarget = 0;
+  private fadeDone: (() => void) | null = null;
+  private shakeIntensity = 0;
+
+  private clock = new THREE.Clock();
+  private running = false;
+
+  constructor(viewportEl: HTMLElement, uiRoot: HTMLElement) {
+    const settings = settingsManager.get();
+    this.pipeline = new PS1Pipeline(viewportEl, settings);
+    this.audio = new AudioEngine(settings);
+    this.voice = new RadioVoiceEngine(this.audio);
+    this.voiceAudio = new VoiceAudioManager(this.audio, settings);
+    this.input = new InputManager(this.pipeline.renderer.domElement);
+
+    this.net = new NetworkManager(this.voiceAudio, {
+      onLobbyUpdated: (lobby) => this.handleLobbyUpdated(lobby),
+      onPoseReceived: (pose) => this.handleRemotePose(pose),
+      onHubMirrorSequence: (placerId, color) => this.handleHubMirrorSequence(placerId, color),
+      onHubMirrorRejected: (reqColor, stageNum) => this.handleHubMirrorRejected(reqColor, stageNum),
+      onEnterBlue: (crossingColor) => this.handleNetEnterBlue(crossingColor),
+      onEnterHub: (lobby) => this.handleNetEnterHub(lobby),
+      onRetryReturnSprint: (lobby) => this.handleNetRetryReturnSprint(lobby),
+      onBlueAction: (payload) => this.handleNetBlueAction(payload),
+      onBlueSnapshot: (snap) => this.handleNetBlueSnapshot(snap),
+      onGiantEvent: (ev) => this.handleNetGiantEvent(ev),
+      onGiantPose: (pos, yaw, headYaw, shotsHit) => {
+        if (this.activeArea === 'blue' && !this.net.isHost()) {
+          this.blueWorld.setRemoteGiantPose(pos, yaw, headYaw, shotsHit);
+        }
+      },
+      onPeerDisconnected: (peerId) => this.handlePeerDisconnected(peerId),
+      onHostDisconnected: (reason) => this.handleHostDisconnected(reason),
+      getBlueSnapshotForJoiner: () =>
+        this.activeArea === 'blue' ? this.blueWorld.getSnapshot(this.tapeTimeSec) : undefined,
+    });
+
+    this.camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.06, 650);
+    this.fpRig = new FirstPersonRig(this.camera);
+
+    this.ui = new UIManager(uiRoot, {
+      onStartHub: () => {
+        this.leaveLobbySilent();
+        this.enterHub();
+      },
+      onStartBlueDirect: () => {
+        this.leaveLobbySilent();
+        this.enterBlueTest();
+      },
+      onHostLobby: () => this.hostMultiplayerLobby(),
+      onJoinLobby: (code) => this.joinMultiplayerLobby(code),
+      onCopyInviteLink: () => this.copyInviteLink(),
+      onLeaveLobby: () => this.leaveLobbyToTitle(),
+      onRetryReturnSprint: () => {
+        if (this.net.isOnline()) {
+          if (this.net.isHost()) {
+            this.net.hostRetryReturnSprint();
+          }
+        } else {
+          this.retryReturnSprint();
+        }
+      },
+      onResume: () => this.resumeGame(),
+      onRequestLock: () => {
+        this.audio.unlock();
+        this.input.requestPointerLock();
+      },
+      onOpenPause: () => this.openPause(),
+      onReturnToHub: () => {
+        if (this.net.isOnline()) {
+          if (this.net.isHost()) {
+            const advance = this.mpRoundEnded && this.hasAnySurvivorExtracted();
+            this.net.hostReturnToHub(advance);
+          }
+        } else {
+          this.fadeTo(() => this.enterHub());
+        }
+      },
+      onReturnToTitle: () => this.leaveLobbyToTitle(),
+      onCloseModal: () => this.resumeGame(),
+      onClickSound: () => {
+        this.audio.unlock();
+        this.audio.playOneShot('sfx_switch', { volume: 0.28, rate: 1.05 });
+      },
+    });
+
+    this.hubScene = new HubScene({
+      onTakeDisc: () => {
+        this.equipHubDisc();
+      },
+      onCrossMirror: () => {
+        if (this.mirrorPlaceSeq || this.remoteMirrorSeq) return;
+        if (!this.hasDisc) {
+          this.voice.say({ id: 'hub_take_disc', speaker: 'CONTROL', text: 'Take the disc from the pedestal first.' }, true);
+          return;
+        }
+        if (this.net.isOnline()) {
+          this.net.requestMirrorActivation();
+        } else {
+          const req = getRequiredCanonColor(this.soloCanonStageIndex);
+          if (this.store.data.discColor !== req) {
+            this.handleHubMirrorRejected(req, this.soloCanonStageIndex + 1);
+            return;
+          }
+          this.startMirrorPlacement(this.store.data.discColor);
+        }
+      },
+      hasDisc: () => this.hasDisc,
+      getDiscColor: () => this.store.data.discColor,
+    });
+
+    this.blueWorld = this.createBlueWorld();
+
+    settingsManager.subscribe((s) => this.applySettings(s));
+    this.input.onPointerLockChange((locked) => {
+      if (this.ui.getMode() === 'playing') {
+        this.ui.setPointerLockVisible(!locked);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.pipeline.resize(window.innerWidth, window.innerHeight);
+    });
+
+    const unlockOnce = () => {
+      this.audio.unlock();
+      if (this.inTitle) {
+        this.startTitleAudio();
+      }
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce);
+    window.addEventListener('keydown', unlockOnce);
+
+    // Expose debug/playtest helpers
+    (window as unknown as Record<string, unknown>).__SEA_DEBUG__ = {
+      enterBlue: () => this.enterBlueTest(),
+      enterHub: () => this.enterHub(),
+      setLook: (yaw: number, pitch = 0) => {
+        this.yaw = yaw;
+        this.pitch = pitch;
+      },
+      teleport: (x: number, y: number, z: number, yaw = 0, pitch = 0, isUnderground = false) => {
+        this.underground = isUnderground;
+        this.playerPos.set(x, y, z);
+        this.yaw = yaw;
+        this.pitch = pitch;
+        this.fpRig.setLanternOn(isUnderground);
+      },
+      gotoCorridor: () => {
+        this.underground = true;
+        this.playerPos.set(0, BLUE_SHAFT_BOTTOM_Y, -135.5);
+        this.yaw = 0;
+        this.pitch = -0.02;
+        this.fpRig.setLanternOn(true);
+      },
+      triggerReturnClimax: () => {
+        this.underground = false;
+        this.blueWorld.activateReturnSurfaceState();
+        this.blueWorld.watchersRevealed = true;
+        this.sawBendCue = true;
+        this.sawWatchersCue = true;
+        this.giantSpawned = true;
+        this.playerPos.set(0, blueCanonTerrainHeight(0, -52), -52);
+        this.blueWorld.spawnWatchingColossus(this.playerPos);
+        this.fpRig.setPistolDrawn(true);
+        // Facing -Z slightly east: frames BOTH the 37 Watchers in the foreground AND the distant mist-shrouded watching Giant!
+        this.yaw = -0.26;
+        this.pitch = 0.06;
+      },
+      triggerWatchersView: () => {
+        this.underground = false;
+        this.blueWorld.activateReturnSurfaceState();
+        this.blueWorld.watchersRevealed = true;
+        this.playerPos.set(0, blueCanonTerrainHeight(0, -52), -52);
+        this.yaw = 0;
+        this.pitch = 0.02;
+      },
+      fireShot: () => this.tryFirePistol(),
+      getState: () => ({
+        area: this.activeArea,
+        mode: this.ui.getMode(),
+        pos: this.playerPos.toArray(),
+        yaw: this.yaw,
+        pitch: this.pitch,
+        underground: this.underground,
+        dread: this.dreadLevel,
+        glitch: this.glitchLevel,
+        ammo: this.fpRig.ammo,
+        discColor: this.store.data.discColor,
+        missingDoors: this.blueWorld.getMissingBunkerDoorLabels(),
+        giantShotsHit: this.blueWorld.giantShotsHit,
+        objective: this.blueWorld.getCurrentObjectiveHint(this.underground),
+      }),
+    };
+  }
+
+  private createBlueWorld(): BlueTestWorld {
+    return new BlueTestWorld({
+      onDescendHole: () => this.startShaft('down'),
+      // Locked doors & plugged handle: pure physical SFX, ZERO voice chatter!
+      onLockedDoor: () => {
+        this.audio.playOneShot('sfx_clasp', { volume: 0.42, lowpassHz: 1100, maxDuration: 0.42 });
+      },
+      onDoorL2Plugged: () => {
+        this.audio.playOneShot('sfx_step_thud', { volume: 0.36, rate: 0.78 });
+      },
+      onDoorR2Push: (count) => {
+        this.audio.playOneShot('sfx_step_thud', { volume: 0.72, rate: 0.68 });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.015);
+        if (this.blueWorld.screechTriggered && count === 1) {
+          this.audio.playWetDrag(0.32, 0.5);
+        } else if (this.blueWorld.screechTriggered && count >= 2) {
+          this.audio.playOneShot('sfx_creak', { volume: 0.58, rate: 0.78, maxDuration: 1.2 });
+          this.glitchLevel = Math.max(this.glitchLevel, 0.28);
+        }
+      },
+      onR2HandTwitch: () => {
+        this.audio.playWetDrag(0.45, 0.85);
+        this.audio.playOneShot('sfx_whisper', { volume: 0.32, rate: 0.78, lowpassHz: 1400 });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.55);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.014);
+      },
+      onR2HandYankedAndSlam: () => {
+        this.audio.playWetDrag(0.85, 0.45);
+        this.audio.playSubDrop(0.95, 1.45);
+        this.glitchLevel = 0.95;
+        this.flashLevel = 0.22;
+        this.shakeIntensity = 0.044;
+        const allDone = this.blueWorld.areAllBunkerDoorsExplored();
+        if (allDone) {
+          this.allDoorsDoneCue = true;
+        }
+        setTimeout(() => {
+          if (this.activeArea !== 'blue') return;
+          this.audio.playOneShot('sfx_slam', { volume: 0.92, rate: 0.88 });
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.052);
+          this.glitchLevel = 0.92;
+          this.voice.say(
+            allDone
+              ? {
+                  id: 'blue_r2_hand',
+                  speaker: 'CONTROL',
+                  text: 'It moved—leave it. Get back down the dirt tunnel to the cable right now.',
+                  urgent: true,
+                }
+              : {
+                  id: 'blue_r2_hand_more_doors',
+                  speaker: 'CONTROL',
+                  text: 'It moved—stay clear of R-2. Check the remaining doors in that hall before we haul you up.',
+                  urgent: true,
+                },
+            true
+          );
+        }, 320);
+      },
+      onDoorL3Open: () => {
+        this.audio.playOneShot('sfx_creak', { volume: 0.54, maxDuration: 1.3 });
+        if (this.underground) {
+          this.fpRig.setLanternOn(false);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.25);
+        }
+        this.voice.say(
+          {
+            id: 'blue_l3_melted',
+            speaker: 'CONTROL',
+            text: 'Room is empty. What is all over those walls—looks like melted brown plastic.',
+          },
+          true
+        );
+      },
+      onDoorL1Unlock: () => {
+        // Pure eerie immersion: broken key snaps, door creaks, subject coughs from the stench — zero Control chatter!
+        this.audio.playOneShot('sfx_clasp', { volume: 0.48, maxDuration: 0.8 });
+        setTimeout(() => {
+          this.audio.playOneShot('sfx_creak', { volume: 0.56, maxDuration: 1.4 });
+          this.audio.playOneShot('sfx_cough', { volume: 0.62 });
+        }, 350);
+      },
+      onDoorL1Resist: (attempt) => {
+        if (attempt === 1) {
+          this.audio.playOneShot('sfx_step_thud', { volume: 0.78, rate: 0.65 });
+          this.audio.playOneShot('sfx_creak', { volume: 0.48, rate: 0.72, maxDuration: 0.7 });
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.025);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.52);
+        } else {
+          this.audio.playOneShot('sfx_creak', { volume: 0.68, rate: 0.85, maxDuration: 1.0 });
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
+        }
+      },
+      onDoorL1SlamBehind: () => {
+        this.audio.playOneShot('sfx_slam', { volume: 0.86, rate: 0.92 });
+        this.audio.playSubDrop(0.75, 1.1);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.036);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.62);
+      },
+      onDoor7ScareSilence: () => {
+        // Sudden dead silence as fluorescent hum dies right before the 3 knocks
+        this.voice.clear();
+        this.audio.setLoopVolume('bunker_fluorescent', 0.0001, 0.12);
+        this.audio.playOneShot('sfx_switch', { volume: 0.28, rate: 0.75 });
+      },
+      onDoor7ScareKnock: (knockNum, pos) => {
+        // Three slow, heavy knocks from inches behind Door 07
+        this.audio.playOneShot('sfx_step_thud', {
+          volume: 0.72 + knockNum * 0.08,
+          rate: 0.56 - knockNum * 0.03,
+          lowpassHz: 750,
+          position: pos,
+        });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.012 + knockNum * 0.004);
+      },
+      onDoor7ScareReveal: () => {
+        // Door 07 eases open revealing the motionless achromatic silhouette inches away
+        this.audio.playOneShot('sfx_creak', { volume: 0.62, rate: 0.66, maxDuration: 1.5 });
+        this.audio.playOneShot('sfx_whisper', { volume: 0.42, rate: 0.65, lowpassHz: 1100 });
+        this.audio.playSubDrop(0.88, 1.5);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.75);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.018);
+      },
+      onDoor7ScareSlam: () => {
+        // Violent steel slam + wet dark sludge seeping out under the threshold!
+        this.audio.playOneShot('sfx_slam', { volume: 0.96, rate: 0.84 });
+        this.audio.playWetDrag(0.62, 1.35);
+        this.audio.playSubDrop(1.0, 1.7);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.056);
+        this.glitchLevel = 1.0;
+        this.flashLevel = 0.34;
+      },
+      onCorridorLampBlow: (pos, isLast) => {
+        // Cascading fluorescent tube blowouts from Door 07 back toward the dirt tunnel!
+        this.audio.playOneShot('sfx_switch', { volume: 0.65, rate: 1.35, position: pos });
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.36, lowpassHz: 2400, maxDuration: 0.16, position: pos });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.42);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.014);
+
+        if (isLast) {
+          const allDone = this.blueWorld.areAllBunkerDoorsExplored();
+          if (allDone) {
+            this.allDoorsDoneCue = true;
+            this.voice.say(
+              {
+                id: 'blue_door7_blackout_retreat',
+                speaker: 'CONTROL',
+                text: 'Every lamp in that hall just blew—something behind oh-seven is awake. Do not look back, run for the cable NOW!',
+                urgent: true,
+              },
+              true
+            );
+          } else {
+            const missing = this.blueWorld.getMissingBunkerDoorLabels();
+            this.voice.say(
+              {
+                id: 'blue_door7_blackout_more',
+                speaker: 'CONTROL',
+                text: `Every corridor light just popped—keep your lantern up! Check the remaining doors (${missing.join(', ')}) fast and get back to the shaft!`,
+                urgent: true,
+              },
+              true
+            );
+          }
+        }
+      },
+      onTryReturnTooEarly: () => {
+        this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 0.85, lowpassHz: 1000, maxDuration: 0.35 });
+        if (this.earlyReturnWarnCooldown <= 0) {
+          this.earlyReturnWarnCooldown = 10.0;
+          const missing = this.blueWorld.getMissingBunkerDoorLabels();
+          this.voice.say(
+            {
+              id: 'blue_doors_incomplete',
+              speaker: 'CONTROL',
+              text: `Hold on—we still have unchecked doors (${missing.join(', ')}). Explore every door in that corridor before we pull you up.`,
+            },
+            true
+          );
+        }
+      },
+      onTakeClipping: () => {
+        this.audio.playOneShot('sfx_switch', { volume: 0.26, rate: 0.8 });
+        this.input.exitPointerLock();
+        this.input.clearMouseDelta();
+        this.ui.showRecoveredClipping();
+      },
+      onApproachBookTriggerScreech: () => {
+        this.voice.clear();
+        this.shakeIntensity = 0.042;
+        this.glitchLevel = 1.0;
+        this.flashLevel = 0.25;
+        this.audio.playSubDrop(0.85, 1.6);
+        this.audio.playOneShot('sfx_screech', {
+          volume: 0.86,
+          rate: 1.28,
+          highpassHz: 420,
+          maxDuration: 3.5,
+        });
+        setTimeout(() => {
+          if (this.activeArea !== 'blue') return;
+          this.audio.playOneShot('sfx_creak', { volume: 0.58, rate: 0.62, maxDuration: 2.8 });
+          this.glitchLevel = Math.max(this.glitchLevel, 0.55);
+          this.voice.saySequence(
+            [
+              { id: 'blue_screech_subject', speaker: 'SUBJECT', text: 'Control, repeat last? All I heard was metal screeching.' },
+              {
+                id: 'blue_screech_control',
+                speaker: 'CONTROL',
+                text: 'We did not speak—we had to rip our headsets off. Get out of that room. The door is closing on its own.',
+                urgent: true,
+              },
+            ],
+            true
+          );
+        }, 3550);
+      },
+      onDoor7Spotted: () => {
+        this.audio.playSubDrop(0.72, 1.5);
+        this.audio.playOneShot('sfx_whisper', { volume: 0.26, rate: 0.72, lowpassHz: 1200 });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.65);
+      },
+      onDoor7SawAndClosed: () => {
+        // Pure silent horror on Door 07 close -> muffled thump from Door R-2 draws your eyes right to it!
+        setTimeout(() => {
+          if (this.activeArea !== 'blue') return;
+          this.audio.playOneShot('sfx_step_thud', {
+            volume: 0.68,
+            rate: 0.58,
+            position: new THREE.Vector3(1.5, BLUE_SHAFT_BOTTOM_Y + 1.2, -152),
+          });
+        }, 700);
+      },
+      onGiantUnseenAdvance: (distToPlayer) => {
+        // Heavy distant earth-shudder behind your back while you aren't looking!
+        const prox = THREE.MathUtils.clamp(1.0 - distToPlayer / 110.0, 0.2, 1.0);
+        this.audio.playSubDrop(0.55 + prox * 0.4, 1.6);
+        this.audio.playWetDrag(0.25 + prox * 0.35, 1.1);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.012 + prox * 0.02);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.28 + prox * 0.35);
+        if (this.net.isHost()) {
+          const g = this.blueWorld.getGiantSyncState();
+          this.net.hostBroadcastGiantEvent({
+            kind: 'unseen_advance',
+            pos: g.pos,
+            yaw: g.yaw,
+            headYaw: g.headYaw,
+            dist: distToPlayer,
+            shotsHit: g.shotsHit,
+          });
+        }
+      },
+      onGiantStareDropout: (distToPlayer) => {
+        // Authentic analog-horror 0.28s VHS black tape dropout -> giant silently snaps closer!
+        this.dropoutBlackTimer = 0.28;
+        this.glitchLevel = 1.0;
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.045);
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.75, lowpassHz: 2600, maxDuration: 0.32 });
+        this.audio.playSubDrop(1.0, 1.8);
+        if (distToPlayer < 45) {
+          this.audio.playOneShot('sfx_whisper', { volume: 0.36, rate: 0.62, lowpassHz: 950 });
+        }
+        if (this.net.isHost()) {
+          const g = this.blueWorld.getGiantSyncState();
+          this.net.hostBroadcastGiantEvent({
+            kind: 'stare_dropout',
+            pos: g.pos,
+            yaw: g.yaw,
+            headYaw: g.headYaw,
+            dist: distToPlayer,
+            shotsHit: g.shotsHit,
+          });
+        }
+      },
+      onGiantLoomClose: () => {
+        this.voice.say(
+          {
+            id: 'blue_giant_overhead',
+            speaker: 'CONTROL',
+            text: 'It is right on top of you—do not stare at it! Shoot it or sprint for the mirror!',
+            urgent: true,
+          },
+          true
+        );
+        if (this.net.isHost()) {
+          const g = this.blueWorld.getGiantSyncState();
+          this.net.hostBroadcastGiantEvent({
+            kind: 'loom_close',
+            pos: g.pos,
+            yaw: g.yaw,
+            headYaw: g.headYaw,
+            shotsHit: g.shotsHit,
+          });
+        }
+      },
+      onGiantSnapKill: (targetId?: string) => {
+        const isLocalTarget = !this.net.isOnline() || !targetId || targetId === this.net.myId;
+        if (this.net.isHost() && targetId) {
+          const g = this.blueWorld.getGiantSyncState();
+          this.net.hostBroadcastGiantEvent({
+            kind: 'snap_kill',
+            pos: g.pos,
+            yaw: g.yaw,
+            headYaw: g.headYaw,
+            shotsHit: g.shotsHit,
+            targetId,
+          });
+          if (!isLocalTarget) {
+            const victim = this.net.getPlayerInfo(targetId);
+            if (victim) {
+              this.ui.showToast(`UNIT-${String(victim.slot).padStart(2, '0')} · SIGNAL LOST`);
+            }
+            this.checkMultiplayerRoundEnd();
+            return;
+          }
+        }
+        if (!isLocalTarget) return;
+        this.beginLocalGiantSnapKill();
+      },
+      onReturnThroughRift: () => this.triggerExtractionSequence(),
+      onNetworkAction: this.net.isOnline()
+        ? (action) => this.net.sendBlueAction({ action })
+        : undefined,
+    });
+  }
+
+  private beginLocalGiantSnapKill(): void {
+    if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localDead) return;
+    this.localDead = true;
+    this.giantKillTimer = 0;
+    this.voice.clear();
+    this.dropoutBlackTimer = 0.30;
+    this.glitchLevel = 1.0;
+    this.flashLevel = 0.32;
+    this.shakeIntensity = 0.055;
+    this.pitch = 0.04;
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.92, lowpassHz: 2800, maxDuration: 0.42 });
+    this.audio.playSubDrop(1.0, 2.0);
+    setTimeout(() => {
+      if (this.activeArea !== 'blue' || this.giantKillTimer < 0) return;
+      this.audio.playOneShot('sfx_whisper', { volume: 0.55, rate: 0.54, lowpassHz: 900 });
+      this.audio.playSubDrop(1.0, 1.5);
+    }, 320);
+  }
+
+  private triggerExtractionSequence(): void {
+    if (this.extractionTriggered || this.giantKillTimer >= 0 || this.localDead) return;
+    this.extractionTriggered = true;
+    this.localExtracted = true;
+    this.voice.clear();
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.65, lowpassHz: 2400, maxDuration: 0.55 });
+    this.audio.playSubDrop(0.95, 1.8);
+    this.glitchLevel = 1.0;
+    this.flashLevel = 0.45;
+
+    if (this.net.isOnline()) {
+      this.net.sendBlueAction({ action: 'player_extracted' });
+      // If teammates are still alive and running, spectate their live feeds until the whole squad extracts or falls
+      const remainingRunners = this.getAliveUnextractedPeerIds();
+      if (remainingRunners.length > 0) {
+        this.enterSpectatorMode('extracted');
+        this.ui.showToast('EXTRACTED SAFELY · MONITORING REMAINING UNITS');
+      }
+      return;
+    }
+
+    this.soloCanonStageIndex = (this.soloCanonStageIndex + 1) % MAX_LOBBY_PLAYERS;
+    this.fadeTo(() => {
+      this.audio.stopAllLoops(0.6);
+      this.input.exitPointerLock();
+      this.input.clearMouseDelta();
+      this.ui.setAmmoDisplay(false, 0);
+      this.ui.showBlueTestComplete(this.blueWorld.giantShotsHit);
+    });
+  }
+
+  private retryReturnSprint(): void {
+    const crossingColor = this.net.lobby?.crossingColor ?? this.store.data.discColor;
+    this.enterBlueTest(crossingColor);
+    this.underground = false;
+    this.blueWorld.activateReturnSurfaceState();
+    this.blueWorld.watchersRevealed = true;
+    this.sawHoleCue = true;
+    this.enteredConcreteCue = true;
+    this.allDoorsDoneCue = true;
+    this.autoPullTriggered = true;
+    this.sawBendCue = true;
+    this.sawWatchersCue = true;
+    this.giantSpawned = true;
+
+    const slot = this.net.getMyPlayerInfo()?.slot ?? 1;
+    const xOff = (slot - 1 - ((this.net.lobby?.players.length ?? 1) - 1) * 0.5) * 1.4;
+    this.playerPos.set(xOff, blueCanonTerrainHeight(xOff, -52), -52);
+    if (!this.net.isOnline() || this.net.isHost()) {
+      this.blueWorld.spawnWatchingColossus(this.playerPos);
+      if (this.net.isHost()) {
+        const g = this.blueWorld.getGiantSyncState();
+        this.net.hostBroadcastGiantEvent({
+          kind: 'spawn',
+          pos: g.pos,
+          yaw: g.yaw,
+          headYaw: g.headYaw,
+          shotsHit: g.shotsHit,
+        });
+      }
+    }
+    this.fpRig.resetAmmo();
+    this.fpRig.setPistolDrawn(true);
+    this.yaw = Math.PI; // facing south (+Z) toward the mirror rift so you can run or glance back
+    this.pitch = 0.02;
+    this.voice.say(
+      {
+        id: 'blue_watchers',
+        speaker: 'CONTROL',
+        text: 'Thirty-seven figures behind you—run back along the wire! Use the revolver if that thing closes in!',
+        urgent: true,
+      },
+      true
+    );
+  }
+
+  private tryFirePistol(): void {
+    if (
+      this.activeArea !== 'blue' ||
+      this.shaftSeq ||
+      this.giantKillTimer >= 0 ||
+      this.spectating ||
+      this.fireCooldown > 0
+    ) {
+      return;
+    }
+    if (!this.fpRig.pistolDrawn) return;
+
+    if (this.fpRig.ammo <= 0) {
+      this.fireCooldown = 0.25;
+      this.audio.playDryClick();
+      return;
+    }
+
+    if (this.fpRig.firePistol()) {
+      this.fireCooldown = 0.36;
+      this.audio.playGunshot();
+      this.pitch = THREE.MathUtils.clamp(this.pitch + 0.055, -1.38, 1.38);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.032);
+      this.flashLevel = 0.72;
+      this.glitchLevel = Math.max(this.glitchLevel, 0.46);
+
+      const isClient = this.net.isOnline() && !this.net.isHost();
+      const hit = this.blueWorld.fireAtGiant(this.camera, !isClient);
+      if (hit) {
+        this.audio.playSubDrop(0.95, 1.5);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.8);
+      }
+      if (this.net.isOnline()) {
+        this.net.sendBlueAction({
+          action: 'pistol_shot',
+          shotPos: [this.playerPos.x, this.playerPos.y + 1.3, this.playerPos.z],
+          hitGiant: hit,
+        });
+      }
+    }
+  }
+
+  private applySettings(s: GameSettings): void {
+    this.pipeline.applySettings(s);
+    this.audio.applySettings(s);
+    this.voiceAudio.applySettings(s);
+    this.camera.fov = s.fov;
+    this.camera.updateProjectionMatrix();
+  }
+
+  public async init(): Promise<void> {
+    await this.hubScene.load();
+    this.enterTitle();
+    this.running = true;
+
+    // Auto-open Lobby Join modal if opened via an invite link (?join=CODE)
+    const joinParam = new URLSearchParams(window.location.search).get('join');
+    if (joinParam) {
+      this.ui.showLobbyModal(sanitizeRoomCode(joinParam));
+    }
+
+    this.tick();
+  }
+
+  private startTitleAudio(): void {
+    this.audio.stopAllLoops(0.5);
+    this.audio.startLoop('title_drone', 'music_basement', {
+      volume: 0.22,
+      category: 'music',
+      lowpassHz: 420,
+      fadeInSec: 1.8,
+    });
+  }
+
+  private enterTitle(): void {
+    this.voice.clear();
+    this.inTitle = true;
+    this.activeArea = 'hub';
+    this.hasDisc = false;
+    this.shaftSeq = null;
+    this.mirrorPlaceSeq = null;
+    this.giantKillTimer = -1;
+    this.dreadLevel = 0.06;
+    this.glitchLevel = 0;
+    this.dropoutBlackTimer = 0;
+    this.input.exitPointerLock();
+    this.input.clearMouseDelta();
+    this.hubScene.setTitleMode(true);
+    this.hubScene.resetMirrorPlacement();
+    this.hubScene.setDiscColor(null);
+    this.hubScene.setPedestalDiscVisible(true);
+    this.fpRig.setEquipped(false);
+    this.attachCamera(this.hubScene.scene);
+    this.ui.showTitle();
+    if (this.audio.isUnlocked()) {
+      this.startTitleAudio();
+    }
+  }
+
+  private equipHubDisc(): void {
+    this.hasDisc = true;
+    const color = this.store.data.discColor;
+    this.hubScene.setDiscColor(color);
+    // In multiplayer, leave the pedestal disc visible so other squad members can take theirs
+    if (!this.net.isOnline()) {
+      this.hubScene.setPedestalDiscVisible(false);
+    }
+    this.fpRig.setDiscColor(color);
+    this.fpRig.setEquipped(true);
+    this.fpRig.setLanternOn(false);
+    this.fpRig.setShowDiscInHand(true);
+    this.glitchLevel = Math.max(this.glitchLevel, 0.28);
+    this.audio.playOneShot('sfx_clasp', { volume: 0.38, maxDuration: 0.7 });
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.2, lowpassHz: 1800, maxDuration: 0.18 });
+    this.net.notifyTakeDisc();
+    this.updateHubHUD();
+
+    const reqColor = this.getActiveRequiredCanonColor();
+    if (color === reqColor) {
+      this.voice.say(
+        { id: 'hub_harness_ready', speaker: 'CONTROL', text: 'Harness locked. Step up to the mirror when you are ready.' },
+        true
+      );
+    } else {
+      this.ui.showToast(
+        `${DISC_COLORS[color].label} ASSIGNED · WAITING FOR ${DISC_COLORS[reqColor].label} DISC ON MIRROR`,
+        4.2
+      );
+    }
+  }
+
+  private startMirrorPlacement(overrideColor?: DiscColor): void {
+    if (this.mirrorPlaceSeq) return;
+    const color = overrideColor ?? this.store.data.discColor;
+    // Step cleanly beside the pedestal so arm reaches directly to the mirror glass without clipping
+    const standX = this.playerPos.x >= -0.22 ? 0.30 : -0.74;
+    const standPos = new THREE.Vector3(standX, 0, -1.52);
+    const enterPos = new THREE.Vector3(-0.22, 0, -1.96);
+
+    const mirrorTarget = new THREE.Vector3(-0.22, 1.48, -2.11);
+    const dx = mirrorTarget.x - standPos.x;
+    const dy = mirrorTarget.y - 1.56;
+    const dz = mirrorTarget.z - standPos.z;
+    const targetYaw = Math.atan2(-dx, -dz);
+    const targetPitch = Math.atan2(dy, Math.hypot(dx, dz));
+
+    let startYaw = this.yaw;
+    while (startYaw - targetYaw > Math.PI) startYaw -= Math.PI * 2;
+    while (startYaw - targetYaw < -Math.PI) startYaw += Math.PI * 2;
+
+    this.fpRig.setEquipped(true);
+    this.fpRig.setLanternOn(false);
+    this.fpRig.setPistolDrawn(false);
+    this.fpRig.setShowDiscInHand(true);
+    this.fpRig.setHandDiscMeshVisible(true);
+    this.fpRig.setDiscColor(color);
+
+    this.mirrorPlaceSeq = {
+      elapsed: 0,
+      duration: 2.75,
+      startPos: this.playerPos.clone(),
+      standPos,
+      enterPos,
+      startYaw,
+      targetYaw,
+      startPitch: this.pitch,
+      targetPitch,
+      discPlacedOnGlass: false,
+      fadeStarted: false,
+      color,
+    };
+    this.ui.setPrompt(null);
+  }
+
+  private updateMirrorPlacement(dt: number, worldElapsed: number): void {
+    const seq = this.mirrorPlaceSeq;
+    if (!seq) return;
+    seq.elapsed += dt;
+    const t = seq.elapsed;
+
+    // 1. Step smoothly into framing position facing the mirror center (0.0 -> 0.55s)
+    const moveT = THREE.MathUtils.clamp(t / 0.55, 0, 1);
+    const moveEase = moveT * moveT * (3 - 2 * moveT);
+
+    if (t < 1.85) {
+      this.playerPos.lerpVectors(seq.startPos, seq.standPos, moveEase);
+    } else {
+      // 4. Step forward into the glowing mirror portal (1.85 -> 2.75s)
+      const stepT = THREE.MathUtils.clamp((t - 1.85) / 0.85, 0, 1);
+      const stepEase = stepT * stepT;
+      this.playerPos.lerpVectors(seq.standPos, seq.enterPos, stepEase);
+    }
+
+    this.yaw = THREE.MathUtils.lerp(seq.startYaw, seq.targetYaw, moveEase);
+    this.pitch = THREE.MathUtils.lerp(seq.startPitch, seq.targetPitch, moveEase);
+    this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, 0, dt * 10);
+
+    // 2. Reach left arm forward pressing the glowing disc flat against the mirror glass (0.40 -> 1.20s)
+    const reachT = THREE.MathUtils.clamp((t - 0.40) / 0.80, 0, 1);
+    const retractT = seq.discPlacedOnGlass ? THREE.MathUtils.clamp((t - 1.20) / 0.52, 0, 1) : 0;
+    this.fpRig.setDiscPlaceAnimation(reachT, retractT);
+
+    // 3. Contact moment (1.20s): disc adheres to the mirror glass & triggers liquid-portal ripple
+    if (!seq.discPlacedOnGlass && t >= 1.20) {
+      seq.discPlacedOnGlass = true;
+      this.fpRig.setHandDiscMeshVisible(false);
+      this.hubScene.setMirrorPlacedDisc(seq.color, true);
+      this.audio.playOneShot('sfx_clasp', { volume: 0.48, rate: 0.92, lowpassHz: 1400, maxDuration: 0.45 });
+      this.audio.playSubDrop(0.62, 1.35);
+      this.audio.setLoopVolume('hub_mirror', 0.34, 0.8);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.015);
+      this.glitchLevel = Math.max(this.glitchLevel, 0.32);
+    }
+
+    if (seq.discPlacedOnGlass) {
+      const rippleT = THREE.MathUtils.clamp((t - 1.20) / 1.15, 0, 1);
+      this.hubScene.setMirrorPortalActivation(rippleT, seq.color, worldElapsed);
+      if (t >= 1.85) {
+        this.glitchLevel = Math.max(this.glitchLevel, 0.35 + ((t - 1.85) / 0.9) * 0.45);
+      }
+    }
+
+    // 5. Cross seamlessly into the destination test world (currently Blue Test; color-routed in multiplayer)
+    if (!seq.fadeStarted && t >= 2.25) {
+      seq.fadeStarted = true;
+      this.flashLevel = Math.max(this.flashLevel, 0.35);
+      this.audio.playOneShot('sfx_static_burst', { volume: 0.42, lowpassHz: 2000, maxDuration: 0.35 });
+      if (this.net.isOnline()) {
+        if (this.net.isHost()) {
+          this.net.hostCommitEnterBlue(seq.color);
+        }
+        // Clients wait for host's synchronized `enter_blue` broadcast so the entire squad transitions together
+      } else {
+        this.fadeTo(() => {
+          this.mirrorPlaceSeq = null;
+          this.hubScene.resetMirrorPlacement();
+          this.enterBlueTest(seq.color);
+        });
+      }
+    }
+  }
+
+  private updateRemoteMirrorPlacement(dt: number, worldElapsed: number): void {
+    const seq = this.remoteMirrorSeq;
+    if (!seq) return;
+    seq.elapsed += dt;
+    const t = seq.elapsed;
+
+    if (!seq.discPlacedOnGlass && t >= 1.20) {
+      seq.discPlacedOnGlass = true;
+      this.hubScene.setMirrorPlacedDisc(seq.color, true);
+      this.audio.playOneShot('sfx_clasp', { volume: 0.44, rate: 0.92, lowpassHz: 1400, maxDuration: 0.45 });
+      this.audio.playSubDrop(0.56, 1.3);
+      this.audio.setLoopVolume('hub_mirror', 0.34, 0.8);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.012);
+      this.glitchLevel = Math.max(this.glitchLevel, 0.28);
+    }
+
+    if (seq.discPlacedOnGlass) {
+      const rippleT = THREE.MathUtils.clamp((t - 1.20) / 1.15, 0, 1);
+      this.hubScene.setMirrorPortalActivation(rippleT, seq.color, worldElapsed);
+      if (t >= 1.85) {
+        this.glitchLevel = Math.max(this.glitchLevel, 0.32 + ((t - 1.85) / 0.9) * 0.4);
+      }
+    }
+
+    // Host commits transition when a client placed the disc so everyone crosses together at 2.25s
+    if (!seq.committed && t >= 2.25) {
+      seq.committed = true;
+      this.flashLevel = Math.max(this.flashLevel, 0.35);
+      this.audio.playOneShot('sfx_static_burst', { volume: 0.42, lowpassHz: 2000, maxDuration: 0.35 });
+      if (this.net.isHost()) {
+        this.net.hostCommitEnterBlue(seq.color);
+      }
+    }
+  }
+
+  private getActiveRequiredCanonColor(): DiscColor {
+    const stageIdx = this.net.lobby ? this.net.lobby.canonStageIndex : this.soloCanonStageIndex;
+    return getRequiredCanonColor(stageIdx);
+  }
+
+  private updateHubHUD(): void {
+    if (this.activeArea !== 'hub' || this.inTitle) return;
+    const myColor = this.store.data.discColor;
+    const meta = DISC_COLORS[myColor];
+    const reqColor = this.getActiveRequiredCanonColor();
+    const reqMeta = DISC_COLORS[reqColor];
+    const stageNum = (this.net.lobby ? this.net.lobby.canonStageIndex : this.soloCanonStageIndex) + 1;
+
+    this.hubScene.setRequiredCanonColor(reqColor, stageNum);
+    this.ui.setCameraStamp('ANNEX 093 · 04:00');
+    this.ui.setCableReadout(
+      this.hasDisc ? `SCP-093 · ${meta.label}` : 'SCP-093 · ON PEDESTAL',
+      false,
+      this.hasDisc ? meta.css : undefined
+    );
+
+    let hint = 'TAKE SCP-093 FROM PEDESTAL';
+    if (this.hasDisc) {
+      hint =
+        myColor === reqColor
+          ? `PLACE ${meta.label} DISC ON MIRROR TO ENTER (${stageNum}/5)`
+          : `WAIT FOR ${reqMeta.label} HOLDER TO OPEN MIRROR (${stageNum}/5)`;
+    }
+    this.ui.setObjectiveHint(hint);
+    this.ui.setAmmoDisplay(false, 0);
+  }
+
+  private enterHub(): void {
+    this.audio.unlock();
+    this.voice.clear();
+    this.inTitle = false;
+    this.activeArea = 'hub';
+    this.underground = false;
+    this.shaftSeq = null;
+    this.mirrorPlaceSeq = null;
+    this.remoteMirrorSeq = null;
+    this.giantKillTimer = -1;
+    this.localDead = false;
+    this.localExtracted = false;
+    this.spectating = false;
+    this.spectateReason = null;
+    this.spectateTargetId = null;
+    this.mpRoundEnded = false;
+    this.hasDisc = false;
+    this.dreadLevel = 0.08;
+    this.glitchLevel = 0;
+    this.dropoutBlackTimer = 0;
+    this.ui.setSpectatorBanner(null);
+
+    // Determine assigned SCP-093 color (host-assigned unique random in multiplayer; canon order in solo)
+    const myInfo = this.net.getMyPlayerInfo();
+    const assignedColor = myInfo ? myInfo.color : pickRandomDiscColor(this.soloCanonStageIndex);
+    const reqColor = this.getActiveRequiredCanonColor();
+    const stageNum = (this.net.lobby ? this.net.lobby.canonStageIndex : this.soloCanonStageIndex) + 1;
+
+    this.store.data.discColor = assignedColor;
+    this.store.save();
+
+    this.hubScene.setTitleMode(false);
+    this.hubScene.resetMirrorPlacement();
+    this.hubScene.setRequiredCanonColor(reqColor, stageNum);
+    this.hubScene.setDiscColor(null);
+    this.hubScene.setPedestalDiscVisible(true);
+    this.fpRig.setDiscColor(assignedColor);
+    this.fpRig.setEquipped(false);
+    this.fpRig.setLanternOn(false);
+    this.fpRig.setPistolDrawn(false);
+    this.fpRig.setShowDiscInHand(false);
+    this.attachCamera(this.hubScene.scene);
+    this.syncRemoteAvatarsToScene(this.hubScene.scene);
+
+    this.playerPos.copy(this.hubScene.getSpawnPosition(myInfo?.slot ?? 1));
+    this.yaw = this.hubScene.spawnYaw;
+    this.pitch = -0.02;
+    this.playerVelY = 0;
+    this.input.clearMouseDelta();
+
+    this.audio.stopAllLoops(0.4);
+    this.audio.startLoop('hub_tone', 'music_basement', {
+      volume: 0.14,
+      category: 'ambience',
+      lowpassHz: 260,
+      fadeInSec: 1.2,
+    });
+    this.audio.startLoop('hub_mirror', 'amb_mirror', {
+      volume: 0.09,
+      category: 'ambience',
+      lowpassHz: 750,
+      position: new THREE.Vector3(-0.22, 1.45, -2.05),
+      fadeInSec: 1.4,
+    });
+
+    this.ui.showPlaying();
+    this.updateHubHUD();
+    this.input.requestPointerLock();
+    this.ui.setPointerLockVisible(!this.input.isPointerLocked);
+
+    if (!this.hasDisc) {
+      this.voice.say({
+        id: 'hub_intro',
+        speaker: 'CONTROL',
+        text: 'Annex 093 is live. Take the disc from the pedestal and step into the glass.',
+      });
+    }
+  }
+
+  private enterBlueTest(crossingColor?: DiscColor): void {
+    this.audio.unlock();
+    this.voice.clear();
+    this.inTitle = false;
+    this.activeArea = 'blue';
+    this.hasDisc = true;
+    this.underground = false;
+    this.shaftSeq = null;
+    this.mirrorPlaceSeq = null;
+    this.remoteMirrorSeq = null;
+    this.giantKillTimer = -1;
+    this.localDead = false;
+    this.localExtracted = false;
+    this.spectating = false;
+    this.spectateReason = null;
+    this.spectateTargetId = null;
+    this.mpRoundEnded = false;
+    this.tapeTimeSec = 0;
+    this.extractionTriggered = false;
+    this.dropoutBlackTimer = 0;
+    this.ui.setSpectatorBanner(null);
+
+    this.blueWorld = this.createBlueWorld();
+    this.blueWorld.isNetworkClient = this.net.isOnline() && !this.net.isHost();
+    const activeColor = crossingColor ?? this.net.lobby?.crossingColor ?? this.store.data.discColor;
+    this.blueWorld.setCrossingTintColor(activeColor);
+
+    this.sawHoleCue = false;
+    this.enteredConcreteCue = false;
+    this.allDoorsDoneCue = false;
+    this.earlyReturnWarnCooldown = 0;
+    this.autoPullTriggered = false;
+    this.sawBendCue = false;
+    this.sawWatchersCue = false;
+    this.giantSpawned = false;
+    this.dreadLevel = 0.08;
+    this.glitchLevel = 0.55;
+    this.flashLevel = 0.18;
+
+    this.fpRig.setEquipped(true);
+    this.fpRig.setDiscColor(this.store.data.discColor);
+    this.fpRig.setShowDiscInHand(false);
+    this.fpRig.resetAmmo();
+    this.fpRig.setLanternOn(false);
+    this.fpRig.setPistolDrawn(false);
+    this.attachCamera(this.blueWorld.scene);
+    this.syncRemoteAvatarsToScene(this.blueWorld.scene);
+
+    // Spread multiplayer squad cleanly at the entry rift so explorers never overlap on spawn
+    const slot = this.net.getMyPlayerInfo()?.slot ?? 1;
+    const xOff = this.net.isOnline() ? (slot - 1 - ((this.net.lobby?.players.length ?? 1) - 1) * 0.5) * 1.25 : 0;
+    this.playerPos.set(xOff, blueCanonTerrainHeight(xOff, 0), 0);
+    this.yaw = this.blueWorld.spawnYaw;
+    this.pitch = 0.0;
+    this.playerVelY = 0;
+    this.input.clearMouseDelta();
+
+    if (this.pendingBlueSnapshot) {
+      const snap = this.pendingBlueSnapshot;
+      this.pendingBlueSnapshot = null;
+      this.tapeTimeSec = snap.tapeTimeSec;
+      this.blueWorld.applySnapshot(snap);
+      if (snap.watchersRevealed) {
+        this.sawBendCue = true;
+        this.sawWatchersCue = true;
+        this.giantSpawned = snap.giantActive;
+        this.fpRig.setPistolDrawn(true);
+      }
+    }
+
+    this.audio.stopAllLoops(0.4);
+    this.audio.startLoop('plains_wind', 'amb_wind', {
+      volume: 0.4,
+      category: 'ambience',
+      lowpassHz: 960,
+      fadeInSec: 1.4,
+    });
+    this.audio.startLoop('bunker_pressure', 'music_dyne', {
+      volume: 0.0001,
+      category: 'ambience',
+      lowpassHz: 210,
+      fadeInSec: 0.4,
+    });
+    this.audio.startLoop('bunker_fluorescent', 'amb_fluorescent', {
+      volume: 0.0001,
+      category: 'ambience',
+      lowpassHz: 1100,
+      fadeInSec: 0.4,
+    });
+    this.audio.startLoop('sludge_l3', 'amb_sludge', {
+      volume: 0.24,
+      category: 'ambience',
+      lowpassHz: 1200,
+      position: new THREE.Vector3(-3.8, BLUE_SHAFT_BOTTOM_Y + 1.4, -162),
+      refDistance: 2.0,
+      maxDistance: 12,
+      fadeInSec: 1.0,
+    });
+    this.audio.startLoop('rift_hum', 'amb_mirror', {
+      volume: 0.18,
+      category: 'ambience',
+      lowpassHz: 850,
+      position: new THREE.Vector3(0, blueCanonTerrainHeight(0, 2.6) + 1.38, 2.6),
+      refDistance: 2.5,
+      maxDistance: 16,
+      fadeInSec: 1.0,
+    });
+
+    this.ui.showPlaying();
+    this.ui.setAmmoDisplay(false, 5);
+    this.input.requestPointerLock();
+    this.ui.setPointerLockVisible(!this.input.isPointerLocked);
+
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.38, lowpassHz: 2200, maxDuration: 0.28 });
+    setTimeout(() => {
+      if (this.activeArea !== 'blue' || this.inTitle || this.blueWorld.returnPhaseActive) return;
+      this.voice.say({
+        id: 'blue_intro',
+        speaker: 'CONTROL',
+        text: 'Camera feed is live. Same blue plains—no landmarks. Follow the tether straight ahead.',
+      });
+    }, 1050);
+  }
+
+  private startShaft(direction: 'down' | 'up'): void {
+    if (this.shaftSeq) return;
+    this.shakeIntensity = direction === 'down' ? 0.016 : 0.032;
+    this.glitchLevel = Math.max(this.glitchLevel, direction === 'down' ? 0.35 : 0.72);
+    this.audio.playOneShot('sfx_clasp', { volume: 0.48, lowpassHz: 1100, maxDuration: 0.7 });
+
+    const topEdge = new THREE.Vector3(0, blueCanonTerrainHeight(0, BLUE_HOLE_Z + 2.4), BLUE_HOLE_Z + 2.4);
+    const botTunnel = new THREE.Vector3(0, BLUE_SHAFT_BOTTOM_Y, BLUE_HOLE_Z - 2.6);
+
+    this.shaftSeq = {
+      direction,
+      progress: 0,
+      duration: direction === 'down' ? 9.5 : 7.8,
+      startPos: this.playerPos.clone(),
+      endPos: direction === 'down' ? botTunnel : topEdge,
+      lightSwitchedOn: false,
+      creakAccum: 0,
+    };
+
+    if (direction === 'up') {
+      // Only speak during the involuntary cable surge — let the downward drop stay eerily quiet!
+      this.audio.playSubDrop(0.85, 1.5);
+      this.voice.saySequence(
+        [
+          { id: 'blue_pullup_control', speaker: 'CONTROL', text: 'Wait—hundred-meter cable surge! Stop climbing. Why are you ascending?', urgent: true },
+          { id: 'blue_pullup_subject', speaker: 'SUBJECT', text: 'I am not climbing! The rope is pulling me up!', urgent: true },
+        ],
+        true
+      );
+    }
+  }
+
+  private updateShaft(dt: number): void {
+    const s = this.shaftSeq;
+    if (!s) return;
+
+    s.progress = Math.min(1, s.progress + dt / s.duration);
+    const p = s.progress;
+    const topCenter = new THREE.Vector3(0, 0.0, BLUE_HOLE_Z);
+    const botCenter = new THREE.Vector3(0, BLUE_SHAFT_BOTTOM_Y, BLUE_HOLE_Z);
+
+    if (s.direction === 'down') {
+      if (p < 0.12) {
+        this.playerPos.lerpVectors(s.startPos, topCenter, p / 0.12);
+      } else if (p < 0.88) {
+        this.playerPos.lerpVectors(topCenter, botCenter, (p - 0.12) / 0.76);
+      } else {
+        this.playerPos.lerpVectors(botCenter, s.endPos, (p - 0.88) / 0.12);
+      }
+      if (!s.lightSwitchedOn && p > 0.46) {
+        s.lightSwitchedOn = true;
+        this.fpRig.setLanternOn(true);
+        this.audio.playOneShot('sfx_switch', { volume: 0.48 });
+      }
+    } else {
+      if (p < 0.12) {
+        this.playerPos.lerpVectors(s.startPos, botCenter, p / 0.12);
+      } else if (p < 0.88) {
+        this.playerPos.lerpVectors(botCenter, topCenter, (p - 0.12) / 0.76);
+        if (Math.random() < 0.08) {
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.016);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.32);
+        }
+      } else {
+        this.playerPos.lerpVectors(topCenter, s.endPos, (p - 0.88) / 0.12);
+      }
+    }
+
+    s.creakAccum += dt;
+    if (s.creakAccum > 2.0) {
+      s.creakAccum = 0;
+      this.audio.playOneShot('sfx_creak', { volume: 0.26, rate: s.direction === 'up' ? 0.85 : 0.65, lowpassHz: 740, maxDuration: 0.8 });
+    }
+
+    if (p >= 1) {
+      this.playerPos.copy(s.endPos);
+      this.underground = s.direction === 'down';
+      this.shaftSeq = null;
+      this.audio.playOneShot('sfx_step_thud', { volume: 0.54, rate: 0.82 });
+
+      if (this.underground) {
+        this.voice.say({
+          id: 'blue_bottom',
+          speaker: 'CONTROL',
+          text: 'Hundred meters of cable out. Move down the dirt passage toward that light.',
+        });
+      } else {
+        // Pure eerie wind silence as you emerge back onto the plains — follow the cable back!
+        if (this.net.isOnline()) {
+          this.net.sendBlueAction({ action: 'return_surface' });
+        } else {
+          this.blueWorld.activateReturnSurfaceState();
+        }
+        this.fpRig.setLanternOn(false);
+      }
+    }
+  }
+
+  private updateCanonStoryTriggers(): void {
+    if (this.activeArea !== 'blue' || this.shaftSeq) return;
+
+    // 1. Reaching the crude hole
+    if (!this.underground && !this.sawHoleCue && this.playerPos.z < BLUE_HOLE_Z + 8.0) {
+      this.sawHoleCue = true;
+      this.voice.say({
+        id: 'blue_hole',
+        speaker: 'CONTROL',
+        text: 'There is a hole in the earth ahead. Step up to the edge and drop in on the pulley.',
+      });
+    }
+
+    // 2. Entering concrete corridor
+    if (this.underground && !this.enteredConcreteCue && this.playerPos.z < BLUE_CORRIDOR_START_Z + 1.5) {
+      this.enteredConcreteCue = true;
+      this.audio.playOneShot('sfx_clasp', { volume: 0.32, rate: 1.25, maxDuration: 0.35 });
+      this.voice.say({
+        id: 'blue_corridor_all_doors',
+        speaker: 'CONTROL',
+        text: 'Concrete hall. Six side doors, and a seventh barricaded at the end. Check every single one before we pull you up.',
+      });
+    }
+
+    // 2b. Once every single bunker door has been explored, Control orders immediate return!
+    if (this.underground && !this.allDoorsDoneCue && this.blueWorld.areAllBunkerDoorsExplored()) {
+      this.allDoorsDoneCue = true;
+      this.voice.say(
+        {
+          id: 'blue_all_doors_done',
+          speaker: 'CONTROL',
+          text: 'Every door is logged. Get back down the dirt tunnel to the cable right now.',
+          urgent: true,
+        },
+        true
+      );
+    }
+
+    // 3. Returning down dirt tunnel -> ONLY pull up once EVERY bunker door has been explored!
+    if (this.underground && !this.autoPullTriggered && this.playerPos.z > BLUE_HOLE_Z - 6.2) {
+      if (this.blueWorld.areAllBunkerDoorsExplored()) {
+        this.autoPullTriggered = true;
+        this.startShaft('up');
+      } else if (this.enteredConcreteCue && this.earlyReturnWarnCooldown <= 0) {
+        this.earlyReturnWarnCooldown = 10.0;
+        const missing = this.blueWorld.getMissingBunkerDoorLabels();
+        this.voice.say(
+          {
+            id: 'blue_doors_incomplete',
+            speaker: 'CONTROL',
+            text: `Hold on—we still have unchecked doors (${missing.join(', ')}). Explore every door in that corridor before we pull you up.`,
+          },
+          true
+        );
+      }
+    }
+
+    // 4. Return walk on surface: 90-degree cable bend!
+    if (!this.underground && this.blueWorld.returnPhaseActive && !this.sawBendCue && this.playerPos.z > -60) {
+      this.sawBendCue = true;
+      this.glitchLevel = Math.max(this.glitchLevel, 0.42);
+      this.voice.say({
+        id: 'blue_bend',
+        speaker: 'CONTROL',
+        text: 'Hold on—the cable is bending ninety degrees into the grass. Turn around. Slowly.',
+        urgent: true,
+      });
+    }
+
+    // 5. Player turns back (-Z) -> 37 smooth achromatic Watchers + distant mist-shrouded watching Giant + wire TWANG!
+    if (!this.underground && this.sawBendCue && !this.sawWatchersCue) {
+      const dir = new THREE.Vector3();
+      this.camera.getWorldDirection(dir);
+      if (dir.z < -0.5 || this.playerPos.z > -38) {
+        if (this.net.isOnline()) {
+          this.net.sendBlueAction({ action: 'watchers_reveal' });
+        } else {
+          this.triggerWatchersAndGiantLocal();
+        }
+      }
+    }
+
+    // 6. Auto-extract when sprinting directly into the floating mirror point during return climax!
+    if (
+      !this.underground &&
+      this.blueWorld.returnPhaseActive &&
+      !this.extractionTriggered &&
+      Math.hypot(this.playerPos.x, this.playerPos.z - 2.6) < 2.1
+    ) {
+      this.triggerExtractionSequence();
+    }
+  }
+
+  private updateBlueAudioCrossfade(dt: number): void {
+    if (this.activeArea !== 'blue') return;
+    const refPos = this.spectating ? this.camera.position : this.playerPos;
+    const depthT = THREE.MathUtils.clamp((-1.5 - refPos.y) / 14.0, 0, 1);
+    const inCorridor = refPos.y < -40 && refPos.z < BLUE_CORRIDOR_START_Z + 6;
+    const humAllowed = inCorridor && !this.blueWorld.isCorridorLightsDeadOrSilenced();
+
+    this.audio.setLoopVolume('plains_wind', THREE.MathUtils.lerp(this.blueWorld.returnPhaseActive ? 0.52 : 0.4, 0.0001, depthT), 0.5);
+    this.audio.setLoopVolume('bunker_pressure', THREE.MathUtils.lerp(0.0001, 0.14 + this.dreadLevel * 0.14, depthT), 0.7);
+    this.audio.setLoopVolume('bunker_fluorescent', humAllowed ? 0.065 : 0.0001, humAllowed ? 0.8 : 0.12);
+
+    if (this.dreadLevel > 0.48) {
+      const rateSec = THREE.MathUtils.lerp(1.05, 0.46, (this.dreadLevel - 0.48) / 0.52);
+      this.heartbeatAccum += dt;
+      if (this.heartbeatAccum >= rateSec) {
+        this.heartbeatAccum = 0;
+        const vol = THREE.MathUtils.clamp((this.dreadLevel - 0.45) * 0.68, 0.08, 0.42);
+        this.audio.playOneShot('sfx_heartbeat', { volume: vol, lowpassHz: 320, maxDuration: 0.45 });
+      }
+    } else {
+      this.heartbeatAccum = 0;
+    }
+  }
+
+  private updateCamcorderHUD(): void {
+    if (this.activeArea !== 'blue') return;
+    const mm = String(Math.floor(this.tapeTimeSec / 60)).padStart(2, '0');
+    const ss = String(Math.floor(this.tapeTimeSec % 60)).padStart(2, '0');
+    const ff = String(Math.floor((this.tapeTimeSec * 24) % 24)).padStart(2, '0');
+    this.ui.setCameraStamp(`REC ${mm}:${ss}:${ff}`);
+
+    let cableText = '';
+    let warn = false;
+    if (this.shaftSeq?.direction === 'up') {
+      cableText = 'TETHER ERR // +100m SURGE';
+      warn = true;
+    } else if (this.blueWorld.watchersRevealed) {
+      cableText = 'TETHER TENSION: MAX';
+      warn = true;
+    } else if (this.blueWorld.returnPhaseActive) {
+      const distFromRift = Math.round(Math.max(0, Math.abs(this.playerPos.z - 2.6)));
+      cableText = `TETHER ${String(distFromRift).padStart(3, '0')}m · 90° ANOMALY`;
+      warn = this.sawBendCue;
+    } else if (this.underground) {
+      const horiz = Math.max(0, BLUE_HOLE_Z - this.playerPos.z);
+      const total = Math.round(100 + horiz * 1.4);
+      cableText = `TETHER ${String(total).padStart(3, '0')}m`;
+    } else {
+      const dist = Math.round(Math.max(0, -this.playerPos.z));
+      const drop = this.shaftSeq ? Math.round(this.shaftSeq.progress * 100) : 0;
+      cableText = `TETHER ${String(dist + drop).padStart(3, '0')}m`;
+    }
+    this.ui.setCableReadout(cableText, warn);
+    this.ui.setObjectiveHint(
+      this.blueWorld.getCurrentObjectiveHint(this.spectating ? this.camera.position.y < -15 : this.underground)
+    );
+    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.pistolDrawn, this.fpRig.ammo, 5);
+  }
+
+  private openPause(): void {
+    this.input.exitPointerLock();
+    this.input.clearMouseDelta();
+    this.ui.showPause(this.activeArea === 'blue', this.net.lobby, this.net.myId, this.net.isHost());
+  }
+
+  private resumeGame(): void {
+    this.ui.showPlaying();
+    this.input.clearMouseDelta();
+    this.input.requestPointerLock();
+    this.ui.setPointerLockVisible(!this.input.isPointerLocked);
+  }
+
+  private attachCamera(scene: THREE.Scene): void {
+    if (this.camera.parent) this.camera.parent.remove(this.camera);
+    scene.add(this.camera);
+  }
+
+  private fadeTo(fn: () => void): void {
+    this.fadeTarget = 1;
+    this.fadeDone = () => {
+      fn();
+      this.fadeTarget = 0;
+    };
+  }
+
+  private updatePlayer(dt: number): void {
+    const s = settingsManager.get();
+    const { dx, dy } = this.input.consumeMouseDelta();
+    if (this.input.isPointerLocked) {
+      const sens = 0.002 * s.mouseSensitivity;
+      this.yaw -= dx * sens;
+      this.pitch -= dy * sens * (s.invertY ? -1 : 1);
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -1.38, 1.38);
+    }
+
+    if (this.shaftSeq) {
+      this.updateShaft(dt);
+      this.applyCamera(0, dx, dy, dt);
+      return;
+    }
+
+    const crouch = this.input.isDown('KeyC') || this.input.isDown('ControlLeft');
+    const sprint = this.input.isDown('ShiftLeft') && !crouch;
+    this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, crouch ? 1 : 0, dt * 10);
+
+    let fwd = 0;
+    let right = 0;
+    if (this.input.isDown('KeyW') || this.input.isDown('ArrowUp')) fwd += 1;
+    if (this.input.isDown('KeyS') || this.input.isDown('ArrowDown')) fwd -= 1;
+    if (this.input.isDown('KeyD') || this.input.isDown('ArrowRight')) right += 1;
+    if (this.input.isDown('KeyA') || this.input.isDown('ArrowLeft')) right -= 1;
+
+    const moveDir = new THREE.Vector3();
+    if (fwd !== 0 || right !== 0) {
+      const sy = Math.sin(this.yaw);
+      const cy = Math.cos(this.yaw);
+      moveDir.set(-sy * fwd + cy * right, 0, -cy * fwd - sy * right).normalize();
+    }
+
+    const speed = crouch ? 1.45 : sprint ? 5.15 : 3.05;
+    const px = this.playerPos.x;
+    const pz = this.playerPos.z;
+    this.playerPos.x += moveDir.x * speed * dt;
+    this.playerPos.z += moveDir.z * speed * dt;
+
+    if (this.isGrounded && this.input.consumePress('Space')) {
+      this.playerVelY = 3.2;
+      this.isGrounded = false;
+    }
+    this.playerVelY -= 11.5 * dt;
+    this.playerPos.y += this.playerVelY * dt;
+
+    const rad = 0.34;
+    const h = 1.65 - this.crouchBlend * 0.5;
+
+    if (this.activeArea === 'hub') {
+      resolveHorizontalCollisions(this.playerPos, rad, h, this.hubScene.colliders, this.hubScene.walkBounds);
+      if (this.playerPos.y <= 0) {
+        this.playerPos.y = 0;
+        this.playerVelY = 0;
+        this.isGrounded = true;
+      }
+    } else if (!this.underground) {
+      resolveHorizontalCollisions(this.playerPos, rad, h, this.blueWorld.surfaceColliders, {
+        minX: -240,
+        maxX: 240,
+        minZ: -240,
+        maxZ: 80,
+      });
+      const gy = blueCanonTerrainHeight(this.playerPos.x, this.playerPos.z);
+      if (this.playerPos.y <= gy) {
+        this.playerPos.y = gy;
+        this.playerVelY = 0;
+        this.isGrounded = true;
+      }
+    } else {
+      resolveHorizontalCollisions(this.playerPos, rad, h, this.blueWorld.bunkerColliders);
+      if (this.playerPos.y <= BLUE_SHAFT_BOTTOM_Y) {
+        this.playerPos.y = BLUE_SHAFT_BOTTOM_Y;
+        this.playerVelY = 0;
+        this.isGrounded = true;
+      }
+    }
+
+    const dist = Math.hypot(this.playerPos.x - px, this.playerPos.z - pz);
+    const speedRatio = dist / Math.max(dt, 0.001) / 5.15;
+    this.lastSpeedRatio = speedRatio;
+    if (this.isGrounded && dist > 0.0005) {
+      this.stepDistAccum += dist;
+      const stride = crouch ? 1.25 : sprint ? 2.05 : 1.55;
+      if (this.stepDistAccum >= stride) {
+        this.stepDistAccum = 0;
+        const onGrass = this.activeArea === 'blue' && !this.underground;
+        const snd = onGrass ? 'sfx_step_gravel' : 'sfx_step_thud';
+        const vol = onGrass ? (sprint ? 0.32 : 0.2) : sprint ? 0.42 : 0.28;
+        this.audio.playOneShot(snd, {
+          volume: vol,
+          rate: 0.82 + Math.random() * 0.22,
+          lowpassHz: onGrass ? 1400 : 850,
+        });
+      }
+    }
+
+    this.applyCamera(speedRatio, dx, dy, dt);
+  }
+
+  private applyCamera(speedRatio: number, mouseDX: number, mouseDY: number, dt: number): void {
+    const s = settingsManager.get();
+    const eyeH = 1.56 - this.crouchBlend * 0.5;
+    if (speedRatio > 0.05 && this.isGrounded && !this.shaftSeq) {
+      this.bobTime += dt * (6.0 + speedRatio * 4.0);
+    }
+    const bobAmp = s.headBob && this.isGrounded && !this.shaftSeq ? Math.min(1, speedRatio) * 0.032 : 0;
+    let sx = 0;
+    let sy = 0;
+    if (this.shakeIntensity > 0.0004) {
+      sx = (Math.random() - 0.5) * this.shakeIntensity;
+      sy = (Math.random() - 0.5) * this.shakeIntensity;
+      this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 0.028);
+    }
+
+    this.camera.position.set(
+      this.playerPos.x + Math.cos(this.bobTime) * bobAmp * 0.45 + sx,
+      this.playerPos.y + eyeH + Math.sin(this.bobTime * 2) * bobAmp + sy,
+      this.playerPos.z
+    );
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.yaw;
+    this.camera.rotation.x = this.pitch;
+    this.camera.rotation.z = sx * 0.8;
+
+    if (this.glitchLevel > 0.25 && this.fpRig.lanternOn) {
+      this.fpRig.setAnomalyFlicker(Math.random() > 0.35 ? 1.0 : 0.25);
+    } else {
+      this.fpRig.setAnomalyFlicker(1.0);
+    }
+
+    this.fpRig.update(dt, speedRatio, mouseDX, mouseDY, s.headBob, this.dreadLevel);
+  }
+
+  private tick = (): void => {
+    if (!this.running) return;
+    requestAnimationFrame(this.tick);
+
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const elapsed = this.clock.elapsedTime;
+
+    if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    if (this.earlyReturnWarnCooldown > 0) this.earlyReturnWarnCooldown = Math.max(0, this.earlyReturnWarnCooldown - dt);
+    if (this.glitchLevel > 0) this.glitchLevel = Math.max(0, this.glitchLevel - dt * 1.15);
+    if (this.flashLevel > 0) this.flashLevel = Math.max(0, this.flashLevel - dt * 4.2);
+    if (this.dropoutBlackTimer > 0) this.dropoutBlackTimer = Math.max(0, this.dropoutBlackTimer - dt);
+
+    // Fade transition + brief VHS black dropout splice
+    if (this.fadeAlpha !== this.fadeTarget) {
+      const dir = this.fadeTarget > this.fadeAlpha ? 1 : -1;
+      this.fadeAlpha = THREE.MathUtils.clamp(this.fadeAlpha + dir * dt * 2.0, 0, 1);
+      if (this.fadeAlpha === 1 && this.fadeDone) {
+        const fn = this.fadeDone;
+        this.fadeDone = null;
+        fn();
+      }
+    }
+    const effectiveFade = this.dropoutBlackTimer > 0 ? Math.max(this.fadeAlpha, 0.94) : this.fadeAlpha;
+    this.pipeline.setFade(effectiveFade);
+
+    const cap = this.voice.update(dt);
+    this.ui.setCaption(cap?.speaker ?? null, cap?.text ?? null, settingsManager.get().subtitles);
+    this.ui.updateToast(dt);
+
+    const mode = this.ui.getMode();
+    if (mode !== 'playing') {
+      this.input.clearMouseDelta();
+    }
+
+    // Voice Push-to-Talk (V) & Mute toggle (M) whenever online and not typing a lobby code
+    const isOnline = this.net.isOnline();
+    if (isOnline && mode !== 'lobby') {
+      this.voiceAudio.setPttHeld(this.input.isDown('KeyV'));
+      if (this.input.consumePress('KeyM')) {
+        const cur = settingsManager.get();
+        const nextMuted = !cur.micMuted;
+        settingsManager.update({ micMuted: nextMuted });
+        this.ui.showToast(nextMuted ? 'MICROPHONE MUTED [M]' : 'MICROPHONE ACTIVE [M]', 2.0);
+      }
+    } else {
+      this.voiceAudio.setPttHeld(false);
+    }
+
+    if (mode === 'playing') {
+      if (this.input.consumePress('Escape')) {
+        this.openPause();
+      } else if (this.spectating) {
+        if (this.input.consumePress('KeyA') || this.input.consumePress('ArrowLeft')) {
+          this.cycleSpectateTarget(-1);
+        } else if (
+          this.input.consumePress('KeyD') ||
+          this.input.consumePress('ArrowRight') ||
+          this.input.consumeLeftClick()
+        ) {
+          this.cycleSpectateTarget(1);
+        }
+      } else if (this.input.consumePress('KeyF') && this.fpRig.equipped && !this.mirrorPlaceSeq) {
+        this.fpRig.toggleLantern();
+        this.audio.playOneShot('sfx_switch', { volume: 0.38 });
+      } else if (
+        (this.input.consumePress('KeyR') || this.input.consumePress('Digit1')) &&
+        this.activeArea === 'blue' &&
+        this.fpRig.equipped
+      ) {
+        this.fpRig.setPistolDrawn(!this.fpRig.pistolDrawn);
+        this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 1.2, maxDuration: 0.32 });
+      }
+      if (!this.spectating && this.input.consumeLeftClick() && this.fpRig.pistolDrawn) {
+        this.tryFirePistol();
+      }
+    } else if (mode === 'paused' || mode === 'clipping') {
+      if (this.input.consumePress('Escape')) {
+        this.resumeGame();
+      } else if (mode === 'clipping' && this.input.consumePress('KeyE')) {
+        this.resumeGame();
+      }
+    }
+
+    if (this.inTitle) {
+      this.pipeline.setHorrorState(0.14, 0.0, 0, 0.15);
+      this.hubScene.update(elapsed, true, this.camera);
+      this.pipeline.render(this.hubScene.scene, this.camera, elapsed);
+    } else if (this.activeArea === 'hub') {
+      if (this.remoteMirrorSeq) {
+        this.updateRemoteMirrorPlacement(dt, elapsed);
+      }
+      if (mode === 'playing') {
+        if (this.mirrorPlaceSeq) {
+          this.input.consumeMouseDelta();
+          this.updateMirrorPlacement(dt, elapsed);
+          this.applyCamera(0, 0, 0, dt);
+        } else {
+          this.updatePlayer(dt);
+          const focused = this.remoteMirrorSeq
+            ? null
+            : findFocusedInteractable(this.camera, this.hubScene.interactables);
+          this.ui.setPrompt(focused?.label ?? null);
+          if (focused && this.input.consumePress('KeyE')) {
+            focused.onInteract();
+          }
+        }
+      } else if (this.mirrorPlaceSeq) {
+        this.updateMirrorPlacement(dt, elapsed);
+      }
+      this.updateMultiplayerFrame(dt, elapsed);
+      this.pipeline.setHorrorState(0.1, this.glitchLevel, this.flashLevel, 0.1);
+      this.hubScene.update(elapsed, false);
+      this.audio.updateListener(this.camera);
+      this.pipeline.render(this.hubScene.scene, this.camera, elapsed);
+    } else {
+      const simActive = mode === 'playing' || isOnline;
+      if (simActive) {
+        this.tapeTimeSec += dt;
+      }
+
+      if (this.giantKillTimer >= 0) {
+        this.giantKillTimer += dt;
+        this.input.consumeMouseDelta();
+        this.ui.setPrompt(null);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.88);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.042);
+        this.applyCamera(0, 0, 0, dt);
+        if (this.giantKillTimer >= 1.32) {
+          this.giantKillTimer = -1;
+          this.dropoutBlackTimer = 0.25;
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.9, lowpassHz: 2600, maxDuration: 0.45 });
+          this.finishLocalGiantKill();
+        }
+      } else if (this.spectating) {
+        this.input.consumeMouseDelta();
+        this.ui.setPrompt(null);
+        this.ui.setAmmoDisplay(false, 0);
+        this.updateSpectatorCamera();
+        this.updateBlueAudioCrossfade(dt);
+        this.updateCamcorderHUD();
+      } else if (mode === 'playing') {
+        this.updatePlayer(dt);
+        this.updateBlueAudioCrossfade(dt);
+        this.updateCanonStoryTriggers();
+        this.updateCamcorderHUD();
+
+        const focused = this.shaftSeq
+          ? null
+          : findFocusedInteractable(this.camera, this.blueWorld.interactables);
+        this.ui.setPrompt(focused?.label ?? null);
+        if (focused && this.input.consumePress('KeyE')) {
+          focused.onInteract();
+        }
+      }
+
+      this.updateMultiplayerFrame(dt, elapsed);
+
+      const surfaceTargets = this.collectSurfaceTargets();
+      const viewPos = this.spectating ? this.camera.position : this.playerPos;
+      this.blueWorld.update(dt, elapsed, viewPos, this.camera, surfaceTargets, this.net.myId || 'local');
+
+      // Host broadcasts Giant pose at 10Hz while active so clients interpolate smoothly
+      if (this.net.isHost() && this.blueWorld.isGiantActive()) {
+        this.giantPoseSyncAccum += dt;
+        if (this.giantPoseSyncAccum >= 0.1) {
+          this.giantPoseSyncAccum = 0;
+          const g = this.blueWorld.getGiantSyncState();
+          this.net.hostBroadcastGiantPose(g.pos, g.yaw, g.headYaw, g.shotsHit);
+        }
+      }
+
+      this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, this.blueWorld.ambientDread, dt * 3.0);
+      const isUnderView = viewPos.y < -15;
+      const blueGrade = isUnderView ? 0.08 : 0.95;
+      this.pipeline.setHorrorState(this.dreadLevel, this.glitchLevel, this.flashLevel, blueGrade);
+
+      this.audio.updateListener(this.camera);
+      this.pipeline.render(this.blueWorld.scene, this.camera, elapsed);
+    }
+
+    this.input.endFrame();
+  };
+
+  // ===========================================================================
+  // MULTIPLAYER LOBBY, SYNC, VOICE & SPECTATOR MODE
+  // ===========================================================================
+
+  private async hostMultiplayerLobby(): Promise<void> {
+    this.audio.unlock();
+    const lobby = await this.net.hostLobby();
+    this.knownLobbyPeers = new Set(lobby.players.map((p) => p.id));
+    this.copyInviteLink(true);
+    this.enterHub();
+    this.ui.showToast(`LOBBY ${lobby.roomCode} LIVE · INVITE LINK COPIED (ESC FOR ROSTER)`, 4.5);
+  }
+
+  private async joinMultiplayerLobby(code: string): Promise<void> {
+    this.audio.unlock();
+    const lobby = await this.net.joinLobby(code);
+    this.knownLobbyPeers = new Set(lobby.players.map((p) => p.id));
+    const myInfo = this.net.getMyPlayerInfo();
+    if (myInfo) {
+      this.store.data.discColor = myInfo.color;
+      this.store.save();
+    }
+    if (lobby.activeArea === 'blue') {
+      this.enterBlueTest(lobby.crossingColor);
+      this.ui.showToast(`JOINED EXPEDITION ${lobby.roomCode} IN PROGRESS`, 4.0);
+    } else {
+      this.enterHub();
+      this.ui.showToast(`CONNECTED TO LOBBY ${lobby.roomCode}`, 3.5);
+    }
+  }
+
+  private copyInviteLink(silent = false): void {
+    if (!this.net.roomCode) return;
+    const url = buildInviteLink(this.net.roomCode);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    if (!silent) {
+      this.ui.showToast(`INVITE LINK COPIED · CODE ${this.net.roomCode}`, 3.0);
+    }
+  }
+
+  private leaveLobbySilent(): void {
+    this.net.disconnect();
+    this.clearAllRemoteAvatars();
+    this.knownLobbyPeers.clear();
+    this.pendingBlueSnapshot = null;
+    this.remoteMirrorSeq = null;
+    this.spectating = false;
+    this.spectateReason = null;
+    this.spectateTargetId = null;
+    this.ui.setMultiplayerHUD(null);
+    this.ui.setSpectatorBanner(null);
+  }
+
+  private leaveLobbyToTitle(): void {
+    this.leaveLobbySilent();
+    this.voiceAudio.stopLocalMic();
+    // Clean ?join= query parameter so reload doesn't re-prompt old room
+    if (window.location.search.includes('join=')) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('join');
+      window.history.replaceState({}, '', cleanUrl.toString());
+    }
+    this.enterTitle();
+  }
+
+  private clearAllRemoteAvatars(): void {
+    for (const av of this.remoteAvatars.values()) {
+      av.detach();
+    }
+    this.remoteAvatars.clear();
+  }
+
+  private syncRemoteAvatarsToScene(scene: THREE.Scene): void {
+    for (const av of this.remoteAvatars.values()) {
+      av.attachTo(scene);
+    }
+  }
+
+  private handleLobbyUpdated(lobby: LobbySnapshot): void {
+    const myInfo = lobby.players.find((p) => p.id === this.net.myId);
+    if (myInfo && myInfo.color !== this.store.data.discColor) {
+      this.store.data.discColor = myInfo.color;
+      this.store.save();
+      this.fpRig.setDiscColor(myInfo.color);
+      if (this.activeArea === 'hub' && this.hasDisc) {
+        this.hubScene.setDiscColor(myInfo.color);
+      }
+    }
+
+    // Reconcile remote avatars & announce newcomers
+    const activeScene = this.activeArea === 'hub' ? this.hubScene.scene : this.blueWorld.scene;
+    const activePeerIds = new Set<string>();
+    for (const p of lobby.players) {
+      activePeerIds.add(p.id);
+      if (p.id === this.net.myId) continue;
+
+      let av = this.remoteAvatars.get(p.id);
+      if (!av) {
+        av = new RemotePlayerAvatar(p.id, p.slot, p.color);
+        av.attachTo(activeScene);
+        this.remoteAvatars.set(p.id, av);
+      }
+      av.setIdentity(p.slot, p.color, p.hasDisc, p.alive, p.extracted);
+
+      if (!this.knownLobbyPeers.has(p.id)) {
+        this.ui.showToast(
+          `UNIT-${String(p.slot).padStart(2, '0')} CONNECTED · ${DISC_COLORS[p.color].shortLabel}`,
+          3.2
+        );
+      }
+    }
+
+    for (const [peerId, av] of this.remoteAvatars) {
+      if (!activePeerIds.has(peerId)) {
+        av.detach();
+        this.remoteAvatars.delete(peerId);
+      }
+    }
+    this.knownLobbyPeers = activePeerIds;
+
+    if (this.activeArea === 'hub' && !this.inTitle) {
+      this.updateHubHUD();
+    }
+    if (this.activeArea === 'blue' && !this.inTitle) {
+      this.checkMultiplayerRoundEnd();
+    }
+    if (this.ui.getMode() === 'paused') {
+      this.ui.showPause(this.activeArea === 'blue', lobby, this.net.myId, this.net.isHost());
+    }
+  }
+
+  private handleRemotePose(pose: PlayerPose): void {
+    const av = this.remoteAvatars.get(pose.id);
+    if (av) {
+      av.applyPose(pose);
+    }
+  }
+
+  private handleHubMirrorSequence(placerId: string, color: DiscColor): void {
+    if (this.activeArea !== 'hub') return;
+    if (placerId === this.net.myId) {
+      this.startMirrorPlacement(color);
+    } else {
+      const placer = this.net.getPlayerInfo(placerId);
+      const unitLbl = placer ? `UNIT-${String(placer.slot).padStart(2, '0')}` : 'TEAMMATE';
+      this.ui.showToast(`${unitLbl} PLACED ${DISC_COLORS[color].label} DISC ON MIRROR`, 3.0);
+      this.remoteMirrorSeq = {
+        elapsed: 0,
+        color,
+        discPlacedOnGlass: false,
+        committed: false,
+      };
+    }
+  }
+
+  private handleHubMirrorRejected(requiredColor: DiscColor, stageNumber: number): void {
+    const reqMeta = DISC_COLORS[requiredColor];
+    this.audio.playOneShot('sfx_clasp', { volume: 0.44, rate: 0.78, maxDuration: 0.4 });
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.28, lowpassHz: 1800, maxDuration: 0.22 });
+    this.glitchLevel = Math.max(this.glitchLevel, 0.25);
+    this.ui.showToast(`MIRROR REQUIRES ${reqMeta.label} DISC FIRST (ORDER ${stageNumber}/5)`, 3.6);
+    this.voice.say(
+      {
+        id: 'hub_mirror_order_reject',
+        speaker: 'CONTROL',
+        text: `Wrong resonance—stage ${stageNumber} of five requires the ${reqMeta.shortLabel.toLowerCase()} disc on the glass.`,
+      },
+      true
+    );
+  }
+
+  private handleNetEnterBlue(crossingColor: DiscColor): void {
+    this.fadeTo(() => {
+      this.mirrorPlaceSeq = null;
+      this.remoteMirrorSeq = null;
+      this.hubScene.resetMirrorPlacement();
+      this.enterBlueTest(crossingColor);
+      if (crossingColor !== 'blue') {
+        const meta = DISC_COLORS[crossingColor];
+        this.ui.showToast(`${meta.label} CROSSING · ROUTED TO BLUE TEST SECTOR`, 4.0);
+      }
+    });
+  }
+
+  private handleNetEnterHub(lobby: LobbySnapshot): void {
+    this.handleLobbyUpdated(lobby);
+    this.fadeTo(() => {
+      this.enterHub();
+      const req = DISC_COLORS[getRequiredCanonColor(lobby.canonStageIndex)];
+      this.ui.showToast(`NEXT CANON STAGE (${lobby.canonStageIndex + 1}/5): ${req.label}`, 4.0);
+    });
+  }
+
+  private handleNetRetryReturnSprint(lobby: LobbySnapshot): void {
+    this.handleLobbyUpdated(lobby);
+    this.retryReturnSprint();
+  }
+
+  private handleNetBlueSnapshot(snap: BlueWorldSnapshot): void {
+    if (this.activeArea === 'blue') {
+      this.tapeTimeSec = snap.tapeTimeSec;
+      this.blueWorld.applySnapshot(snap);
+    } else {
+      this.pendingBlueSnapshot = snap;
+    }
+  }
+
+  private handleNetBlueAction(payload: BlueActionPayload): void {
+    if (this.activeArea !== 'blue') return;
+    const isSelf = payload.actorId === this.net.myId;
+
+    switch (payload.action) {
+      case 'door_r1':
+        this.blueWorld.execDoorR1();
+        break;
+      case 'door_r2_push':
+        this.blueWorld.execDoorR2Push();
+        break;
+      case 'door_r3':
+        this.blueWorld.execDoorR3();
+        break;
+      case 'door_l3_open':
+        this.blueWorld.execDoorL3Open();
+        break;
+      case 'door_l2':
+        this.blueWorld.execDoorL2();
+        break;
+      case 'door_l1_unlock':
+        this.blueWorld.execDoorL1Unlock();
+        break;
+      case 'door_l1_force':
+        this.blueWorld.execDoorL1Force();
+        break;
+      case 'door_l1_slam_behind':
+        this.blueWorld.execDoorL1SlamBehind();
+        break;
+      case 'l1_clipping':
+        this.blueWorld.execClippingTaken(isSelf);
+        break;
+      case 'l1_book_screech':
+        this.blueWorld.triggerScreechEvent();
+        break;
+      case 'door7_spotted':
+        this.blueWorld.execDoor7Spotted();
+        break;
+      case 'door7_scare':
+        this.blueWorld.execDoor7Scare();
+        break;
+      case 'return_surface':
+        this.blueWorld.activateReturnSurfaceState();
+        break;
+      case 'watchers_reveal':
+        this.triggerWatchersAndGiantLocal();
+        break;
+      case 'pistol_shot': {
+        if (!isSelf) {
+          const av = this.remoteAvatars.get(payload.actorId);
+          av?.triggerMuzzleFlash();
+          if (payload.shotPos) {
+            this.audio.playGunshot(new THREE.Vector3(...payload.shotPos));
+          }
+        }
+        if (payload.hitGiant && this.net.isHost()) {
+          if (!isSelf) {
+            this.blueWorld.recordGiantShotHit();
+          }
+          const g = this.blueWorld.getGiantSyncState();
+          this.net.hostBroadcastGiantEvent({
+            kind: 'shot_hit',
+            pos: g.pos,
+            yaw: g.yaw,
+            headYaw: g.headYaw,
+            shotsHit: g.shotsHit,
+          });
+        }
+        break;
+      }
+      case 'player_extracted': {
+        if (!isSelf) {
+          const p = this.net.getPlayerInfo(payload.actorId);
+          if (p) {
+            this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} EXTRACTED THROUGH RIFT`, 3.0);
+          }
+        }
+        this.checkMultiplayerRoundEnd();
+        break;
+      }
+    }
+  }
+
+  private triggerWatchersAndGiantLocal(): void {
+    if (this.sawWatchersCue) return;
+    this.sawBendCue = true;
+    this.sawWatchersCue = true;
+    this.blueWorld.watchersRevealed = true;
+    this.blueWorld.triggerCableTwang();
+    if (!this.spectating && !this.localDead) {
+      this.fpRig.setPistolDrawn(true);
+    }
+
+    this.giantSpawned = true;
+    if (!this.net.isOnline() || this.net.isHost()) {
+      this.blueWorld.spawnWatchingColossus(this.playerPos);
+      if (this.net.isHost()) {
+        const g = this.blueWorld.getGiantSyncState();
+        this.net.hostBroadcastGiantEvent({
+          kind: 'spawn',
+          pos: g.pos,
+          yaw: g.yaw,
+          headYaw: g.headYaw,
+          shotsHit: g.shotsHit,
+        });
+      }
+    }
+
+    this.audio.playOneShot('sfx_wire_twang', { volume: 0.78, rate: 0.82 });
+    this.audio.playOneShot('sfx_whisper', { volume: 0.3, rate: 0.68, lowpassHz: 1100 });
+    this.audio.playSubDrop(0.92, 1.8);
+    this.shakeIntensity = 0.026;
+    this.glitchLevel = 0.82;
+
+    this.voice.say(
+      {
+        id: 'blue_watchers',
+        speaker: 'CONTROL',
+        text: 'Thirty-seven figures behind you—why is the blue not touching them? Run back along the wire!',
+        urgent: true,
+      },
+      true
+    );
+  }
+
+  private handleNetGiantEvent(ev: GiantSyncEvent): void {
+    if (this.activeArea !== 'blue') return;
+    const isLocalTarget = ev.targetId === this.net.myId;
+    this.blueWorld.applyRemoteGiantEvent(ev, isLocalTarget, this.playerPos, this.camera);
+    if (ev.kind === 'snap_kill' && ev.targetId && !isLocalTarget) {
+      const victim = this.net.getPlayerInfo(ev.targetId);
+      if (victim) {
+        this.ui.showToast(`UNIT-${String(victim.slot).padStart(2, '0')} · SIGNAL LOST`);
+      }
+      this.checkMultiplayerRoundEnd();
+    }
+  }
+
+  private handlePeerDisconnected(peerId: string): void {
+    const av = this.remoteAvatars.get(peerId);
+    if (av) {
+      this.ui.showToast(`UNIT-${String(av.slot).padStart(2, '0')} DISCONNECTED`, 3.0);
+      av.detach();
+      this.remoteAvatars.delete(peerId);
+    }
+    if (this.spectateTargetId === peerId) {
+      this.spectateTargetId = null;
+      this.cycleSpectateTarget(1);
+    }
+    if (this.activeArea === 'blue') {
+      this.checkMultiplayerRoundEnd();
+    }
+  }
+
+  private handleHostDisconnected(reason: string): void {
+    this.clearAllRemoteAvatars();
+    this.knownLobbyPeers.clear();
+    this.spectating = false;
+    this.ui.setMultiplayerHUD(null);
+    this.ui.setSpectatorBanner(null);
+    this.enterTitle();
+    this.ui.showLobbyModal('', reason);
+  }
+
+  private finishLocalGiantKill(): void {
+    if (!this.net.isOnline()) {
+      this.audio.stopAllLoops(0.35);
+      this.input.exitPointerLock();
+      this.input.clearMouseDelta();
+      this.ui.setAmmoDisplay(false, 0);
+      this.ui.showBlueTestKilled(this.blueWorld.giantShotsHit);
+      return;
+    }
+
+    // In multiplayer: restore Giant back to plains and spectate surviving teammates if any remain!
+    this.blueWorld.resetCloseKillVisual();
+    const runners = this.getAliveUnextractedPeerIds();
+    if (runners.length > 0) {
+      this.enterSpectatorMode('dead');
+    } else {
+      this.checkMultiplayerRoundEnd();
+    }
+  }
+
+  private getAliveUnextractedPeerIds(): string[] {
+    if (!this.net.lobby) return [];
+    return this.net.lobby.players
+      .filter((p) => p.id !== this.net.myId && p.alive && !p.extracted)
+      .map((p) => p.id);
+  }
+
+  private hasAnySurvivorExtracted(): boolean {
+    if (!this.net.lobby) return false;
+    return this.net.lobby.players.some((p) => p.alive && p.extracted);
+  }
+
+  private checkMultiplayerRoundEnd(): void {
+    if (!this.net.isOnline() || !this.net.lobby || this.activeArea !== 'blue' || this.mpRoundEnded) return;
+    if (this.giantKillTimer >= 0) return; // Wait for local VHS snap-kill beat to finish
+    const stillRunning = this.net.lobby.players.filter((p) => p.alive && !p.extracted);
+    if (stillRunning.length > 0) return;
+
+    this.mpRoundEnded = true;
+    this.spectating = false;
+    this.ui.setSpectatorBanner(null);
+    this.audio.stopAllLoops(0.5);
+    this.input.exitPointerLock();
+    this.input.clearMouseDelta();
+    this.ui.setAmmoDisplay(false, 0);
+
+    const survivors = this.net.lobby.players.filter((p) => p.alive && p.extracted).length;
+    const total = this.net.lobby.players.length;
+    if (survivors > 0) {
+      this.ui.showBlueTestComplete(this.blueWorld.giantShotsHit, {
+        online: true,
+        isHost: this.net.isHost(),
+        survivors,
+        total,
+      });
+    } else {
+      this.ui.showBlueTestKilled(this.blueWorld.giantShotsHit, {
+        online: true,
+        isHost: this.net.isHost(),
+      });
+    }
+  }
+
+  private enterSpectatorMode(reason: 'dead' | 'extracted'): void {
+    this.spectating = true;
+    this.spectateReason = reason;
+    this.fpRig.setEquipped(false);
+    this.fpRig.setLanternOn(false);
+    this.fpRig.setPistolDrawn(false);
+    this.ui.setAmmoDisplay(false, 0);
+    this.ui.setPrompt(null);
+    this.cycleSpectateTarget(1);
+  }
+
+  private cycleSpectateTarget(step: number): void {
+    const runners = this.getAliveUnextractedPeerIds();
+    if (runners.length === 0) {
+      this.spectateTargetId = null;
+      this.checkMultiplayerRoundEnd();
+      return;
+    }
+    const curIdx = this.spectateTargetId ? runners.indexOf(this.spectateTargetId) : -1;
+    const nextIdx = (curIdx + step + runners.length) % runners.length;
+    this.spectateTargetId = runners[nextIdx];
+  }
+
+  private updateSpectatorCamera(): void {
+    const runners = this.getAliveUnextractedPeerIds();
+    if (runners.length === 0) {
+      this.checkMultiplayerRoundEnd();
+      return;
+    }
+    if (!this.spectateTargetId || !runners.includes(this.spectateTargetId)) {
+      this.spectateTargetId = runners[0];
+    }
+
+    const av = this.remoteAvatars.get(this.spectateTargetId);
+    if (!av) return;
+
+    this.camera.position.set(av.currentPos.x, av.currentPos.y + 1.56, av.currentPos.z);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = av.currentYaw;
+    this.camera.rotation.x = av.currentPitch;
+    this.camera.rotation.z = 0;
+
+    const unitLbl = `UNIT-${String(av.slot).padStart(2, '0')}`;
+    const prefix = this.spectateReason === 'dead' ? 'SIGNAL LOST · SPECTATING' : 'EXTRACTED · MONITORING';
+    const switchHint = runners.length > 1 ? ' · [A/D] SWITCH FEED' : '';
+    this.ui.setSpectatorBanner(`${prefix} ${unitLbl}${switchHint}`, this.spectateReason === 'dead');
+  }
+
+  private collectSurfaceTargets(): SurfacePlayerTarget[] {
+    const targets: SurfacePlayerTarget[] = [];
+    if (!this.localDead && !this.localExtracted && !this.spectating && this.playerPos.y > -10) {
+      const dir = new THREE.Vector3();
+      this.camera.getWorldDirection(dir);
+      targets.push({
+        id: this.net.myId || 'local',
+        pos: this.playerPos.clone(),
+        camDir: dir,
+      });
+    }
+    if (this.net.isOnline()) {
+      for (const av of this.remoteAvatars.values()) {
+        if (!av.alive || av.extracted || av.currentArea !== 'blue' || av.currentPos.y <= -10) continue;
+        const cp = Math.cos(av.currentPitch);
+        const dir = new THREE.Vector3(
+          -Math.sin(av.currentYaw) * cp,
+          Math.sin(av.currentPitch),
+          -Math.cos(av.currentYaw) * cp
+        ).normalize();
+        targets.push({
+          id: av.peerId,
+          pos: av.currentPos.clone(),
+          camDir: dir,
+        });
+      }
+    }
+    return targets;
+  }
+
+  private updateMultiplayerFrame(dt: number, elapsed: number): void {
+    if (!this.net.isOnline() || !this.net.lobby) return;
+
+    // 1. Send local player pose at 20Hz
+    const localPose: PlayerPose = {
+      id: this.net.myId,
+      area: this.activeArea,
+      x: this.playerPos.x,
+      y: this.playerPos.y,
+      z: this.playerPos.z,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      crouch: this.crouchBlend,
+      speed: this.lastSpeedRatio,
+      underground: this.underground,
+      lanternOn: this.fpRig.lanternOn && !this.spectating,
+      pistolDrawn: this.fpRig.pistolDrawn && !this.spectating,
+      hasDisc: this.hasDisc,
+      shaftActive: Boolean(this.shaftSeq),
+      speaking: this.voiceAudio.isLocalSpeaking(),
+    };
+    this.net.updatePoseTick(dt, localPose);
+
+    // 2. Update 3D remote explorer avatars (hiding the avatar we are currently spectating inside)
+    for (const av of this.remoteAvatars.values()) {
+      const talking = this.voiceAudio.isRemoteSpeaking(av.peerId);
+      av.update(dt, elapsed, this.activeArea, this.camera, talking);
+      if (this.spectating && this.spectateTargetId === av.peerId) {
+        av.root.visible = false;
+      }
+    }
+
+    // 3. Update WebRTC 3D proximity & 1974 tether-radio voice mixing
+    const listenerPos = this.spectating ? this.camera.position : this.playerPos;
+    const listenerUnder = this.spectating ? this.camera.position.y < -15 : this.underground;
+    this.voiceAudio.update(
+      listenerPos,
+      this.activeArea,
+      listenerUnder,
+      this.spectating,
+      (peerId) => {
+        const av = this.remoteAvatars.get(peerId);
+        if (!av) return null;
+        return { pos: av.currentPos, area: av.currentArea, underground: av.underground };
+      }
+    );
+
+    // 4. Refresh compact multiplayer HUD & voice badge at ~10Hz
+    this.mpHudAccum += dt;
+    if (this.mpHudAccum >= 0.1) {
+      this.mpHudAccum = 0;
+      const s = settingsManager.get();
+      const speakingPeers: Array<{ slot: number; onRadio: boolean }> = [];
+      for (const p of this.net.lobby.players) {
+        if (p.id === this.net.myId) continue;
+        if (this.voiceAudio.isRemoteSpeaking(p.id)) {
+          speakingPeers.push({
+            slot: p.slot,
+            onRadio: this.voiceAudio.isRemoteOnRadio(p.id),
+          });
+        }
+      }
+      this.ui.setMultiplayerHUD({
+        lobby: this.net.lobby,
+        myId: this.net.myId,
+        micState: this.voiceAudio.getMicState(),
+        micTransmitting: this.voiceAudio.isTransmitting(),
+        micMuted: s.micMuted,
+        voiceMode: s.voiceMode,
+        speakingPeers,
+        inHub: this.activeArea === 'hub',
+      });
+    }
+  }
+}

@@ -1,0 +1,2854 @@
+import * as THREE from 'three';
+import { DISC_COLORS, DiscColor } from '../content/intake';
+import { BlueActionType, BlueWorldSnapshot, GiantSyncEvent } from '../net/protocol';
+import { BoxCollider, makeBoxFromCenter } from './collision';
+import { Interactable } from './interactable';
+import { BluePS1Textures, createBluePS1Textures, createDoorStencilTexture } from './ps1Textures';
+
+export const BLUE_HOLE_Z = -105.0;
+export const BLUE_SHAFT_BOTTOM_Y = -48.0;
+export const BLUE_CORRIDOR_START_Z = -132.0;
+export const BLUE_CORRIDOR_END_Z = -168.0;
+
+/**
+ * Gentle, vast lowland plain heightfield with a barren dip at (0, BLUE_HOLE_Z).
+ */
+export function blueCanonTerrainHeight(x: number, z: number): number {
+  const h =
+    0.75 * Math.sin(x * 0.013 + 0.3) * Math.cos(z * 0.011 - 0.2) +
+    0.35 * Math.sin(x * 0.031 - z * 0.024 + 1.0) +
+    0.12 * Math.cos(x * 0.068 + z * 0.052);
+
+  const dx = x;
+  const dz = z - BLUE_HOLE_Z;
+  const r = Math.hypot(dx, dz);
+  if (r < 16.0) {
+    const t = THREE.MathUtils.clamp((r - 2.2) / 13.8, 0, 1);
+    let out = h * t * t;
+    const lip = Math.exp(-((r - 2.6) ** 2) / 1.4);
+    out += lip * 0.32;
+    if (r < 2.2) {
+      out -= (2.2 - r) * 0.35;
+    }
+    return out;
+  }
+  return h;
+}
+
+export interface BlueTestCallbacks {
+  onDescendHole: () => void;
+  onLockedDoor: (doorLabel: string) => void;
+  onDoorR2Push: (count: number) => void;
+  onR2HandTwitch: () => void;
+  onR2HandYankedAndSlam: () => void;
+  onDoorL2Plugged: () => void;
+  onDoorL3Open: () => void;
+  onDoorL1Unlock: () => void;
+  onDoorL1Resist: (attempt: number) => void;
+  onDoorL1SlamBehind: () => void;
+  onDoor7ScareSilence: () => void;
+  onDoor7ScareKnock: (knockNum: number, pos: THREE.Vector3) => void;
+  onDoor7ScareReveal: () => void;
+  onDoor7ScareSlam: () => void;
+  onCorridorLampBlow: (pos: THREE.Vector3, isLast: boolean) => void;
+  onTryReturnTooEarly: () => void;
+  onTakeClipping: () => void;
+  onApproachBookTriggerScreech: () => void;
+  onDoor7Spotted: () => void;
+  onDoor7SawAndClosed: () => void;
+  onGiantUnseenAdvance: (distToPlayer: number) => void;
+  onGiantStareDropout: (distToPlayer: number) => void;
+  onGiantLoomClose: () => void;
+  onGiantSnapKill: (targetId?: string) => void;
+  onReturnThroughRift: () => void;
+  /** Optional multiplayer hook: when set, interactions/triggers route through the network layer */
+  onNetworkAction?: (action: BlueActionType) => void;
+}
+
+export interface SurfacePlayerTarget {
+  id: string;
+  pos: THREE.Vector3;
+  camDir: THREE.Vector3;
+}
+
+interface WatcherFigure {
+  group: THREE.Group;
+  head: THREE.Mesh;
+  baseHeadPitch: number;
+  baseHeadRoll: number;
+  turnSpeed: number;
+}
+
+interface AnimatedDoor {
+  pivot: THREE.Group;
+  currentAngle: number;
+  targetAngle: number;
+  speed: number;
+}
+
+interface FlickerFixture {
+  light: THREE.PointLight;
+  tubeMat: THREE.MeshBasicMaterial;
+  coneMat: THREE.ShaderMaterial;
+  baseIntensity: number;
+  seed: number;
+  unstable: boolean;
+  isEndFixture: boolean;
+  z: number;
+  blown: boolean;
+}
+
+/**
+ * Canon SCP-093 Blue Test World — Analog Horror Edition:
+ * - Vast, wall-free blue lowland plains with lone distant abandoned barn & parted-grass tether path
+ * - 48m crude dug shaft -> dirt tunnel glowing with cold corridor spill -> 1950s brutalist concrete corridor
+ * - Self-closing L-1 door with real collision & forced escape -> Door 07 gaunt peering figure -> R-2 articulated hand yank & slam
+ * - Smooth organic 37 achromatic human silhouettes (non-polygonal Lathe + soft rim shader)
+ * - Mist-shrouded monumental smooth faceless Unclean that watches you silently from the fog,
+ *   tracking you with its head and closing distance ONLY when unseen or during a VHS tape dropout!
+ */
+export class BlueTestWorld {
+  public readonly scene = new THREE.Scene();
+  public readonly surfaceColliders: BoxCollider[] = [];
+  public readonly bunkerColliders: BoxCollider[] = [];
+  public readonly interactables: Interactable[] = [];
+
+  public readonly spawnPos: THREE.Vector3;
+  public readonly spawnYaw = 0;
+
+  private tex: BluePS1Textures;
+  private surfaceFogColor = new THREE.Color(0x3a6499);
+  private bunkerFogColor = new THREE.Color(0x020304);
+  private fog: THREE.FogExp2;
+  private hemi: THREE.HemisphereLight;
+  private sun: THREE.DirectionalLight;
+  private skyDome: THREE.Mesh;
+  private grassMat: THREE.ShaderMaterial | null = null;
+
+  // Fine underground dust motes
+  private dustPoints: THREE.Points | null = null;
+  private dustBasePositions: Float32Array | null = null;
+
+  // Return-sequence dynamic world objects
+  private straightCable: THREE.Mesh | null = null;
+  private angledCableGroup = new THREE.Group();
+  private angledEastCable: THREE.Mesh | null = null;
+  private cableTwangEnergy = 0;
+  private watchersGroup = new THREE.Group();
+  private watcherFigures: WatcherFigure[] = [];
+  private watchersCreptCount = 0;
+  private entryRiftMesh: THREE.Mesh | null = null;
+  private entryRiftGlow: THREE.PointLight | null = null;
+
+  // Colossal Smooth Mist-Shrouded Watching Giant (NO clunky looping crawl!)
+  private giantGroup = new THREE.Group();
+  private giantHeadPivot = new THREE.Group();
+  private giantHitMeshes: THREE.Object3D[] = [];
+  private giantBulletMarksGroup = new THREE.Group();
+  private giantShaderMat: THREE.ShaderMaterial | null = null;
+  public giantShotsHit = 0;
+  public giantKilledPlayer = false;
+  private giantActive = false;
+  private giantPos = new THREE.Vector3(56, 0, -96);
+  private giantCurrentHeadYaw = 0;
+  private giantHeadTilt = 0;
+  private giantHeadTiltTarget = 0;
+  private giantStareTimer = 0;
+  private giantUnseenTimer = 0;
+  private giantStaggerTimer = 0;
+  private giantCloseWarned = false;
+  private giantAdvanceStep = 0;
+
+  // Bunker animated doors, fixtures & scares
+  private doors: Record<string, AnimatedDoor> = {};
+  private fixtures: FlickerFixture[] = [];
+  private l1Light: THREE.PointLight | null = null;
+  private l1ScreechTimer = 0;
+  private doorL1ColliderIdx = -1;
+  private doorL3ColliderIdx = -1;
+  private l1ForceAttempts = 0;
+  private l1SlammedBehind = false;
+
+  // Door 7 gaunt peering figure + close-up Door 07 scare (silence -> 3 knocks -> silhouette -> slam + sludge + lamp blowout)
+  private door7Figure = new THREE.Group();
+  private door7State: 'hidden' | 'peering' | 'spotted' | 'closing' | 'closed' = 'hidden';
+  private door7SpotTimer = 0;
+  private door7Silhouette = new THREE.Group();
+  private door7VoidLight: THREE.PointLight | null = null;
+  private door7SludgePool: THREE.Mesh | null = null;
+  private door7SludgeSpread = 0;
+  private door7ScarePhase: 'idle' | 'silence' | 'knocks' | 'reveal' | 'slammed' | 'done' = 'idle';
+  private door7ScareTimer = 0;
+  private door7KnocksDone = 0;
+  private door7BlowNextIdx = -1;
+  private door7BlowTimer = 0;
+  public corridorBlackout = false;
+
+  // Room R2 horrifying hand scare
+  private r2Light: THREE.PointLight | null = null;
+  private r2HandGroup = new THREE.Group();
+  private r2Fingers: THREE.Group[] = [];
+  private r2HandBasePos = new THREE.Vector3();
+  private r2HandState: 'idle' | 'watching' | 'twitching' | 'yanked' | 'slammed' = 'idle';
+  private r2HandTimer = 0;
+
+  // Crumbling ash particles when clipping is taken
+  private crumbleParticles: THREE.Points | null = null;
+  private crumbleTimer = 0;
+
+  // Story progression state inside Blue Test
+  public checkedDoors: Set<string> = new Set();
+  public l3Opened = false;
+  public l1Unlocked = false;
+  public clippingTaken = false;
+  public screechTriggered = false;
+  public door7Seen = false;
+  public r2BashCount = 0;
+  public r2ScareCompleted = false;
+  public returnPhaseActive = false;
+  public watchersRevealed = false;
+  public ambientDread = 0;
+
+  /** When true, this world is driven by a remote host's authoritative state */
+  public isNetworkClient = false;
+  private remoteGiantTargetPos = new THREE.Vector3(36, 0, -126);
+  private remoteGiantTargetYaw = 0;
+  private remoteGiantTargetHeadYaw = 0;
+
+  private clippingMeshes: THREE.Object3D[] = [];
+  private cb: BlueTestCallbacks;
+
+  constructor(cb: BlueTestCallbacks) {
+    this.cb = cb;
+    this.tex = createBluePS1Textures();
+    this.spawnPos = new THREE.Vector3(0, blueCanonTerrainHeight(0, 0), 0);
+
+    this.fog = new THREE.FogExp2(0x3a6499, 0.0138);
+    this.scene.fog = this.fog;
+    this.scene.background = this.surfaceFogColor.clone();
+
+    this.hemi = new THREE.HemisphereLight(0x74a8eb, 0x264266, 1.25);
+    this.scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0x96c4ff, 1.75);
+    this.sun.position.set(-40, 32, -25);
+    this.scene.add(this.sun);
+
+    this.skyDome = this.buildSkyDome();
+    this.scene.add(this.skyDome);
+
+    this.buildVastPlains();
+    this.buildDistantBarn();
+    this.buildEntryRiftAndCable();
+    this.buildShaftAndDirtTunnel();
+    this.buildConcreteBunker();
+    this.build37Watchers();
+    this.buildWatchingColossus();
+    this.buildAtmosphericDust();
+    this.setupInteractables();
+  }
+
+  public isCorridorLightsDeadOrSilenced(): boolean {
+    return (
+      this.corridorBlackout ||
+      this.door7ScarePhase === 'silence' ||
+      this.door7ScarePhase === 'knocks' ||
+      this.door7ScarePhase === 'reveal'
+    );
+  }
+
+  public getMissingBunkerDoorLabels(): string[] {
+    const missing: string[] = [];
+    if (!this.l1Unlocked || !this.screechTriggered) missing.push('L-1');
+    if (!this.checkedDoors.has('R1')) missing.push('R-1');
+    if (!this.checkedDoors.has('L2')) missing.push('L-2');
+    if (!this.r2ScareCompleted) missing.push('R-2');
+    if (!this.l3Opened) missing.push('L-3');
+    if (!this.checkedDoors.has('R3')) missing.push('R-3');
+    if (this.door7ScarePhase !== 'done') missing.push('07');
+    return missing;
+  }
+
+  public areAllBunkerDoorsExplored(): boolean {
+    return this.getMissingBunkerDoorLabels().length === 0;
+  }
+
+  public getCurrentObjectiveHint(underground: boolean): string {
+    if (!this.returnPhaseActive) {
+      if (!underground) {
+        return 'FOLLOW STEEL CABLE ACROSS THE PLAINS';
+      }
+      if (this.l1Unlocked && !this.clippingTaken) {
+        return 'ROOM L-1 · RECOVER WALL CLIPPING';
+      }
+      if (this.clippingTaken && !this.screechTriggered) {
+        return 'ROOM L-1 · INSPECT UNMARKED BOOK';
+      }
+      if (this.screechTriggered && !this.door7Seen) {
+        return 'EXIT L-1 · LOOK DOWN CORRIDOR (DOOR 07)';
+      }
+      const missing = this.getMissingBunkerDoorLabels();
+      if (missing.length > 0) {
+        const done = 7 - missing.length;
+        return `EXPLORE ALL DOORS (${done}/7) · CHECK: ${missing.join(', ')}`;
+      }
+      return 'RETURN DOWN DIRT TUNNEL TO SHAFT CABLE';
+    }
+    if (!this.watchersRevealed) {
+      return 'FOLLOW CABLE BACK TO ENTRY POINT';
+    }
+    return 'RUN ALONG WIRE TO FLOATING RIFT · LMB FIREARM';
+  }
+
+  public getGiantWorldPosition(): THREE.Vector3 {
+    return this.giantGroup.position.clone();
+  }
+
+  public isGiantActive(): boolean {
+    return this.giantActive;
+  }
+
+  public getGiantSyncState(): { active: boolean; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number } {
+    return {
+      active: this.giantActive,
+      pos: [this.giantPos.x, this.giantPos.y, this.giantPos.z],
+      yaw: this.giantGroup.rotation.y,
+      headYaw: this.giantCurrentHeadYaw,
+      shotsHit: this.giantShotsHit,
+    };
+  }
+
+  public setCrossingTintColor(color: DiscColor): void {
+    const hex = DISC_COLORS[color].hex;
+    if (this.entryRiftGlow) {
+      this.entryRiftGlow.color.setHex(hex);
+    }
+  }
+
+  public getSnapshot(tapeTimeSec: number): BlueWorldSnapshot {
+    return {
+      checkedDoors: [...this.checkedDoors],
+      l3Opened: this.l3Opened,
+      l1Unlocked: this.l1Unlocked,
+      clippingTaken: this.clippingTaken,
+      screechTriggered: this.screechTriggered,
+      l1SlammedBehind: this.l1SlammedBehind,
+      door7Seen: this.door7Seen,
+      door7ScareStarted: this.door7ScarePhase !== 'idle',
+      corridorBlackout: this.corridorBlackout,
+      r2BashCount: this.r2BashCount,
+      r2ScareTriggered: this.r2HandState !== 'idle',
+      r2ScareCompleted: this.r2ScareCompleted,
+      returnPhaseActive: this.returnPhaseActive,
+      watchersRevealed: this.watchersRevealed,
+      giantActive: this.giantActive,
+      giantPos: [this.giantPos.x, this.giantPos.y, this.giantPos.z],
+      giantYaw: this.giantGroup.rotation.y,
+      giantHeadYaw: this.giantCurrentHeadYaw,
+      giantShotsHit: this.giantShotsHit,
+      tapeTimeSec,
+    };
+  }
+
+  public applySnapshot(snap: BlueWorldSnapshot): void {
+    this.checkedDoors = new Set(snap.checkedDoors);
+
+    const setLabel = (id: string, label: string) => {
+      const it = this.interactables.find((i) => i.id === id);
+      if (it) it.label = label;
+    };
+    if (this.checkedDoors.has('R1')) setLabel('door_r1', 'R-1 · LOCKED');
+    if (this.checkedDoors.has('R3')) setLabel('door_r3', 'R-3 · LOCKED');
+    if (this.checkedDoors.has('L2')) setLabel('door_l2', 'L-2 · NO HANDLE (PLUGGED)');
+
+    if (snap.l3Opened && !this.l3Opened) {
+      this.l3Opened = true;
+      this.doors['L3'].currentAngle = 1.65;
+      this.doors['L3'].targetAngle = 1.65;
+      this.doors['L3'].pivot.rotation.y = 1.65;
+      this.bunkerColliders[this.doorL3ColliderIdx] = makeBoxFromCenter(0, -999, 0, 0.1, 0.1, 0.1);
+    }
+
+    if (snap.l1Unlocked && !this.l1Unlocked) {
+      this.l1Unlocked = true;
+      const openAngle = snap.l1SlammedBehind ? 0.0 : 1.55;
+      this.doors['L1'].currentAngle = openAngle;
+      this.doors['L1'].targetAngle = openAngle;
+      this.doors['L1'].pivot.rotation.y = openAngle;
+    }
+
+    if (snap.clippingTaken && !this.clippingTaken) {
+      this.clippingTaken = true;
+      for (const m of this.clippingMeshes) m.visible = false;
+    }
+
+    if (snap.screechTriggered && !this.screechTriggered) {
+      this.screechTriggered = true;
+      setLabel('door_r2', 'E · BASH DOOR R-2');
+    }
+
+    if (snap.l1SlammedBehind) {
+      this.l1SlammedBehind = true;
+      this.doors['L1'].currentAngle = 0.0;
+      this.doors['L1'].targetAngle = 0.0;
+      this.doors['L1'].pivot.rotation.y = 0.0;
+    }
+
+    this.door7Seen = snap.door7Seen;
+    if (snap.door7ScareStarted || snap.corridorBlackout) {
+      this.door7ScarePhase = 'done';
+      this.corridorBlackout = true;
+      setLabel('door_07', 'DOOR 07 · SEALED FROM INSIDE');
+      this.doors['D7'].currentAngle = 0;
+      this.doors['D7'].targetAngle = 0;
+      this.doors['D7'].pivot.rotation.y = 0;
+      this.door7Figure.visible = false;
+      this.door7Silhouette.visible = false;
+      if (this.door7VoidLight) this.door7VoidLight.intensity = 0;
+      if (this.door7SludgePool) {
+        this.door7SludgePool.visible = true;
+        this.door7SludgeSpread = 1.38;
+        this.door7SludgePool.scale.set(1.38 * 1.15, 1.38, 1.0);
+        this.door7SludgePool.position.z = BLUE_CORRIDOR_END_Z + 0.35 + 1.38 * 0.52;
+      }
+      for (const f of this.fixtures) f.blown = true;
+    }
+
+    this.r2BashCount = snap.r2BashCount;
+    if (snap.r2ScareCompleted) {
+      this.r2ScareCompleted = true;
+      this.r2HandState = 'slammed';
+      if (this.r2Light) this.r2Light.intensity = 0;
+      this.doors['R2'].currentAngle = 0;
+      this.doors['R2'].targetAngle = 0;
+      this.doors['R2'].pivot.rotation.y = 0;
+    }
+
+    if (snap.returnPhaseActive) {
+      this.activateReturnSurfaceState();
+    }
+    this.watchersRevealed = snap.watchersRevealed;
+
+    if (snap.giantActive) {
+      this.giantActive = true;
+      this.giantGroup.visible = true;
+      this.setRemoteGiantPose(snap.giantPos, snap.giantYaw, snap.giantHeadYaw, snap.giantShotsHit, true);
+    }
+  }
+
+  public addGiantBulletMarksUpTo(targetCount: number): void {
+    while (this.giantShotsHit < targetCount) {
+      this.giantShotsHit++;
+      const markMat = new THREE.MeshBasicMaterial({ color: 0x0b0a0c });
+      const mark = new THREE.Mesh(new THREE.SphereGeometry(0.46, 10, 10), markMat);
+      const angle = (this.giantShotsHit - 1) * 1.38;
+      mark.position.set(Math.cos(angle) * 1.15, 3.3 + Math.sin(angle) * 1.35, 3.65);
+      this.giantBulletMarksGroup.add(mark);
+    }
+  }
+
+  public recordGiantShotHit(): void {
+    if (!this.giantActive) return;
+    this.addGiantBulletMarksUpTo(this.giantShotsHit + 1);
+    this.giantHeadTiltTarget = (this.giantShotsHit % 2 === 1 ? 1 : -1) * 0.26;
+    this.giantStareTimer = Math.max(0, this.giantStareTimer - 3.4);
+    this.giantUnseenTimer = 0;
+    this.giantStaggerTimer = 2.4;
+  }
+
+  public setRemoteGiantPose(
+    pos: [number, number, number],
+    yaw: number,
+    headYaw: number,
+    shotsHit: number,
+    snap = false
+  ): void {
+    this.remoteGiantTargetPos.set(pos[0], pos[1], pos[2]);
+    this.remoteGiantTargetYaw = yaw;
+    this.remoteGiantTargetHeadYaw = headYaw;
+    this.addGiantBulletMarksUpTo(shotsHit);
+    if (snap || !this.giantActive) {
+      this.giantPos.set(pos[0], pos[1], pos[2]);
+      const gy = blueCanonTerrainHeight(pos[0], pos[2]);
+      this.giantGroup.position.set(pos[0], gy - 1.4, pos[2]);
+      this.giantGroup.rotation.y = yaw;
+      this.giantCurrentHeadYaw = headYaw;
+      if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
+    }
+  }
+
+  public applyRemoteGiantEvent(
+    ev: GiantSyncEvent,
+    localIsTarget: boolean,
+    localPlayerPos: THREE.Vector3,
+    camera: THREE.Camera
+  ): void {
+    if (ev.kind === 'spawn') {
+      this.giantActive = true;
+      this.giantKilledPlayer = false;
+      this.giantGroup.visible = true;
+      if (this.giantShaderMat) this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
+      this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
+      return;
+    }
+    if (ev.kind === 'shot_hit') {
+      this.addGiantBulletMarksUpTo(ev.shotsHit);
+      this.giantHeadTiltTarget = (this.giantShotsHit % 2 === 1 ? 1 : -1) * 0.26;
+      return;
+    }
+    if (ev.kind === 'unseen_advance') {
+      this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
+      this.cb.onGiantUnseenAdvance(ev.dist ?? 40);
+      return;
+    }
+    if (ev.kind === 'stare_dropout') {
+      this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
+      this.cb.onGiantStareDropout(ev.dist ?? 40);
+      return;
+    }
+    if (ev.kind === 'loom_close') {
+      this.cb.onGiantLoomClose();
+      return;
+    }
+    if (ev.kind === 'snap_kill') {
+      this.addGiantBulletMarksUpTo(ev.shotsHit);
+      if (localIsTarget) {
+        this.snapGiantInFrontOfFace(localPlayerPos, camera);
+        this.cb.onGiantSnapKill(ev.targetId);
+      } else {
+        this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
+      }
+    }
+  }
+
+  public resetCloseKillVisual(): void {
+    this.giantKilledPlayer = false;
+    if (this.giantShaderMat) {
+      this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
+    }
+    const gy = blueCanonTerrainHeight(this.giantPos.x, this.giantPos.z);
+    this.giantGroup.position.set(this.giantPos.x, gy - 1.4, this.giantPos.z);
+    if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
+  }
+
+  private buildSkyDome(): THREE.Mesh {
+    const mat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uFogColor: { value: this.surfaceFogColor.clone() },
+        uThreat: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uThreat;
+        void main() {
+          float h = clamp(vDir.y, 0.0, 1.0);
+          vec3 horizon = uFogColor;
+          vec3 mid = uFogColor * mix(vec3(0.54, 0.62, 0.80), vec3(0.36, 0.44, 0.58), uThreat);
+          vec3 zenith = uFogColor * mix(vec3(0.16, 0.24, 0.40), vec3(0.08, 0.12, 0.22), uThreat);
+          vec3 col = mix(horizon, mid, smoothstep(0.0, 0.26, h));
+          col = mix(col, zenith, smoothstep(0.22, 0.86, h));
+          float c1 = sin(vDir.x * 5.2 + uTime * 0.018) * cos(vDir.z * 6.4 - uTime * 0.014);
+          float c2 = sin(vDir.x * 13.0 - vDir.z * 11.0 + uTime * 0.03);
+          float cloud = c1 * 0.65 + c2 * 0.35;
+          col *= 1.0 + cloud * 0.11 * smoothstep(0.05, 0.52, h);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    return new THREE.Mesh(new THREE.SphereGeometry(520, 24, 14), mat);
+  }
+
+  private buildAtmosphericDust(): void {
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(8, 8, 0.5, 8, 8, 7.5);
+    g.addColorStop(0, 'rgba(220, 232, 240, 0.85)');
+    g.addColorStop(0.45, 'rgba(200, 218, 230, 0.28)');
+    g.addColorStop(1, 'rgba(200, 218, 230, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 16, 16);
+    const moteTex = new THREE.CanvasTexture(c);
+
+    const count = 140;
+    const pos = new Float32Array(count * 3);
+    let seed = 7711;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < count; i++) {
+      let x = (rnd() - 0.5) * 18;
+      let z = (rnd() - 0.5) * 18;
+      if (Math.hypot(x, z) < 2.8) {
+        x = x >= 0 ? x + 2.8 : x - 2.8;
+      }
+      pos[i * 3] = x;
+      pos[i * 3 + 1] = rnd() * 3.2 - 0.8;
+      pos[i * 3 + 2] = z;
+    }
+    this.dustBasePositions = new Float32Array(pos);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      map: moteTex,
+      color: 0xc2d4dc,
+      size: 0.036,
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: true,
+    });
+    this.dustPoints = new THREE.Points(geo, mat);
+    this.dustPoints.frustumCulled = false;
+    this.scene.add(this.dustPoints);
+  }
+
+  private buildVastPlains(): void {
+    const size = 1200;
+    const segs = 160;
+    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      const vy = blueCanonTerrainHeight(vx, vz);
+      const dHole = Math.hypot(vx, vz - BLUE_HOLE_Z);
+      pos.setY(i, dHole < 1.9 ? -8.0 : vy);
+
+      const barrenT = THREE.MathUtils.clamp((dHole - 3.5) / 18.0, 0, 1);
+      // Slight worn earth hint right along the straight tether cable corridor (x ≈ 0, z ∈ -105..2)
+      const onTrack = vz <= 3 && vz >= BLUE_HOLE_Z ? Math.exp(-(vx * vx) / 1.1) * 0.22 : 0;
+      const r = THREE.MathUtils.lerp(0.32, 0.62, barrenT) - onTrack * 0.14;
+      const g = THREE.MathUtils.lerp(0.28, 0.70, barrenT) - onTrack * 0.14;
+      const b = THREE.MathUtils.lerp(0.25, 0.70, barrenT) - onTrack * 0.08;
+      colors[i * 3] = Math.max(0.18, r);
+      colors[i * 3 + 1] = Math.max(0.18, g);
+      colors[i * 3 + 2] = Math.max(0.2, b);
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: this.tex.plainsGround,
+      vertexColors: true,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    const ground = new THREE.Mesh(geo, groundMat);
+    this.scene.add(ground);
+
+    // 32,000 wind-swaying wild grass & reed tufts (parted slightly along the steel tether path for crystal-clear wayfinding!)
+    const crossGeo = new THREE.PlaneGeometry(1.18, 0.82);
+    crossGeo.translate(0, 0.38, 0);
+    const g1 = crossGeo.clone();
+    const g2 = crossGeo.clone();
+    g2.rotateY(Math.PI * 0.5);
+    const mergedPos = new Float32Array(g1.attributes.position.array.length + g2.attributes.position.array.length);
+    mergedPos.set(g1.attributes.position.array, 0);
+    mergedPos.set(g2.attributes.position.array, g1.attributes.position.array.length);
+
+    const mergedUv = new Float32Array(g1.attributes.uv.array.length + g2.attributes.uv.array.length);
+    mergedUv.set(g1.attributes.uv.array, 0);
+    mergedUv.set(g2.attributes.uv.array, g1.attributes.uv.array.length);
+
+    const idx1 = g1.index!.array;
+    const idx2 = g2.index!.array;
+    const mergedIdx = new Uint16Array(idx1.length + idx2.length);
+    mergedIdx.set(idx1, 0);
+    for (let i = 0; i < idx2.length; i++) mergedIdx[idx1.length + i] = idx2[i] + 4;
+
+    const tuftGeo = new THREE.BufferGeometry();
+    tuftGeo.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+    tuftGeo.setAttribute('uv', new THREE.BufferAttribute(mergedUv, 2));
+    tuftGeo.setIndex(new THREE.BufferAttribute(mergedIdx, 1));
+
+    this.grassMat = new THREE.ShaderMaterial({
+      transparent: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uMap: { value: this.tex.grassBlade },
+        uTime: { value: 0 },
+        uFogColor: { value: this.surfaceFogColor.clone() },
+        uFogDensity: { value: 0.0138 },
+        uWindBoost: { value: 1.0 },
+      },
+      vertexShader: `
+        uniform float uTime;
+        uniform float uWindBoost;
+        varying vec2 vUv;
+        varying float vFogDepth;
+        varying float vShade;
+        void main() {
+          vUv = uv;
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          float tip = smoothstep(0.05, 0.85, uv.y);
+          float gust = (sin(uTime * 1.55 + worldPos.x * 0.09 + worldPos.z * 0.07) * 0.17
+                      + sin(uTime * 3.1 + worldPos.x * 0.21 - worldPos.z * 0.18) * 0.06) * uWindBoost;
+          worldPos.x += gust * tip;
+          worldPos.z += gust * 0.45 * tip;
+          vShade = 0.56 + 0.44 * uv.y;
+          vec4 mv = viewMatrix * worldPos;
+          vFogDepth = -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        varying vec2 vUv;
+        varying float vFogDepth;
+        varying float vShade;
+        void main() {
+          vec4 texel = texture2D(uMap, vUv);
+          if (texel.a < 0.45) discard;
+          vec3 linTex = pow(texel.rgb, vec3(2.2));
+          vec3 grassCol = linTex * vec3(0.42, 0.72, 1.18) * (0.48 + 0.58 * vShade);
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+          vec3 col = mix(grassCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+
+    const count = 32000;
+    const inst = new THREE.InstancedMesh(tuftGeo, this.grassMat, count);
+    inst.frustumCulled = false;
+    const dummy = new THREE.Object3D();
+    let placed = 0;
+    let seed = 9301;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < count * 2 && placed < count; i++) {
+      const rx = (nextRand() - 0.5) * 210;
+      const rz = -180 + nextRand() * 245;
+      const dHole = Math.hypot(rx, rz - BLUE_HOLE_Z);
+      if (dHole < 7.2) continue;
+      if (dHole < 18.0 && nextRand() > (dHole - 7.2) / 10.8) continue;
+      // Leave a natural narrow parted track right along the steel tether cable so the route is unmistakable
+      if (rz > BLUE_HOLE_Z + 2 && rz < 3.0 && Math.abs(rx) < 0.72) continue;
+
+      const ry = blueCanonTerrainHeight(rx, rz);
+      const dyingScale = dHole < 22 ? THREE.MathUtils.lerp(0.32, 1.0, (dHole - 7.2) / 14.8) : 1.0;
+      const s = (0.62 + nextRand() * 0.76) * dyingScale;
+      dummy.position.set(rx, ry - 0.05, rz);
+      dummy.rotation.set(0, nextRand() * Math.PI, 0);
+      dummy.scale.set(s, s * (0.85 + nextRand() * 0.48), s);
+      dummy.updateMatrix();
+      inst.setMatrixAt(placed++, dummy.matrix);
+    }
+    inst.count = placed;
+    inst.instanceMatrix.needsUpdate = true;
+    this.scene.add(inst);
+
+    // Ragged barren dirt collar around the primitively dug hole
+    const collarGeo = new THREE.RingGeometry(1.72, 9.5, 32, 8);
+    collarGeo.rotateX(-Math.PI / 2);
+    const cp = collarGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < cp.count; i++) {
+      const lx = cp.getX(i);
+      const lz = cp.getZ(i);
+      const r = Math.hypot(lx, lz);
+      const ang = Math.atan2(lz, lx);
+      const jagged = 1.0 + 0.13 * Math.sin(ang * 5.0 + 0.4) + 0.08 * Math.cos(ang * 7.0 - 1.1);
+      const sx = lx * (r < 2.1 ? jagged : 1.0);
+      const sz = lz * (r < 2.1 ? jagged : 1.0);
+      let y = blueCanonTerrainHeight(sx, BLUE_HOLE_Z + sz) + 0.04;
+      if (r < 2.15) {
+        y -= (2.15 - r) * 0.55;
+      } else if (r < 4.2) {
+        const mound = Math.exp(-((r - 2.9) ** 2) / 0.85) * (0.45 + 0.55 * Math.sin(ang * 3.0 + 0.7));
+        y += mound * 0.42;
+      } else {
+        y -= ((r - 4.2) / 5.3) * 0.07;
+      }
+      cp.setXYZ(i, sx, y, sz);
+    }
+    collarGeo.computeVertexNormals();
+    const collar = new THREE.Mesh(
+      collarGeo,
+      new THREE.MeshStandardMaterial({ map: this.tex.barrenDirt, roughness: 0.98 })
+    );
+    collar.position.set(0, 0, BLUE_HOLE_Z);
+    this.scene.add(collar);
+
+    this.surfaceColliders.push(makeBoxFromCenter(0, 0, BLUE_HOLE_Z, 3.8, 8.0, 3.8));
+  }
+
+  /**
+   * Sole distant landmark across the empty cerulean steppe:
+   * Abandoned 1950s wooden barn + leaning grain silo far west (~88m out in the haze).
+   * Concrete walls & telegraph poles removed for vast, open, desolate plains!
+   */
+  private buildDistantBarn(): void {
+    const barnWoodMat = new THREE.MeshStandardMaterial({
+      map: this.tex.woodCrate,
+      color: 0x6c665d,
+      roughness: 0.96,
+    });
+    const barnRoofMat = new THREE.MeshStandardMaterial({
+      color: 0x262a2e,
+      roughness: 0.92,
+    });
+    const siloMat = new THREE.MeshStandardMaterial({
+      map: this.tex.concreteWall,
+      color: 0x767c7e,
+      roughness: 0.95,
+    });
+    const voidMat = new THREE.MeshBasicMaterial({ color: 0x05080d });
+
+    const bx = -88;
+    const bz = -68;
+    const by = blueCanonTerrainHeight(bx, bz);
+    const barn = new THREE.Group();
+    barn.position.set(bx, by, bz);
+    barn.rotation.y = 0.42;
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(14.0, 7.6, 20.0), barnWoodMat);
+    body.position.y = 3.8;
+    barn.add(body);
+
+    const roofGeo = new THREE.ConeGeometry(12.2, 6.4, 4);
+    roofGeo.rotateY(Math.PI * 0.25);
+    const roof = new THREE.Mesh(roofGeo, barnRoofMat);
+    roof.scale.set(0.95, 1.0, 1.32);
+    roof.position.y = 10.6;
+    barn.add(roof);
+
+    const doorVoid = new THREE.Mesh(new THREE.BoxGeometry(0.4, 4.6, 4.2), voidMat);
+    doorVoid.position.set(7.05, 2.3, 0);
+    barn.add(doorVoid);
+
+    const silo = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.4, 15.5, 18), siloMat);
+    silo.position.set(-4.5, 7.2, -12.8);
+    silo.rotation.z = 0.06;
+    barn.add(silo);
+
+    const siloDome = new THREE.Mesh(
+      new THREE.SphereGeometry(3.22, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      barnRoofMat
+    );
+    siloDome.position.set(-4.9, 14.9, -12.8);
+    siloDome.rotation.z = 0.22;
+    barn.add(siloDome);
+
+    this.scene.add(barn);
+  }
+
+  private buildEntryRiftAndCable(): void {
+    const riftY = blueCanonTerrainHeight(0, 2.6) + 1.38;
+    const riftMat = new THREE.ShaderMaterial({
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uUrgent: { value: 0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform float uTime;
+        uniform float uUrgent;
+        void main() {
+          vec2 c = vUv * 2.0 - 1.0;
+          float d = length(vec2(c.x * 1.45, c.y));
+          float edge = smoothstep(1.0, 0.28, d);
+          float ripple = sin(d * 18.0 - uTime * 4.5) * 0.5 + 0.5;
+          vec3 col = mix(vec3(0.62, 0.84, 1.0), vec3(0.96, 0.99, 1.0), ripple * 0.7);
+          float alpha = edge * (0.32 + ripple * 0.24 + uUrgent * 0.34);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    this.entryRiftMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 2.45), riftMat);
+    this.entryRiftMesh.position.set(0, riftY, 2.6);
+    this.scene.add(this.entryRiftMesh);
+
+    this.entryRiftGlow = new THREE.PointLight(0x96ccff, 2.6, 10.0, 1.7);
+    this.entryRiftGlow.position.set(0, riftY, 2.2);
+    this.scene.add(this.entryRiftGlow);
+
+    // Clearer weathered steel tether cable (high-contrast metallic dark iron so it guides your eye!)
+    const cableMat = new THREE.MeshStandardMaterial({
+      color: 0x262e38,
+      emissive: 0x0a1018,
+      emissiveIntensity: 0.45,
+      roughness: 0.45,
+      metalness: 0.35,
+    });
+
+    const pts: THREE.Vector3[] = [new THREE.Vector3(0, riftY - 0.15, 2.6)];
+    for (let z = 0; z >= BLUE_HOLE_Z + 2.0; z -= 4.0) {
+      pts.push(new THREE.Vector3(0, blueCanonTerrainHeight(0, z) + 0.11, z));
+    }
+    pts.push(new THREE.Vector3(0, blueCanonTerrainHeight(0, BLUE_HOLE_Z + 1.8) + 0.05, BLUE_HOLE_Z + 1.4));
+    pts.push(new THREE.Vector3(0, -1.5, BLUE_HOLE_Z + 0.2));
+    pts.push(new THREE.Vector3(0, BLUE_SHAFT_BOTTOM_Y + 0.4, BLUE_HOLE_Z + 0.1));
+
+    const curve = new THREE.CatmullRomCurve3(pts);
+    this.straightCable = new THREE.Mesh(new THREE.TubeGeometry(curve, 128, 0.028, 6, false), cableMat);
+    this.scene.add(this.straightCable);
+
+    // Canon 90-degree bent cable revealed during return walk
+    const bendZ = -52.0;
+    const bendY = blueCanonTerrainHeight(0, bendZ) + 0.14;
+
+    const angPtsSouth: THREE.Vector3[] = [];
+    for (let z = BLUE_HOLE_Z + 2.0; z <= bendZ; z += 4.0) {
+      angPtsSouth.push(new THREE.Vector3(0, blueCanonTerrainHeight(0, z) + 0.11, z));
+    }
+    angPtsSouth.push(new THREE.Vector3(0, bendY, bendZ));
+    this.angledCableGroup.add(
+      new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(angPtsSouth), 40, 0.028, 6, false), cableMat)
+    );
+
+    const angPtsEast: THREE.Vector3[] = [new THREE.Vector3(0, bendY, bendZ)];
+    for (let x = 2.0; x <= 78.0; x += 4.0) {
+      angPtsEast.push(new THREE.Vector3(x, blueCanonTerrainHeight(x, bendZ) + 0.16, bendZ));
+    }
+    this.angledEastCable = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(angPtsEast), 64, 0.028, 6, false),
+      cableMat
+    );
+    this.angledCableGroup.add(this.angledEastCable);
+
+    const retPts: THREE.Vector3[] = [new THREE.Vector3(0, bendY, bendZ)];
+    for (let z = bendZ + 4.0; z <= 2.0; z += 4.0) {
+      retPts.push(new THREE.Vector3(0, blueCanonTerrainHeight(0, z) + 0.14, z));
+    }
+    retPts.push(new THREE.Vector3(0, riftY - 0.15, 2.6));
+    this.angledCableGroup.add(
+      new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(retPts), 60, 0.028, 6, false), cableMat)
+    );
+
+    const shaftCablePts = [
+      new THREE.Vector3(0, 0.2, BLUE_HOLE_Z + 0.15),
+      new THREE.Vector3(0, BLUE_SHAFT_BOTTOM_Y + 0.3, BLUE_HOLE_Z + 0.15),
+    ];
+    this.angledCableGroup.add(
+      new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.LineCurve3(shaftCablePts[0], shaftCablePts[1]), 16, 0.024, 6, false),
+        cableMat
+      )
+    );
+
+    this.angledCableGroup.visible = false;
+    this.scene.add(this.angledCableGroup);
+  }
+
+  private buildShaftAndDirtTunnel(): void {
+    const dirtWallMat = new THREE.MeshStandardMaterial({
+      map: this.tex.barrenDirt,
+      roughness: 0.98,
+      metalness: 0.0,
+    });
+    const rootMat = new THREE.MeshStandardMaterial({
+      color: 0x261d14,
+      roughness: 0.95,
+    });
+
+    const radialSegs = 20;
+    const heightSegs = 28;
+    const shaftPositions: number[] = [];
+    const shaftUvs: number[] = [];
+    const shaftIndices: number[] = [];
+    const topY = 0.6;
+    const botY = BLUE_SHAFT_BOTTOM_Y;
+
+    for (let iy = 0; iy <= heightSegs; iy++) {
+      const v = iy / heightSegs;
+      const y = THREE.MathUtils.lerp(botY, topY, v);
+      const baseR = THREE.MathUtils.lerp(1.88, 1.74, v);
+      for (let ix = 0; ix <= radialSegs; ix++) {
+        const u = ix / radialSegs;
+        const theta = u * Math.PI * 2;
+        const nx = Math.cos(theta);
+        const nz = Math.sin(theta);
+        const wob = 1.0 + 0.13 * Math.sin(y * 0.65 + nx * 2.1) * Math.cos(nz * 1.9 - y * 0.4);
+        const r = baseR * wob;
+        shaftPositions.push(nx * r, y, nz * r);
+        shaftUvs.push(u * 4.0, v * 12.0);
+      }
+    }
+
+    const row = radialSegs + 1;
+    for (let iy = 0; iy < heightSegs; iy++) {
+      const yMid = THREE.MathUtils.lerp(botY, topY, (iy + 0.5) / heightSegs);
+      for (let ix = 0; ix < radialSegs; ix++) {
+        const thetaMid = ((ix + 0.5) / radialSegs) * Math.PI * 2;
+        const nzMid = Math.sin(thetaMid);
+        if (yMid < botY + 2.9 && nzMid < -0.52) continue;
+        const a = iy * row + ix;
+        const b = a + 1;
+        const c = (iy + 1) * row + ix;
+        const d = c + 1;
+        shaftIndices.push(a, b, c);
+        shaftIndices.push(b, d, c);
+      }
+    }
+
+    const shaftGeo = new THREE.BufferGeometry();
+    shaftGeo.setAttribute('position', new THREE.Float32BufferAttribute(shaftPositions, 3));
+    shaftGeo.setAttribute('uv', new THREE.Float32BufferAttribute(shaftUvs, 2));
+    shaftGeo.setIndex(shaftIndices);
+    shaftGeo.computeVertexNormals();
+    const shaft = new THREE.Mesh(shaftGeo, dirtWallMat);
+    shaft.position.set(0, 0, BLUE_HOLE_Z);
+    this.scene.add(shaft);
+
+    for (let i = 0; i < 22; i++) {
+      const y = -1.2 - i * 2.05;
+      const ang = i * 2.35;
+      const r = 1.55;
+      const root = new THREE.Mesh(new THREE.BoxGeometry(0.14 + (i % 3) * 0.07, 0.16, 0.65), rootMat);
+      root.position.set(Math.cos(ang) * r, y, BLUE_HOLE_Z + Math.sin(ang) * r);
+      root.rotation.set(0.3, -ang, 0.25);
+      this.scene.add(root);
+    }
+
+    const shaftFloor = new THREE.Mesh(new THREE.CircleGeometry(2.6, 16), dirtWallMat);
+    shaftFloor.rotation.x = -Math.PI / 2;
+    shaftFloor.position.set(0, BLUE_SHAFT_BOTTOM_Y, BLUE_HOLE_Z);
+    this.scene.add(shaftFloor);
+
+    // Hand-dug dirt tunnel
+    const tunStartZ = BLUE_HOLE_Z - 1.5;
+    const tunLen = Math.abs(BLUE_CORRIDOR_START_Z - tunStartZ);
+    const tunMidZ = (tunStartZ + BLUE_CORRIDOR_START_Z) * 0.5;
+    const y0 = BLUE_SHAFT_BOTTOM_Y;
+
+    const tunFloor = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.2, tunLen + 1.2), dirtWallMat);
+    tunFloor.position.set(0, y0 - 0.1, tunMidZ);
+    this.scene.add(tunFloor);
+
+    const tunCeil = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.25, tunLen + 0.6), dirtWallMat);
+    tunCeil.position.set(0, y0 + 2.85, tunMidZ);
+    this.scene.add(tunCeil);
+
+    const tunL = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.1, tunLen + 1.0), dirtWallMat);
+    tunL.position.set(-1.38, y0 + 1.5, tunMidZ);
+    this.scene.add(tunL);
+
+    const tunR = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.1, tunLen + 1.0), dirtWallMat);
+    tunR.position.set(1.38, y0 + 1.5, tunMidZ);
+    this.scene.add(tunR);
+
+    // Visible steel cable leading straight down the dirt passage toward the corridor light
+    const tunCable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.02, 0.02, tunLen + 4, 6),
+      new THREE.MeshStandardMaterial({ color: 0x242c34, roughness: 0.48, metalness: 0.35 })
+    );
+    tunCable.rotation.x = Math.PI / 2;
+    tunCable.position.set(0.18, y0 + 0.04, tunMidZ - 1.0);
+    this.scene.add(tunCable);
+
+    const yMid = y0 + 1.5;
+    this.bunkerColliders.push(makeBoxFromCenter(0, yMid, BLUE_HOLE_Z + 1.8, 4.0, 3.2, 0.5));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.42, yMid, tunMidZ, 0.4, 3.2, tunLen + 2.0));
+    this.bunkerColliders.push(makeBoxFromCenter(1.42, yMid, tunMidZ, 0.4, 3.2, tunLen + 2.0));
+  }
+
+  private buildConcreteBunker(): void {
+    const y0 = BLUE_SHAFT_BOTTOM_Y;
+    const h = 3.1;
+    const zStart = BLUE_CORRIDOR_START_Z;
+    const zEnd = BLUE_CORRIDOR_END_Z;
+    const len = Math.abs(zEnd - zStart);
+    const zMid = (zStart + zEnd) * 0.5;
+
+    const wallMat = new THREE.MeshStandardMaterial({ map: this.tex.concreteWall, roughness: 0.94 });
+    const floorMat = new THREE.MeshStandardMaterial({ map: this.tex.concreteFloor, roughness: 0.86 });
+    const ceilMat = new THREE.MeshStandardMaterial({ map: this.tex.concreteCeiling, roughness: 0.96 });
+    const doorMat = new THREE.MeshStandardMaterial({ map: this.tex.steelDoor, roughness: 0.64, metalness: 0.32 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x1b1f1f, roughness: 0.7, metalness: 0.45 });
+    const rustMat = new THREE.MeshStandardMaterial({ color: 0x4c2b1c, roughness: 0.82, metalness: 0.38 });
+    const brownSludgeMat = new THREE.MeshStandardMaterial({
+      map: this.tex.meltedBrown,
+      roughness: 0.16,
+      metalness: 0.1,
+    });
+    const darkSmearMat = new THREE.MeshStandardMaterial({
+      color: 0x170d08,
+      roughness: 0.18,
+      metalness: 0.08,
+    });
+    const voidMat = new THREE.MeshBasicMaterial({ color: 0x010202 });
+
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.2, len + 0.6), floorMat);
+    floor.position.set(0, y0 - 0.1, zMid);
+    this.scene.add(floor);
+
+    const ceil = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.25, len + 0.6), ceilMat);
+    ceil.position.set(0, y0 + h + 0.12, zMid);
+    this.scene.add(ceil);
+
+    for (const px of [-1.22, -1.08, 1.24]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, len, 6), rustMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(px, y0 + h - 0.12, zMid);
+      this.scene.add(pipe);
+    }
+
+    const doorZs = [-142, -152, -162];
+    const addWallSeg = (x: number, zA: number, zB: number) => {
+      const segLen = Math.abs(zB - zA);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.24, h, segLen), wallMat);
+      m.position.set(x, y0 + h * 0.5, (zA + zB) * 0.5);
+      this.scene.add(m);
+    };
+
+    const segs: Array<[number, number]> = [
+      [zStart, -141.35],
+      [-142.65, -151.35],
+      [-152.65, -161.35],
+      [-162.65, zEnd],
+    ];
+    for (const wx of [-1.62, 1.62]) {
+      for (const [za, zb] of segs) addWallSeg(wx, za, zb);
+      for (const dz of doorZs) {
+        const hdr = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 1.3), wallMat);
+        hdr.position.set(wx, y0 + h - 0.36, dz);
+        this.scene.add(hdr);
+      }
+    }
+
+    // Ceiling fluorescent fixtures with seamless Fresnel volumetric light cones
+    const lampZs = [-136, -141.5, -146.5, -152, -156.5, -162, -166.2];
+    const brokenIdx = new Set([2, 4]);
+    const unstableIdx = new Set([3, 6]);
+    const coneGeo = new THREE.ConeGeometry(1.85, 2.75, 16, 1, true);
+
+    lampZs.forEach((lz, i) => {
+      const housing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 1.25), ironMat);
+      housing.position.set(0, y0 + h - 0.04, lz);
+      this.scene.add(housing);
+
+      const isBroken = brokenIdx.has(i);
+      const tubeMat = new THREE.MeshBasicMaterial({ color: isBroken ? 0x151817 : 0xdaf0e6 });
+      const tube = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 1.15), tubeMat);
+      tube.position.set(0, y0 + h - 0.1, lz);
+      this.scene.add(tube);
+
+      if (!isBroken) {
+        const baseIntensity = i === 6 ? 4.4 : 5.2;
+        const pt = new THREE.PointLight(0xcbe4dc, baseIntensity, 11.0, 1.7);
+        pt.position.set(0, y0 + h - 0.25, lz);
+        this.scene.add(pt);
+
+        const coneMat = new THREE.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          uniforms: {
+            uOpacity: { value: 0.085 },
+            uColor: { value: new THREE.Color(0x9ec8be) },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            varying vec3 vNormalView;
+            varying vec3 vViewDir;
+            void main() {
+              vUv = uv;
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              vNormalView = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mv.xyz);
+              gl_Position = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: `
+            uniform float uOpacity;
+            uniform vec3 uColor;
+            varying vec2 vUv;
+            varying vec3 vNormalView;
+            varying vec3 vViewDir;
+            void main() {
+              float vert = smoothstep(0.0, 0.65, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+              float fres = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.2);
+              gl_FragColor = vec4(uColor, vert * fres * uOpacity);
+            }
+          `,
+        });
+        const cone = new THREE.Mesh(coneGeo, coneMat);
+        cone.position.set(0, y0 + h - 1.48, lz);
+        this.scene.add(cone);
+
+        this.fixtures.push({
+          light: pt,
+          tubeMat,
+          coneMat,
+          baseIntensity,
+          seed: i * 19.37 + 1.1,
+          unstable: unstableIdx.has(i),
+          isEndFixture: i === 6,
+          z: lz,
+          blown: false,
+        });
+      }
+    });
+
+    const addSideDoor = (
+      id: string,
+      stencilLabel: string,
+      side: -1 | 1,
+      dz: number,
+      opts?: { noHandle?: boolean; brokenKey?: boolean; smear?: boolean }
+    ) => {
+      const x = side * 1.58;
+      const fTop = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 1.36), ironMat);
+      fTop.position.set(x, y0 + 2.38, dz);
+      this.scene.add(fTop);
+
+      const plateMat = new THREE.MeshStandardMaterial({
+        map: createDoorStencilTexture(stencilLabel),
+        roughness: 0.85,
+      });
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.21), plateMat);
+      plate.position.set(side * 1.485, y0 + 1.88, dz + 0.94);
+      plate.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+      this.scene.add(plate);
+
+      const pivot = new THREE.Group();
+      pivot.position.set(x, y0, dz + 0.58);
+      this.scene.add(pivot);
+
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.34, 1.16), doorMat);
+      slab.position.set(0, 1.17, -0.58);
+      pivot.add(slab);
+
+      if (opts?.noHandle) {
+        const plug = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), brownSludgeMat);
+        plug.scale.set(0.95, 1.25, 1.05);
+        plug.position.set(-side * 0.03, 1.05, -0.99);
+        pivot.add(plug);
+        const drip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.42, 0.055), brownSludgeMat);
+        drip.position.set(-side * 0.04, 0.82, -0.99);
+        pivot.add(drip);
+      } else {
+        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.16), ironMat);
+        handle.position.set(-side * 0.045, 1.05, -0.98);
+        pivot.add(handle);
+      }
+
+      if (opts?.brokenKey) {
+        const lockPlate = new THREE.Mesh(
+          new THREE.BoxGeometry(0.025, 0.14, 0.08),
+          new THREE.MeshStandardMaterial({ color: 0x262928, metalness: 0.5, roughness: 0.5 })
+        );
+        lockPlate.position.set(-side * 0.045, 0.95, -0.98);
+        pivot.add(lockPlate);
+        const keyStem = new THREE.Mesh(
+          new THREE.BoxGeometry(0.15, 0.034, 0.03),
+          new THREE.MeshStandardMaterial({
+            color: 0xd9b65c,
+            emissive: 0x4c3810,
+            emissiveIntensity: 0.55,
+            metalness: 0.45,
+            roughness: 0.3,
+          })
+        );
+        keyStem.position.set(-side * 0.095, 0.94, -0.98);
+        pivot.add(keyStem);
+      }
+
+      if (opts?.smear) {
+        const smear = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.65), darkSmearMat);
+        smear.rotation.x = -Math.PI / 2;
+        smear.position.set(side * 1.18, y0 + 0.012, dz - 0.1);
+        this.scene.add(smear);
+      }
+
+      this.doors[id] = { pivot, currentAngle: 0, targetAngle: 0, speed: 2.2 };
+    };
+
+    addSideDoor('R1', 'R-1', 1, -142);
+    addSideDoor('R2', 'R-2', 1, -152, { smear: true });
+    addSideDoor('R3', 'R-3', 1, -162);
+    addSideDoor('L1', 'L-1', -1, -142, { brokenKey: true });
+    addSideDoor('L2', 'L-2', -1, -152, { noHandle: true });
+    addSideDoor('L3', 'L-3', -1, -162);
+
+    // --- ROOM L1 (Survivor Shelter) ---
+    this.buildRoomShell(-3.8, -142, 4.4, 4.6, y0, h, wallMat, floorMat, brownSludgeMat);
+    for (let i = 0; i < 8; i++) {
+      const tendril = new THREE.Mesh(
+        new THREE.ConeGeometry(0.08 + (i % 3) * 0.04, 0.35 + (i % 4) * 0.14, 8),
+        brownSludgeMat
+      );
+      tendril.rotation.x = Math.PI;
+      tendril.position.set(-2.6 - (i % 4) * 0.85, y0 + h - 0.18, -140.6 - Math.floor(i / 4) * 2.5);
+      this.scene.add(tendril);
+    }
+
+    this.l1Light = new THREE.PointLight(0xd9e2d2, 4.5, 9.0, 1.7);
+    this.l1Light.position.set(-3.6, y0 + h - 0.3, -142);
+    this.scene.add(this.l1Light);
+
+    const crateMat = new THREE.MeshStandardMaterial({ map: this.tex.woodCrate, roughness: 0.9 });
+    const cerealMat = new THREE.MeshStandardMaterial({ map: this.tex.cerealBox, roughness: 0.85 });
+    const blankMat = new THREE.MeshStandardMaterial({ map: this.tex.blanket, roughness: 0.95 });
+    const bottleMat = new THREE.MeshStandardMaterial({
+      color: 0xaabcc4,
+      transparent: true,
+      opacity: 0.48,
+      roughness: 0.25,
+    });
+
+    const cot = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.24, 2.04), blankMat);
+    cot.position.set(-5.15, y0 + 0.12, -142.8);
+    this.scene.add(cot);
+    const pillow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.65, 0.15, 0.42),
+      new THREE.MeshStandardMaterial({ color: 0x857f70, roughness: 0.95 })
+    );
+    pillow.position.set(-5.15, y0 + 0.28, -143.55);
+    this.scene.add(pillow);
+
+    const book = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.068, 0.36),
+      new THREE.MeshStandardMaterial({ color: 0x24160e, roughness: 0.78 })
+    );
+    book.position.set(-4.18, y0 + 0.036, -142.65);
+    book.rotation.y = 0.28;
+    this.scene.add(book);
+
+    const crate1 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.52, 0.65), crateMat);
+    crate1.position.set(-3.2, y0 + 0.26, -140.4);
+    this.scene.add(crate1);
+    for (let i = 0; i < 2; i++) {
+      const cb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.3, 0.08), cerealMat);
+      cb.position.set(-3.32 + i * 0.24, y0 + 0.66, -140.42 + i * 0.08);
+      cb.rotation.y = i === 0 ? 0.3 : -0.4;
+      this.scene.add(cb);
+    }
+
+    const crate2 = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.46, 0.6), crateMat);
+    crate2.position.set(-4.35, y0 + 0.23, -140.45);
+    this.scene.add(crate2);
+    for (let i = 0; i < 4; i++) {
+      const bt = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.22, 8), bottleMat);
+      bt.position.set(-4.52 + i * 0.11, y0 + 0.56, -140.45 + (i % 2) * 0.1);
+      this.scene.add(bt);
+    }
+
+    const paperMat = new THREE.MeshStandardMaterial({ map: this.tex.clippingPaper, roughness: 0.92 });
+    const clipCoords: Array<[number, number]> = [
+      [-3.75, y0 + 1.56],
+      [-3.36, y0 + 1.7],
+      [-2.98, y0 + 1.49],
+      [-3.42, y0 + 1.3],
+    ];
+    clipCoords.forEach(([cx, cy], idx) => {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.38), paperMat);
+      p.position.set(cx, cy, -144.16);
+      p.rotation.z = (idx - 1.5) * 0.08;
+      this.scene.add(p);
+      this.clippingMeshes.push(p);
+    });
+
+    // --- ROOM L3 (Melted Brown Plastic Room) ---
+    this.buildRoomShell(-3.8, -162, 4.4, 4.6, y0, h, brownSludgeMat, floorMat, brownSludgeMat);
+    const l3Light = new THREE.PointLight(0xf4faf7, 10.5, 10.0, 1.45);
+    l3Light.position.set(-3.7, y0 + h - 0.25, -162);
+    this.scene.add(l3Light);
+    for (let i = 0; i < 14; i++) {
+      const blob = new THREE.Mesh(new THREE.SphereGeometry(0.18 + (i % 3) * 0.08, 10, 10), brownSludgeMat);
+      blob.scale.set(0.55, 2.2 + (i % 3) * 0.6, 0.7);
+      const wallSide = i % 3;
+      if (wallSide === 0) blob.position.set(-5.88, y0 + 0.9 + (i % 4) * 0.45, -160.4 - (i % 5) * 0.8);
+      else if (wallSide === 1) blob.position.set(-2.5 - (i % 4) * 0.8, y0 + 1.1 + (i % 3) * 0.45, -164.15);
+      else blob.position.set(-2.6 - (i % 4) * 0.75, y0 + 1.2 + (i % 3) * 0.4, -159.85);
+      this.scene.add(blob);
+    }
+
+    // --- ROOM R2 (Articulated Hand Scare) ---
+    this.buildRoomShell(3.8, -152, 4.4, 4.6, y0, h, wallMat, floorMat, ceilMat);
+    this.r2Light = new THREE.PointLight(0xb2c8be, 3.6, 7.5, 1.75);
+    this.r2Light.position.set(2.65, y0 + h - 0.55, -152.2);
+    this.scene.add(this.r2Light);
+
+    const cork = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 1.05, 1.55),
+      new THREE.MeshStandardMaterial({ color: 0x4b3520, roughness: 0.94 })
+    );
+    cork.position.set(5.85, y0 + 1.55, -152.2);
+    this.scene.add(cork);
+    for (let k = 0; k < 5; k++) {
+      const cp = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.3), paperMat);
+      cp.rotation.y = -Math.PI / 2;
+      cp.position.set(5.79, y0 + 1.35 + (k % 2) * 0.36, -152.75 + k * 0.28);
+      cp.rotation.z = ((k % 3) - 1) * 0.09;
+      this.scene.add(cp);
+    }
+
+    const r2Cereal = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.34), cerealMat);
+    r2Cereal.position.set(2.82, y0 + 0.045, -151.68);
+    r2Cereal.rotation.y = 0.62;
+    this.scene.add(r2Cereal);
+
+    const r2Pool = new THREE.Mesh(new THREE.CircleGeometry(0.82, 16), darkSmearMat);
+    r2Pool.rotation.x = -Math.PI / 2;
+    r2Pool.position.set(2.45, y0 + 0.012, -152.28);
+    this.scene.add(r2Pool);
+
+    const skinMat = new THREE.MeshStandardMaterial({
+      map: this.tex.paleSkin,
+      roughness: 0.68,
+      metalness: 0.04,
+    });
+    const nailMat = new THREE.MeshStandardMaterial({ color: 0x3a3234, roughness: 0.55 });
+    const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.96 });
+
+    this.r2HandBasePos.set(2.26, y0 + 0.036, -152.34);
+    this.r2HandGroup.position.copy(this.r2HandBasePos);
+    this.r2HandGroup.rotation.y = -0.25;
+    this.r2HandGroup.scale.setScalar(1.32);
+
+    const tornSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.088, 0.55, 12), sleeveMat);
+    tornSleeve.rotation.z = Math.PI / 2;
+    tornSleeve.position.set(0.42, 0.035, 0.04);
+    this.r2HandGroup.add(tornSleeve);
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.056, 0.28, 12), skinMat);
+    forearm.rotation.z = Math.PI / 2;
+    forearm.position.set(0.14, 0.022, 0.0);
+    this.r2HandGroup.add(forearm);
+
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.032, 0.105), skinMat);
+    palm.position.set(-0.02, 0.016, 0);
+    this.r2HandGroup.add(palm);
+
+    const fingerSpecs = [
+      { z: -0.042, len: 0.072, spread: -0.14 },
+      { z: -0.015, len: 0.088, spread: -0.04 },
+      { z: 0.012, len: 0.094, spread: 0.03 },
+      { z: 0.038, len: 0.078, spread: 0.12 },
+    ];
+    for (const fs of fingerSpecs) {
+      const fPivot = new THREE.Group();
+      fPivot.position.set(-0.072, 0.018, fs.z);
+      fPivot.rotation.y = fs.spread;
+      const seg1 = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.011, fs.len * 0.55, 8), skinMat);
+      seg1.rotation.z = Math.PI / 2 - 0.28;
+      seg1.position.set(-fs.len * 0.26, 0.012, 0);
+      fPivot.add(seg1);
+      const seg2 = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.0095, fs.len * 0.48, 8), skinMat);
+      seg2.rotation.z = Math.PI / 2 - 0.65;
+      seg2.position.set(-fs.len * 0.66, 0.034, 0);
+      fPivot.add(seg2);
+      const nail = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.006, 0.012), nailMat);
+      nail.position.set(-fs.len * 0.85, 0.048, 0);
+      fPivot.add(nail);
+      this.r2HandGroup.add(fPivot);
+      this.r2Fingers.push(fPivot);
+    }
+    const thumbPivot = new THREE.Group();
+    thumbPivot.position.set(-0.02, 0.02, -0.055);
+    thumbPivot.rotation.y = -0.68;
+    const thumbMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.068, 8), skinMat);
+    thumbMesh.rotation.z = Math.PI / 2 - 0.38;
+    thumbMesh.position.set(-0.032, 0.014, 0);
+    thumbPivot.add(thumbMesh);
+    this.r2HandGroup.add(thumbPivot);
+    this.r2Fingers.push(thumbPivot);
+
+    this.scene.add(this.r2HandGroup);
+
+    // --- DOOR 07 AT CORRIDOR END ---
+    const endWallL = new THREE.Mesh(new THREE.BoxGeometry(1.1, h, 0.28), wallMat);
+    endWallL.position.set(-1.12, y0 + h * 0.5, zEnd);
+    this.scene.add(endWallL);
+    const endWallR = new THREE.Mesh(new THREE.BoxGeometry(1.1, h, 0.28), wallMat);
+    endWallR.position.set(1.12, y0 + h * 0.5, zEnd);
+    this.scene.add(endWallR);
+    const endWallTop = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.72, 0.28), wallMat);
+    endWallTop.position.set(0, y0 + h - 0.36, zEnd);
+    this.scene.add(endWallTop);
+
+    const plate07 = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.44, 0.22),
+      new THREE.MeshStandardMaterial({ map: createDoorStencilTexture('07'), roughness: 0.85 })
+    );
+    plate07.position.set(0, y0 + 2.66, zEnd + 0.15);
+    this.scene.add(plate07);
+
+    const d7Void = new THREE.Mesh(new THREE.BoxGeometry(3.4, h, 3.2), voidMat);
+    d7Void.position.set(0, y0 + h * 0.5, zEnd - 1.65);
+    this.scene.add(d7Void);
+
+    const d7Pivot = new THREE.Group();
+    d7Pivot.position.set(-0.58, y0, zEnd);
+    this.scene.add(d7Pivot);
+    const d7Slab = new THREE.Mesh(new THREE.BoxGeometry(1.16, 2.36, 0.08), doorMat);
+    d7Slab.position.set(0.58, 1.18, 0);
+    d7Pivot.add(d7Slab);
+    this.doors['D7'] = { pivot: d7Pivot, currentAngle: 0, targetAngle: 0, speed: 1.0 };
+
+    // Smooth gaunt pale peering figure inside Door 07
+    const d7FaceMat = new THREE.MeshStandardMaterial({
+      color: 0xd4d2ca,
+      emissive: 0x202628,
+      emissiveIntensity: 0.55,
+      roughness: 0.85,
+    });
+    const d7BodyMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0d, roughness: 0.98 });
+    const d7Head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 20, 16), d7FaceMat);
+    d7Head.scale.set(0.78, 1.38, 0.88);
+    d7Head.rotation.z = -0.14;
+    this.door7Figure.add(d7Head);
+
+    const d7Neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.24, 14), d7FaceMat);
+    d7Neck.position.set(0.02, -0.22, -0.02);
+    this.door7Figure.add(d7Neck);
+
+    const d7Shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 12), d7BodyMat);
+    d7Shoulder.scale.set(0.85, 1.35, 0.55);
+    d7Shoulder.position.set(0.12, -0.58, -0.06);
+    this.door7Figure.add(d7Shoulder);
+
+    this.door7Figure.position.set(0.50, y0 + 1.66, zEnd - 0.26);
+    this.door7Figure.visible = false;
+    this.scene.add(this.door7Figure);
+
+    // Door 07 close-up scare: uncanny achromatic Watcher silhouette standing inches behind the crack
+    const d7SilMat = new THREE.MeshBasicMaterial({ color: 0x050607 });
+    const d7SilBodyPts = [
+      new THREE.Vector2(0.01, 0.0),
+      new THREE.Vector2(0.17, 0.02),
+      new THREE.Vector2(0.18, 0.65),
+      new THREE.Vector2(0.22, 1.38),
+      new THREE.Vector2(0.12, 1.54),
+      new THREE.Vector2(0.07, 1.64),
+      new THREE.Vector2(0.01, 1.66),
+    ];
+    const d7SilBodyGeo = new THREE.LatheGeometry(d7SilBodyPts, 20);
+    d7SilBodyGeo.scale(1.0, 1.0, 0.62);
+    this.door7Silhouette.add(new THREE.Mesh(d7SilBodyGeo, d7SilMat));
+    const d7SilHeadGeo = new THREE.SphereGeometry(0.125, 20, 16);
+    d7SilHeadGeo.scale(0.82, 1.30, 0.90);
+    const d7SilHead = new THREE.Mesh(d7SilHeadGeo, d7SilMat);
+    d7SilHead.position.set(0, 1.76, 0.02);
+    d7SilHead.rotation.z = 0.09;
+    this.door7Silhouette.add(d7SilHead);
+    this.door7Silhouette.position.set(0.26, y0, zEnd - 0.34);
+    this.door7Silhouette.visible = false;
+    this.scene.add(this.door7Silhouette);
+
+    // Cold rim backlight inside Door 07 void so the silhouette pops sharply in the crack during reveal
+    this.door7VoidLight = new THREE.PointLight(0x9ac0d8, 0, 5.5, 1.6);
+    this.door7VoidLight.position.set(0.22, y0 + 1.75, zEnd - 1.15);
+    this.scene.add(this.door7VoidLight);
+
+    // Wet dark-brown sludge that seeps out underneath Door 07 right after it slams shut
+    this.door7SludgePool = new THREE.Mesh(new THREE.CircleGeometry(0.95, 20), brownSludgeMat);
+    this.door7SludgePool.rotation.x = -Math.PI / 2;
+    this.door7SludgePool.position.set(0.0, y0 + 0.014, zEnd + 0.42);
+    this.door7SludgePool.scale.set(0.12, 0.12, 0.12);
+    this.door7SludgePool.visible = false;
+    this.scene.add(this.door7SludgePool);
+
+    // Toppled rusted retail shelving
+    const shelfGroup = new THREE.Group();
+    shelfGroup.position.set(-0.28, y0 + 0.62, zEnd + 0.52);
+    shelfGroup.rotation.set(0.16, 0.18, -0.58);
+    for (const sx of [-0.65, 0.65]) {
+      for (const sz of [-0.22, 0.22]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.1, 0.05), rustMat);
+        post.position.set(sx, 0, sz);
+        shelfGroup.add(post);
+      }
+    }
+    for (let k = -2; k <= 2; k++) {
+      const tray = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.04, 0.46), ironMat);
+      tray.position.set(0, k * 0.46, 0);
+      shelfGroup.add(tray);
+    }
+    this.scene.add(shelfGroup);
+
+    // --- BUNKER COLLIDERS ---
+    const yMid = y0 + 1.5;
+    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -136.6, 0.3, h, 9.4));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -152.0, 0.3, h, 18.6));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -165.4, 0.3, h, 5.4));
+    this.bunkerColliders.push(makeBoxFromCenter(1.65, yMid, zMid, 0.3, h, len + 0.5));
+    this.bunkerColliders.push(makeBoxFromCenter(0, yMid, zEnd + 0.65, 3.4, h, 1.0));
+
+    this.doorL1ColliderIdx = this.bunkerColliders.length;
+    this.bunkerColliders.push(makeBoxFromCenter(-1.6, yMid, -142, 0.35, h, 1.3));
+    this.doorL3ColliderIdx = this.bunkerColliders.length;
+    this.bunkerColliders.push(makeBoxFromCenter(-1.6, yMid, -162, 0.35, h, 1.3));
+
+    for (const rz of [-142, -162]) {
+      this.bunkerColliders.push(makeBoxFromCenter(-6.0, yMid, rz, 0.3, h, 4.8));
+      this.bunkerColliders.push(makeBoxFromCenter(-3.8, yMid, rz - 2.35, 4.6, h, 0.3));
+      this.bunkerColliders.push(makeBoxFromCenter(-3.8, yMid, rz + 2.35, 4.6, h, 0.3));
+    }
+  }
+
+  private buildRoomShell(
+    cx: number,
+    cz: number,
+    w: number,
+    d: number,
+    y0: number,
+    h: number,
+    wallMat: THREE.Material,
+    floorMat: THREE.Material,
+    ceilMat: THREE.Material
+  ): void {
+    const fl = new THREE.Mesh(new THREE.BoxGeometry(w, 0.2, d), floorMat);
+    fl.position.set(cx, y0 - 0.1, cz);
+    this.scene.add(fl);
+    const ce = new THREE.Mesh(new THREE.BoxGeometry(w, 0.2, d), ceilMat);
+    ce.position.set(cx, y0 + h + 0.1, cz);
+    this.scene.add(ce);
+    const backX = cx < 0 ? cx - w * 0.5 : cx + w * 0.5;
+    const wb = new THREE.Mesh(new THREE.BoxGeometry(0.24, h, d), wallMat);
+    wb.position.set(backX, y0 + h * 0.5, cz);
+    this.scene.add(wb);
+    const wn = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.24), wallMat);
+    wn.position.set(cx, y0 + h * 0.5, cz - d * 0.5);
+    this.scene.add(wn);
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.24), wallMat);
+    ws.position.set(cx, y0 + h * 0.5, cz + d * 0.5);
+    this.scene.add(ws);
+  }
+
+  /**
+   * 37 smooth, organic, uncanny achromatic human silhouettes (high-segment sculpted Lathe profiles
+   * + curved hanging limbs + film-dissolve shader — ZERO low-poly peg cylinders!).
+   * Immune to the blue tinge, emerging silently out of the tall blue grass behind you.
+   */
+  private build37Watchers(): void {
+    // Organic sculpted human coat/body profile (24 smooth radial segments!)
+    const bodyPoints = [
+      new THREE.Vector2(0.01, 0.0),
+      new THREE.Vector2(0.16, 0.02),
+      new THREE.Vector2(0.175, 0.38),
+      new THREE.Vector2(0.165, 0.78),
+      new THREE.Vector2(0.155, 1.02),
+      new THREE.Vector2(0.215, 1.32),
+      new THREE.Vector2(0.205, 1.44),
+      new THREE.Vector2(0.115, 1.50),
+      new THREE.Vector2(0.068, 1.54),
+      new THREE.Vector2(0.062, 1.60),
+      new THREE.Vector2(0.01, 1.62),
+    ];
+    const bodyGeo = new THREE.LatheGeometry(bodyPoints, 24);
+    bodyGeo.scale(1.0, 1.0, 0.62); // natural human chest depth vs shoulder width!
+    bodyGeo.computeVertexNormals();
+
+    // Smooth gaunt human cranium (24x18 segments)
+    const headGeo = new THREE.SphereGeometry(0.118, 24, 18);
+    headGeo.scale(0.84, 1.24, 0.92);
+
+    // Smooth curved hanging arms
+    const makeArmGeo = (side: -1 | 1) => {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.195, 1.42, 0.0),
+        new THREE.Vector3(side * 0.225, 1.16, 0.02),
+        new THREE.Vector3(side * 0.205, 0.88, 0.045),
+      ]);
+      return new THREE.TubeGeometry(curve, 12, 0.044, 12, false);
+    };
+    const armGeoL = makeArmGeo(-1);
+    const armGeoR = makeArmGeo(1);
+
+    // Achromatic analog-film silhouette shader (TRUE LINEAR DARKNESS — deep ink-charcoal untouched by blue light!)
+    const watcherMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: true,
+      uniforms: {
+        uFogColor: { value: this.surfaceFogColor.clone() },
+      },
+      vertexShader: `
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vDist = -mv.z;
+          vNormalView = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uFogColor;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+          // True linear-space deep charcoal/black (maps to ~sRGB 0.07..0.13 after gamma — ZERO blue tint!)
+          float coreShade = mix(0.0025, 0.0095, pow(ndv, 1.4));
+          vec3 col = vec3(coreShade);
+          // Very faint dark-ash depth cue only on the farthest back row
+          float farFade = smoothstep(65.0, 145.0, vDist) * 0.22;
+          col = mix(col, vec3(0.016, 0.017, 0.018), farFade);
+          // Soft organic film edge without clipping the head
+          float alpha = smoothstep(0.02, 0.24, ndv);
+          if (alpha < 0.04) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    let seed = 3737;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < 37; i++) {
+      const row = Math.floor(i / 12);
+      const col = (i % 12) - 5.5;
+      const wx = col * (3.15 + row * 0.95) + (rnd() - 0.5) * 2.1;
+      const wz = -65 - row * 7.2 - rnd() * 4.2;
+      const wy = blueCanonTerrainHeight(wx, wz);
+      const sc = 0.90 + rnd() * 0.20;
+
+      const fig = new THREE.Group();
+      fig.position.set(wx, wy - 0.05, wz);
+      fig.rotation.y = Math.atan2(-wx, -48 - wz);
+      fig.scale.set(sc * (0.94 + rnd() * 0.14), sc, sc);
+
+      fig.add(new THREE.Mesh(bodyGeo, watcherMat));
+      fig.add(new THREE.Mesh(armGeoL, watcherMat));
+      fig.add(new THREE.Mesh(armGeoR, watcherMat));
+
+      const baseHeadPitch = 0.06 + (rnd() - 0.5) * 0.08;
+      const baseHeadRoll = (rnd() - 0.5) * 0.24;
+      const head = new THREE.Mesh(headGeo, watcherMat);
+      head.position.set(0, 1.71, 0.02);
+      head.rotation.set(baseHeadPitch, 0, baseHeadRoll);
+      fig.add(head);
+
+      this.watchersGroup.add(fig);
+      this.watcherFigures.push({
+        group: fig,
+        head,
+        baseHeadPitch,
+        baseHeadRoll,
+        turnSpeed: 3.0 + rnd() * 2.4,
+      });
+    }
+
+    this.watchersGroup.visible = false;
+    this.scene.add(this.watchersGroup);
+  }
+
+  /**
+   * Monumental, smooth, non-polygonal mist-shrouded Unclean colossus:
+   * - High-segment organic sculpted smooth torso, hunched shoulders, short stubby arms, and
+   *   completely blank featureless oval head (ZERO flatShading!).
+   * - Custom Mist-Shroud Shader heavily dissolves it into the cerulean horizon fog so it is
+   *   barely discernible and hauntingly colossal instead of an overly bright statue.
+   * - Motionless while observed; its featureless head silently tracks your position, and it
+   *   advances closer ONLY when unseen or during a 0.28s VHS tape dropout!
+   */
+  private buildWatchingColossus(): void {
+    this.giantShaderMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: true,
+      uniforms: {
+        uFogColor: { value: this.surfaceFogColor.clone() },
+        uGroundY: { value: 0.0 },
+        uVisibility: { value: 1.0 },
+        uCloseKill: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec3 vNormalWorld;
+        varying vec3 vWorldPos;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vNormalWorld = normalize(mat3(modelMatrix) * normal);
+          vec4 mv = viewMatrix * wp;
+          vDist = -mv.z;
+          vNormalView = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uFogColor;
+        uniform float uGroundY;
+        uniform float uVisibility;
+        uniform float uCloseKill;
+        varying vec3 vNormalWorld;
+        varying vec3 vWorldPos;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vec3 n = normalize(vNormalWorld);
+          float skyLight = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+          // True linear-space DARK ominous shadow form (looms dark & monstrous out of the blue mist!)
+          vec3 bodyCol = mix(vec3(0.003, 0.004, 0.007), vec3(0.018, 0.026, 0.042), skyLight * 0.72);
+          // Heavy cerulean horizon mist shroud — pulls back sharply during close-up VHS snap-kill!
+          float distMist = clamp(1.0 - exp(-pow(vDist * 0.0128, 1.8)), 0.28, 0.80);
+          float heightFade = smoothstep(0.0, 9.0, vWorldPos.y - uGroundY);
+          float baseMist = clamp(mix(1.0, distMist, heightFade), 0.25, 0.86);
+          float totalMist = mix(baseMist, 0.10, uCloseKill);
+          vec3 col = mix(bodyCol, uFogColor, totalMist);
+          // Soft silhouette alpha melt at grazing edges & near ground
+          float alpha = mix(smoothstep(0.0, 4.0, vWorldPos.y - uGroundY), 1.0, uCloseKill) * smoothstep(0.02, 0.22, ndv) * uVisibility;
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    // Smooth organic hunched upper torso (32 radial segments!)
+    const torsoPts = [
+      new THREE.Vector2(0.1, 0.0),
+      new THREE.Vector2(11.5, 0.8),
+      new THREE.Vector2(10.6, 5.5),
+      new THREE.Vector2(9.6, 11.5),
+      new THREE.Vector2(10.8, 17.0),
+      new THREE.Vector2(11.6, 21.5),
+      new THREE.Vector2(9.2, 24.8),
+      new THREE.Vector2(4.6, 26.8),
+      new THREE.Vector2(3.6, 28.4),
+      new THREE.Vector2(0.1, 29.0),
+    ];
+    const torsoGeo = new THREE.LatheGeometry(torsoPts, 32);
+    torsoGeo.scale(1.0, 1.0, 0.74);
+    torsoGeo.computeVertexNormals();
+    const torsoMesh = new THREE.Mesh(torsoGeo, this.giantShaderMat);
+    torsoMesh.rotation.x = 0.26; // hunched slightly forward
+    this.giantGroup.add(torsoMesh);
+    this.giantHitMeshes.push(torsoMesh);
+
+    // Massive hunched dorsal upper back / shoulders
+    const hunchGeo = new THREE.SphereGeometry(9.2, 32, 24);
+    hunchGeo.scale(1.22, 0.86, 0.92);
+    const hunchMesh = new THREE.Mesh(hunchGeo, this.giantShaderMat);
+    hunchMesh.position.set(0, 21.2, -1.8);
+    this.giantGroup.add(hunchMesh);
+    this.giantHitMeshes.push(hunchMesh);
+
+    // Unsettlingly short, stubby arms planted forward into the earth ("very short arm reach")
+    for (const side of [-1, 1]) {
+      const armCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 9.8, 20.5, 2.2),
+        new THREE.Vector3(side * 10.6, 12.2, 7.6),
+        new THREE.Vector3(side * 9.0, 3.2, 10.8),
+      ]);
+      const armMesh = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 20, 2.35, 20, false), this.giantShaderMat);
+      this.giantGroup.add(armMesh);
+      this.giantHitMeshes.push(armMesh);
+    }
+
+    // Colossal SMOOTH FEATURELESS HEAD on its own tracking pivot (silently turns to watch you!)
+    this.giantHeadPivot.position.set(0, 26.8, 5.2);
+
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 4.1, 4.5, 24), this.giantShaderMat);
+    neck.position.set(0, -1.0, -0.5);
+    neck.rotation.x = 0.25;
+    this.giantHeadPivot.add(neck);
+
+    const headGeo = new THREE.SphereGeometry(4.45, 36, 28);
+    const hp = headGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < hp.count; i++) {
+      let x = hp.getX(i);
+      let y = hp.getY(i);
+      let z = hp.getZ(i);
+      // Elongated gaunt oval cranium with an uncannily flat, blank featureless face plane!
+      x *= 0.82;
+      y *= 1.32;
+      if (z > 2.2) {
+        z = 2.2 + (z - 2.2) * 0.42; // eerie smooth flattened faceless front!
+      }
+      if (y < -1.5) {
+        x *= THREE.MathUtils.lerp(1.0, 0.72, (-1.5 - y) / 4.5); // subtle tapering jaw
+      }
+      hp.setXYZ(i, x, y, z);
+    }
+    headGeo.computeVertexNormals();
+    const headMesh = new THREE.Mesh(headGeo, this.giantShaderMat);
+    headMesh.position.set(0, 3.2, 0.6);
+    this.giantHeadPivot.add(headMesh);
+    this.giantHitMeshes.push(headMesh);
+
+    this.giantHeadPivot.add(this.giantBulletMarksGroup);
+    this.giantGroup.add(this.giantHeadPivot);
+
+    this.giantGroup.visible = false;
+    this.scene.add(this.giantGroup);
+  }
+
+  /**
+   * Player fires the canon 5-shot .38 revolver at the watching Giant:
+   * Leaves dark scarred craters right across its smooth featureless face & triggers an eerie slow head tilt!
+   */
+  public fireAtGiant(camera: THREE.Camera, applyLocally = true): boolean {
+    if (!this.giantActive) return false;
+    const camPos = new THREE.Vector3();
+    const camDir = new THREE.Vector3();
+    camera.getWorldPosition(camPos);
+    camera.getWorldDirection(camDir);
+
+    const raycaster = new THREE.Raycaster(camPos, camDir, 1.0, 180.0);
+    const hits = raycaster.intersectObjects(this.giantHitMeshes, false);
+
+    const headWorld = new THREE.Vector3();
+    this.giantHeadPivot.getWorldPosition(headWorld);
+    headWorld.y += 3.0;
+    const toHead = headWorld.clone().sub(camPos);
+    const dist = toHead.length();
+    const dot = toHead.normalize().dot(camDir);
+
+    if (hits.length === 0 && (dot < 0.86 || dist > 155)) {
+      return false;
+    }
+
+    if (applyLocally) {
+      this.recordGiantShotHit();
+    }
+    return true;
+  }
+
+  /**
+   * Relocates the Giant closer in eerie motionless steps — with NO 34m stop wall!
+   * Returns -1 if it was already looming close (<= 20m) and triggers the VHS Dropout Snap-Kill.
+   */
+  private relocateGiantCloser(
+    targetPos: THREE.Vector3,
+    targetDir: THREE.Vector3,
+    snapLocalFace: boolean
+  ): number {
+    this.giantAdvanceStep++;
+    const toPlayer = new THREE.Vector3(targetPos.x - this.giantPos.x, 0, targetPos.z - this.giantPos.z);
+    const dist = toPlayer.length();
+
+    // Final stage: already towering overhead (<= 20m) -> VHS Dropout Snap-Kill!
+    if (dist <= 20.5) {
+      if (snapLocalFace) {
+        this.snapGiantInFrontOfFaceDir(targetPos, targetDir);
+      }
+      return -1;
+    }
+
+    // Advance closer: 24m leaps until <= 42m, then snap into crushing 16.5m overhead loom!
+    const targetDist = dist > 42.0 ? Math.max(24.0, dist - 24.0) : 16.5;
+    const step = Math.max(0, dist - targetDist);
+    if (step > 1.5) {
+      toPlayer.normalize();
+      this.giantPos.x += toPlayer.x * step;
+      this.giantPos.z += toPlayer.z * step;
+      const gy = blueCanonTerrainHeight(this.giantPos.x, this.giantPos.z);
+      this.giantGroup.position.set(this.giantPos.x, gy - 1.4, this.giantPos.z);
+      if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
+      const bodyYaw = Math.atan2(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
+      this.giantGroup.rotation.y = bodyYaw;
+    }
+    const newDist = Math.hypot(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
+    if (newDist <= 20.5 && !this.giantCloseWarned) {
+      this.giantCloseWarned = true;
+      this.cb.onGiantLoomClose();
+    }
+    return newDist;
+  }
+
+  /**
+   * Positions the Giant's colossal smooth featureless face inches in front of the player's lens
+   * during the VHS dropout snap-kill so it fills the entire screen!
+   */
+  private snapGiantInFrontOfFace(playerPos: THREE.Vector3, camera: THREE.Camera): void {
+    const fwd = new THREE.Vector3();
+    camera.getWorldDirection(fwd);
+    this.snapGiantInFrontOfFaceDir(playerPos, fwd);
+  }
+
+  private snapGiantInFrontOfFaceDir(playerPos: THREE.Vector3, dir: THREE.Vector3): void {
+    this.giantKilledPlayer = true;
+    const fwd = dir.clone();
+    fwd.y = 0;
+    if (fwd.lengthSq() < 0.001) fwd.set(0, 0, -1);
+    fwd.normalize();
+
+    // Place Giant 11.4m ahead along camera forward; head front sits ~9m forward from group origin -> ~2.4m from lens!
+    const gx = playerPos.x + fwd.x * 11.4;
+    const gz = playerPos.z + fwd.z * 11.4;
+    const eyeY = playerPos.y + 1.56;
+    this.giantGroup.position.set(gx, eyeY - 30.0, gz);
+    this.giantGroup.rotation.y = Math.atan2(-fwd.x, -fwd.z);
+    this.giantHeadPivot.rotation.set(0.08, 0, 0.07);
+    if (this.giantShaderMat) {
+      this.giantShaderMat.uniforms.uGroundY.value = eyeY - 40.0;
+      this.giantShaderMat.uniforms.uCloseKill.value = 1.0;
+    }
+  }
+
+  private spawnClippingCrumble(): void {
+    const count = 48;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = -3.38 + (Math.random() - 0.5) * 0.9;
+      pos[i * 3 + 1] = BLUE_SHAFT_BOTTOM_Y + 1.52 + (Math.random() - 0.5) * 0.5;
+      pos[i * 3 + 2] = -144.08 + (Math.random() - 0.5) * 0.14;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xc2b698,
+      size: 0.05,
+      transparent: true,
+      opacity: 0.85,
+    });
+    this.crumbleParticles = new THREE.Points(geo, mat);
+    this.crumbleTimer = 2.4;
+    this.scene.add(this.crumbleParticles);
+  }
+
+  public execDoorR1(): void {
+    this.checkedDoors.add('R1');
+    const item = this.interactables.find((i) => i.id === 'door_r1');
+    if (item) item.label = 'R-1 · LOCKED';
+    this.cb.onLockedDoor('R1');
+  }
+
+  public execDoorR2Push(): void {
+    if (this.r2HandState !== 'idle') return;
+    this.checkedDoors.add('R2');
+    this.r2BashCount++;
+    const item = this.interactables.find((i) => i.id === 'door_r2');
+    if (this.screechTriggered && this.r2BashCount >= 2) {
+      this.doors['R2'].speed = 2.4;
+      this.doors['R2'].targetAngle = -0.64;
+      this.r2HandState = 'watching';
+      this.r2HandTimer = 0;
+    } else {
+      this.doors['R2'].speed = 2.6;
+      this.doors['R2'].targetAngle = -0.10;
+      if (item) {
+        item.label = this.screechTriggered ? 'E · BASH DOOR R-2 HARDER' : 'R-2 · BLOCKED INSIDE';
+      }
+    }
+    this.cb.onDoorR2Push(this.r2BashCount);
+  }
+
+  public execDoorR3(): void {
+    this.checkedDoors.add('R3');
+    const item = this.interactables.find((i) => i.id === 'door_r3');
+    if (item) item.label = 'R-3 · LOCKED';
+    this.cb.onLockedDoor('R3');
+  }
+
+  public execDoorL3Open(): void {
+    if (this.l3Opened) return;
+    this.checkedDoors.add('L3');
+    this.l3Opened = true;
+    this.doors['L3'].targetAngle = 1.65;
+    this.bunkerColliders[this.doorL3ColliderIdx] = makeBoxFromCenter(0, -999, 0, 0.1, 0.1, 0.1);
+    this.cb.onDoorL3Open();
+  }
+
+  public execDoorL2(): void {
+    this.checkedDoors.add('L2');
+    const item = this.interactables.find((i) => i.id === 'door_l2');
+    if (item) item.label = 'L-2 · NO HANDLE (PLUGGED)';
+    this.cb.onDoorL2Plugged();
+  }
+
+  public execDoorL1Unlock(): void {
+    if (this.l1Unlocked) return;
+    this.checkedDoors.add('L1');
+    this.l1Unlocked = true;
+    this.doors['L1'].speed = 2.0;
+    this.doors['L1'].targetAngle = 1.55;
+    this.cb.onDoorL1Unlock();
+  }
+
+  public execDoorL1Force(): void {
+    if (!this.screechTriggered || this.l1SlammedBehind) return;
+    const l1ForceItem = this.interactables.find((i) => i.id === 'door_l1_force');
+    this.l1ForceAttempts++;
+    if (this.l1ForceAttempts === 1) {
+      this.doors['L1'].speed = 2.4;
+      this.doors['L1'].targetAngle = 0.42;
+      if (l1ForceItem) l1ForceItem.label = 'E · SHOVE HARDER!';
+      this.cb.onDoorL1Resist(1);
+    } else {
+      this.doors['L1'].speed = 3.2;
+      this.doors['L1'].targetAngle = 1.28;
+      this.cb.onDoorL1Resist(2);
+      setTimeout(() => {
+        if (!this.l1SlammedBehind) {
+          this.doors['L1'].speed = 0.34;
+          this.doors['L1'].targetAngle = 0.0;
+        }
+      }, 1100);
+    }
+  }
+
+  public execDoorL1SlamBehind(): void {
+    if (this.l1SlammedBehind) return;
+    this.l1SlammedBehind = true;
+    this.doors['L1'].speed = 5.5;
+    this.doors['L1'].targetAngle = 0.0;
+    this.cb.onDoorL1SlamBehind();
+  }
+
+  public execClippingTaken(openModal: boolean): void {
+    if (this.clippingTaken) return;
+    this.clippingTaken = true;
+    for (const m of this.clippingMeshes) m.visible = false;
+    this.spawnClippingCrumble();
+    if (openModal) {
+      this.cb.onTakeClipping();
+    }
+  }
+
+  public execDoor7Spotted(): void {
+    if (this.door7State !== 'peering') return;
+    this.door7State = 'spotted';
+    this.door7SpotTimer = 0.85;
+    this.cb.onDoor7Spotted();
+  }
+
+  public execDoor7Scare(): void {
+    this.checkedDoors.add('D7');
+    const d7Item = this.interactables.find((i) => i.id === 'door_07');
+    if (this.door7ScarePhase === 'idle') {
+      if (d7Item) d7Item.label = 'DOOR 07 · SEALED FROM INSIDE';
+      this.startDoor7ScareSequence();
+    } else {
+      this.cb.onLockedDoor('D7');
+    }
+  }
+
+  private dispatchOrExec(action: BlueActionType, localExec: () => void): void {
+    if (this.cb.onNetworkAction) {
+      this.cb.onNetworkAction(action);
+    } else {
+      localExec();
+    }
+  }
+
+  private setupInteractables(): void {
+    const y0 = BLUE_SHAFT_BOTTOM_Y;
+    const holeY = blueCanonTerrainHeight(0, BLUE_HOLE_Z + 2.4);
+
+    this.interactables.push({
+      id: 'hole_descend',
+      label: 'E · DESCEND ON PULLEY',
+      position: new THREE.Vector3(0, holeY + 0.5, BLUE_HOLE_Z + 1.9),
+      radius: 3.4,
+      enabled: () => !this.returnPhaseActive,
+      onInteract: () => this.cb.onDescendHole(),
+    });
+
+    this.interactables.push({
+      id: 'entry_rift',
+      label: 'E · CROSS BACK THROUGH MIRROR',
+      position: new THREE.Vector3(0, blueCanonTerrainHeight(0, 2.6) + 1.38, 2.6),
+      radius: 4.2,
+      enabled: () => this.returnPhaseActive,
+      onInteract: () => this.cb.onReturnThroughRift(),
+    });
+
+    const r1Item: Interactable = {
+      id: 'door_r1',
+      label: 'E · TRY DOOR R-1',
+      position: new THREE.Vector3(1.5, y0 + 1.2, -142),
+      radius: 2.3,
+      onInteract: () => this.dispatchOrExec('door_r1', () => this.execDoorR1()),
+    };
+    this.interactables.push(r1Item);
+
+    const r2Item: Interactable = {
+      id: 'door_r2',
+      label: 'E · PUSH DOOR R-2',
+      position: new THREE.Vector3(1.5, y0 + 1.2, -152),
+      radius: 2.3,
+      enabled: () => this.r2HandState === 'idle',
+      onInteract: () => this.dispatchOrExec('door_r2_push', () => this.execDoorR2Push()),
+    };
+    this.interactables.push(r2Item);
+
+    const r3Item: Interactable = {
+      id: 'door_r3',
+      label: 'E · TRY DOOR R-3',
+      position: new THREE.Vector3(1.5, y0 + 1.2, -162),
+      radius: 2.3,
+      onInteract: () => this.dispatchOrExec('door_r3', () => this.execDoorR3()),
+    };
+    this.interactables.push(r3Item);
+
+    this.interactables.push({
+      id: 'door_l3',
+      label: 'E · OPEN DOOR L-3',
+      position: new THREE.Vector3(-1.5, y0 + 1.2, -162),
+      radius: 2.3,
+      enabled: () => !this.l3Opened,
+      onInteract: () => this.dispatchOrExec('door_l3_open', () => this.execDoorL3Open()),
+    });
+
+    const l2Item: Interactable = {
+      id: 'door_l2',
+      label: 'E · EXAMINE DOOR L-2',
+      position: new THREE.Vector3(-1.5, y0 + 1.2, -152),
+      radius: 2.3,
+      onInteract: () => this.dispatchOrExec('door_l2', () => this.execDoorL2()),
+    };
+    this.interactables.push(l2Item);
+
+    this.interactables.push({
+      id: 'door_l1',
+      label: 'E · TURN BROKEN KEY (L-1)',
+      position: new THREE.Vector3(-1.5, y0 + 1.2, -142),
+      radius: 2.35,
+      enabled: () => !this.l1Unlocked,
+      onInteract: () => this.dispatchOrExec('door_l1_unlock', () => this.execDoorL1Unlock()),
+    });
+
+    const l1ForceItem: Interactable = {
+      id: 'door_l1_force',
+      label: 'E · FORCE DOOR OPEN',
+      position: new THREE.Vector3(-1.82, y0 + 1.2, -142),
+      radius: 2.4,
+      enabled: () =>
+        this.screechTriggered &&
+        !this.l1SlammedBehind &&
+        this.doors['L1'].currentAngle < 0.72,
+      onInteract: () => this.dispatchOrExec('door_l1_force', () => this.execDoorL1Force()),
+    };
+    this.interactables.push(l1ForceItem);
+
+    this.interactables.push({
+      id: 'l1_clipping',
+      label: 'E · TAKE CLIPPINGS',
+      position: new THREE.Vector3(-3.35, y0 + 1.5, -144.1),
+      radius: 2.4,
+      enabled: () => this.l1Unlocked && !this.clippingTaken,
+      onInteract: () => this.dispatchOrExec('l1_clipping', () => this.execClippingTaken(true)),
+    });
+
+    this.interactables.push({
+      id: 'l1_book',
+      label: 'E · INVESTIGATE BOOK',
+      position: new THREE.Vector3(-4.18, y0 + 0.3, -142.65),
+      radius: 2.45,
+      enabled: () => this.l1Unlocked && !this.screechTriggered,
+      onInteract: () => this.dispatchOrExec('l1_book_screech', () => this.triggerScreechEvent()),
+    });
+
+    const d7Item: Interactable = {
+      id: 'door_07',
+      label: 'E · INSPECT DOOR 07',
+      position: new THREE.Vector3(0, y0 + 1.25, BLUE_CORRIDOR_END_Z + 0.9),
+      radius: 2.85,
+      enabled: () => this.door7ScarePhase === 'idle' || this.door7ScarePhase === 'done',
+      onInteract: () => this.dispatchOrExec('door7_scare', () => this.execDoor7Scare()),
+    };
+    this.interactables.push(d7Item);
+
+    this.interactables.push({
+      id: 'shaft_cable_blocked',
+      label: 'E · PULL TETHER CABLE',
+      position: new THREE.Vector3(0, y0 + 1.2, BLUE_HOLE_Z - 1.2),
+      radius: 3.4,
+      enabled: () => !this.returnPhaseActive && !this.areAllBunkerDoorsExplored(),
+      onInteract: () => this.cb.onTryReturnTooEarly(),
+    });
+  }
+
+  public triggerScreechEvent(): void {
+    if (this.screechTriggered) return;
+    this.screechTriggered = true;
+    this.l1ScreechTimer = 3.6;
+
+    const r2 = this.interactables.find((i) => i.id === 'door_r2');
+    if (r2) r2.label = 'E · BASH DOOR R-2';
+    this.r2BashCount = 0;
+
+    this.doors['L1'].speed = 0.28;
+    this.doors['L1'].targetAngle = 0.0;
+
+    this.doors['D7'].currentAngle = -0.34;
+    this.doors['D7'].targetAngle = -0.34;
+    this.doors['D7'].pivot.rotation.y = -0.34;
+    this.door7Figure.visible = true;
+    this.door7State = 'peering';
+
+    this.cb.onApproachBookTriggerScreech();
+  }
+
+  public activateReturnSurfaceState(): void {
+    this.returnPhaseActive = true;
+    if (this.straightCable) this.straightCable.visible = false;
+    this.angledCableGroup.visible = true;
+    this.watchersGroup.visible = true;
+    if (this.entryRiftMesh) {
+      (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 1.0;
+    }
+    if (this.grassMat) {
+      this.grassMat.uniforms.uWindBoost.value = 1.75;
+    }
+    (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.85;
+  }
+
+  public triggerCableTwang(): void {
+    this.cableTwangEnergy = 1.0;
+  }
+
+  /**
+   * Place the monumental smooth Unclean far out in the thick cerulean haze watching you!
+   * (Far enough to be eerie and half-dissolved in the fog—NOT overly bright or right in your face!)
+   */
+  private startDoor7ScareSequence(): void {
+    if (this.door7ScarePhase !== 'idle') return;
+    // If the earlier peering figure was still active, resolve it cleanly & still crack R-2 open
+    if (this.door7State === 'peering' || this.door7State === 'spotted') {
+      this.door7State = 'closed';
+      this.door7Seen = true;
+      this.door7Figure.visible = false;
+      this.doors['R2'].speed = 0.65;
+      this.doors['R2'].targetAngle = -0.14;
+    }
+    this.doors['D7'].speed = 3.0;
+    this.doors['D7'].targetAngle = 0.0;
+    this.door7ScarePhase = 'silence';
+    this.door7ScareTimer = 0;
+    this.door7KnocksDone = 0;
+    this.cb.onDoor7ScareSilence();
+  }
+
+  public spawnWatchingColossus(playerPos?: THREE.Vector3): void {
+    if (this.giantActive) return;
+    this.giantActive = true;
+    this.giantKilledPlayer = false;
+    this.giantStareTimer = 0;
+    this.giantUnseenTimer = 0;
+    this.giantStaggerTimer = 0;
+    this.giantCloseWarned = false;
+    this.giantAdvanceStep = 0;
+    this.giantHeadTilt = 0;
+    this.giantHeadTiltTarget = 0;
+    if (this.giantShaderMat) this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
+
+    // Looming ~96m away in the misty distant plains behind/beside the 37 Watchers
+    const gx = 36;
+    const gz = -126;
+    const gy = blueCanonTerrainHeight(gx, gz);
+    this.giantPos.set(gx, gy, gz);
+    this.giantGroup.position.set(gx, gy - 1.4, gz);
+    if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
+
+    const px = playerPos?.x ?? 0;
+    const pz = playerPos?.z ?? -48;
+    this.giantGroup.rotation.y = Math.atan2(px - gx, pz - gz);
+    this.giantGroup.visible = true;
+  }
+
+  public update(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    camera: THREE.Camera,
+    surfaceTargets?: SurfacePlayerTarget[],
+    localPlayerId = 'local'
+  ): void {
+    this.skyDome.position.copy(camera.position);
+    (this.skyDome.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
+    if (this.grassMat) {
+      this.grassMat.uniforms.uTime.value = elapsed;
+    }
+
+    if (this.dustPoints && this.dustBasePositions) {
+      const isUnder = playerPos.y < -15;
+      this.dustPoints.visible = isUnder;
+      if (isUnder) {
+        const pAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
+        const arr = pAttr.array as Float32Array;
+        for (let i = 0; i < arr.length; i += 3) {
+          const bx = this.dustBasePositions[i];
+          const by = this.dustBasePositions[i + 1];
+          const bz = this.dustBasePositions[i + 2];
+          arr[i] = playerPos.x + bx * 0.45 + Math.sin(elapsed * 0.45 + i) * 0.25;
+          arr[i + 1] = playerPos.y + 1.45 + (((by - elapsed * 0.12 + 3.0) % 3.2) - 1.0);
+          arr[i + 2] = playerPos.z + bz * 0.45;
+        }
+        pAttr.needsUpdate = true;
+      }
+    }
+
+    if (this.crumbleParticles && this.crumbleTimer > 0) {
+      this.crumbleTimer -= dt;
+      const pAttr = this.crumbleParticles.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pAttr.count; i++) {
+        pAttr.setY(i, Math.max(BLUE_SHAFT_BOTTOM_Y + 0.02, pAttr.getY(i) - dt * (0.65 + (i % 5) * 0.12)));
+        pAttr.setX(i, pAttr.getX(i) + Math.sin(elapsed * 5 + i) * dt * 0.12);
+      }
+      pAttr.needsUpdate = true;
+      (this.crumbleParticles.material as THREE.PointsMaterial).opacity = Math.max(0, this.crumbleTimer / 2.4);
+      if (this.crumbleTimer <= 0) {
+        this.scene.remove(this.crumbleParticles);
+        this.crumbleParticles = null;
+      }
+    }
+
+    // Atmosphere depth transition
+    const depthT = THREE.MathUtils.clamp((-1.0 - playerPos.y) / 14.0, 0, 1);
+    const bg = this.surfaceFogColor.clone().lerp(this.bunkerFogColor, depthT);
+    (this.scene.background as THREE.Color).copy(bg);
+    this.fog.color.copy(bg);
+    this.fog.density = THREE.MathUtils.lerp(this.returnPhaseActive ? 0.0155 : 0.0138, 0.056, depthT);
+    this.hemi.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 1.02 : 1.25, 0.04, depthT);
+    this.sun.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 1.38 : 1.75, 0.0, depthT);
+    this.skyDome.visible = depthT < 0.85;
+
+    if (this.entryRiftMesh) {
+      (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
+    }
+    if (this.entryRiftGlow) {
+      this.entryRiftGlow.intensity = (this.returnPhaseActive ? 5.5 : 2.2) + Math.sin(elapsed * 3.1) * 0.7;
+    }
+
+    // Bunker fluorescent fixtures: dim during Door 07 peering/silence, and stay pitch-dark once blown out!
+    const pullToDoor7 = this.door7State === 'peering' || this.door7State === 'spotted';
+    const d7SilenceDim =
+      this.door7ScarePhase === 'silence' || this.door7ScarePhase === 'knocks' || this.door7ScarePhase === 'reveal';
+    for (const f of this.fixtures) {
+      if (f.blown) {
+        f.light.intensity = 0;
+        f.tubeMat.color.setHex(0x0a0d0c);
+        f.coneMat.uniforms.uOpacity.value = 0;
+        continue;
+      }
+      let mul = 1.0;
+      if (f.unstable || this.l1ScreechTimer > 0) {
+        const n = Math.sin(elapsed * 29.0 + f.seed) * Math.sin(elapsed * 13.7 + f.seed * 2.1);
+        mul = n > 0.42 ? 0.18 : n > 0.15 ? 0.65 : 1.0;
+      } else {
+        mul = 0.96 + Math.sin(elapsed * 8.0 + f.seed) * 0.04;
+      }
+      if (pullToDoor7 && !f.isEndFixture) {
+        mul *= 0.42;
+      }
+      if (d7SilenceDim) {
+        mul *= f.isEndFixture ? 0.28 : 0.45;
+      }
+      f.light.intensity = f.baseIntensity * mul;
+      f.tubeMat.color.setHex(mul < 0.35 ? 0x26322f : 0xdaf0e6);
+      f.coneMat.uniforms.uOpacity.value = 0.085 * mul;
+    }
+
+    // Door 07 Scare Sequence: Dead Silence -> 3 Heavy Knocks -> Achromatic Silhouette Reveal -> Violent Slam + Sludge Seep + Corridor Lamp Blowout!
+    if (this.door7ScarePhase === 'silence') {
+      this.door7ScareTimer += dt;
+      if (this.door7ScareTimer >= 0.9) {
+        this.door7ScarePhase = 'knocks';
+        this.door7ScareTimer = 0;
+        this.door7KnocksDone = 0;
+      }
+    } else if (this.door7ScarePhase === 'knocks') {
+      this.door7ScareTimer += dt;
+      const knockTimes = [0.05, 0.78, 1.52];
+      if (this.door7KnocksDone < 3 && this.door7ScareTimer >= knockTimes[this.door7KnocksDone]) {
+        this.door7KnocksDone++;
+        // Tiny physical rattle on Door 07 slab
+        this.doors['D7'].pivot.rotation.y = -0.025;
+        this.cb.onDoor7ScareKnock(
+          this.door7KnocksDone,
+          new THREE.Vector3(0, BLUE_SHAFT_BOTTOM_Y + 1.45, BLUE_CORRIDOR_END_Z)
+        );
+      }
+      if (this.door7ScareTimer >= 2.15) {
+        this.door7ScarePhase = 'reveal';
+        this.door7ScareTimer = 0;
+        this.doors['D7'].speed = 0.68;
+        this.doors['D7'].targetAngle = -0.52;
+        this.door7Silhouette.visible = true;
+        if (this.door7VoidLight) this.door7VoidLight.intensity = 3.2;
+        this.cb.onDoor7ScareReveal();
+      }
+    } else if (this.door7ScarePhase === 'reveal') {
+      this.door7ScareTimer += dt;
+      // Subtle uncanny sway on the silhouette inches behind the crack
+      this.door7Silhouette.rotation.y = Math.atan2(
+        playerPos.x - this.door7Silhouette.position.x,
+        playerPos.z - this.door7Silhouette.position.z
+      );
+      if (this.door7VoidLight) {
+        this.door7VoidLight.intensity = 2.8 + Math.sin(elapsed * 21.0) * 0.6;
+      }
+      if (this.door7ScareTimer >= 1.55) {
+        this.door7ScarePhase = 'slammed';
+        this.door7ScareTimer = 0;
+        this.doors['D7'].speed = 11.0;
+        this.doors['D7'].targetAngle = 0.0;
+        this.door7Silhouette.visible = false;
+        if (this.door7VoidLight) this.door7VoidLight.intensity = 0;
+        if (this.door7SludgePool) {
+          this.door7SludgePool.visible = true;
+          this.door7SludgeSpread = 0.14;
+        }
+        this.corridorBlackout = true;
+        this.door7BlowNextIdx = this.fixtures.length - 1;
+        this.door7BlowTimer = 0.12;
+        this.cb.onDoor7ScareSlam();
+      }
+    } else if (this.door7ScarePhase === 'slammed') {
+      // Cascading blowout of every corridor fluorescent lamp from Door 07 back toward the dirt tunnel!
+      this.door7BlowTimer -= dt;
+      if (this.door7BlowTimer <= 0 && this.door7BlowNextIdx >= 0) {
+        const f = this.fixtures[this.door7BlowNextIdx];
+        f.blown = true;
+        const isLast = this.door7BlowNextIdx === 0;
+        this.cb.onCorridorLampBlow(new THREE.Vector3(0, BLUE_SHAFT_BOTTOM_Y + 2.85, f.z), isLast);
+        this.door7BlowNextIdx--;
+        this.door7BlowTimer = 0.34;
+        if (isLast) {
+          this.door7ScarePhase = 'done';
+        }
+      }
+    }
+
+    // Smoothly ooze the wet brown sludge pool forward beneath Door 07 after it slams shut
+    if (this.door7SludgePool && this.door7SludgePool.visible && this.door7SludgeSpread < 1.38) {
+      this.door7SludgeSpread = Math.min(1.38, this.door7SludgeSpread + dt * 0.45);
+      this.door7SludgePool.scale.set(this.door7SludgeSpread * 1.15, this.door7SludgeSpread, 1.0);
+      this.door7SludgePool.position.z = BLUE_CORRIDOR_END_Z + 0.35 + this.door7SludgeSpread * 0.52;
+    }
+
+    if (this.l1Light) {
+      if (this.l1ScreechTimer > 0) {
+        this.l1ScreechTimer = Math.max(0, this.l1ScreechTimer - dt);
+        this.l1Light.intensity = Math.sin(elapsed * 47.0) > 0.65 ? 2.8 : 0.12;
+      } else if (this.screechTriggered) {
+        this.l1Light.intensity = Math.sin(elapsed * 19.0) * Math.cos(elapsed * 7.3) > 0.55 ? 0.35 : 1.35;
+      }
+    }
+
+    // Smooth door swing animation + real dynamic L1 door collision
+    for (const d of Object.values(this.doors)) {
+      if (Math.abs(d.currentAngle - d.targetAngle) > 0.001) {
+        const diff = d.targetAngle - d.currentAngle;
+        const step = Math.sign(diff) * Math.min(Math.abs(diff), d.speed * dt);
+        d.currentAngle += step;
+        d.pivot.rotation.y = d.currentAngle;
+      }
+    }
+
+    const l1Angle = this.doors['L1'].currentAngle;
+    const yMid = BLUE_SHAFT_BOTTOM_Y + 1.5;
+    if (l1Angle < 0.62) {
+      this.bunkerColliders[this.doorL1ColliderIdx] = makeBoxFromCenter(-1.6, yMid, -142, 0.35, 3.1, 1.3);
+    } else {
+      this.bunkerColliders[this.doorL1ColliderIdx] = makeBoxFromCenter(0, -999, 0, 0.1, 0.1, 0.1);
+    }
+
+    if (
+      this.screechTriggered &&
+      !this.l1SlammedBehind &&
+      playerPos.y < -40 &&
+      playerPos.x > -1.25 &&
+      Math.abs(playerPos.z - -142) < 4.5
+    ) {
+      this.dispatchOrExec('door_l1_slam_behind', () => this.execDoorL1SlamBehind());
+    }
+
+    if (
+      this.clippingTaken &&
+      !this.screechTriggered &&
+      playerPos.y < -40 &&
+      Math.hypot(playerPos.x - -4.18, playerPos.z - -142.65) < 1.45
+    ) {
+      this.dispatchOrExec('l1_book_screech', () => this.triggerScreechEvent());
+    }
+
+    // Door 07 silent gaze & close -> visually cracks R-2 slightly open with a thump to draw you straight there!
+    const camDir = new THREE.Vector3();
+    camera.getWorldDirection(camDir);
+    if (this.door7State === 'peering' && playerPos.y < -40 && playerPos.x > -1.35 && playerPos.z < -140) {
+      if (camDir.z < -0.64) {
+        this.dispatchOrExec('door7_spotted', () => this.execDoor7Spotted());
+      }
+    } else if (this.door7State === 'spotted') {
+      this.door7SpotTimer -= dt;
+      if (this.door7SpotTimer <= 0) {
+        this.door7State = 'closing';
+        this.door7Seen = true;
+        this.doors['D7'].speed = 0.52;
+        this.doors['D7'].targetAngle = 0.0;
+        // Subtly shift R-2 slightly ajar so light leaks out & guides player visually with ZERO narration needed!
+        this.doors['R2'].speed = 0.65;
+        this.doors['R2'].targetAngle = -0.14;
+        this.cb.onDoor7SawAndClosed();
+      }
+    } else if (this.door7State === 'closing' && Math.abs(this.doors['D7'].currentAngle) < 0.04) {
+      this.door7State = 'closed';
+      this.door7Figure.visible = false;
+    }
+
+    // Room R2 articulated hand sequence
+    if (this.r2Light && this.r2HandState !== 'slammed') {
+      const sputter = Math.sin(elapsed * 23.0) * Math.sin(elapsed * 9.1);
+      this.r2Light.intensity = sputter > 0.55 ? 0.55 : 3.4;
+    }
+
+    if (this.r2HandState === 'watching') {
+      const nearR2 = playerPos.y < -40 && Math.abs(playerPos.z - -152) < 3.0;
+      if (nearR2 && camDir.x > 0.35) {
+        this.r2HandTimer += dt;
+      } else if (nearR2) {
+        this.r2HandTimer += dt * 0.35;
+      }
+      if (this.r2HandTimer >= 1.15) {
+        this.r2HandState = 'twitching';
+        this.r2HandTimer = 0;
+        this.cb.onR2HandTwitch();
+      }
+    } else if (this.r2HandState === 'twitching') {
+      this.r2HandTimer += dt;
+      const t = this.r2HandTimer;
+      this.r2Fingers.forEach((fp, idx) => {
+        const curl = Math.sin(t * 14.0 + idx * 1.1) * 0.25 + t * 0.85;
+        fp.rotation.z = -Math.min(1.15, Math.max(0, curl));
+      });
+      this.r2HandGroup.position.x = this.r2HandBasePos.x + Math.sin(t * 28.0) * 0.014;
+      if (t >= 0.82) {
+        this.r2HandState = 'yanked';
+        this.r2HandTimer = 0;
+        this.r2ScareCompleted = true;
+        if (this.r2Light) this.r2Light.intensity = 0;
+        this.cb.onR2HandYankedAndSlam();
+      }
+    } else if (this.r2HandState === 'yanked') {
+      this.r2HandTimer += dt;
+      const p = Math.min(1, this.r2HandTimer / 0.32);
+      this.r2HandGroup.position.set(
+        THREE.MathUtils.lerp(this.r2HandBasePos.x, this.r2HandBasePos.x + 1.85, p * p),
+        this.r2HandBasePos.y + Math.sin(p * Math.PI) * 0.04,
+        THREE.MathUtils.lerp(this.r2HandBasePos.z, this.r2HandBasePos.z - 0.55, p)
+      );
+      if (this.r2HandTimer >= 0.34) {
+        this.r2HandState = 'slammed';
+        this.doors['R2'].speed = 7.5;
+        this.doors['R2'].targetAngle = 0.0;
+      }
+    }
+
+    // Vibrating 90° cable TWANG
+    if (this.cableTwangEnergy > 0.002 && this.angledEastCable) {
+      this.cableTwangEnergy = Math.max(0, this.cableTwangEnergy - dt * 0.65);
+      this.angledEastCable.position.y = Math.sin(elapsed * 52.0) * 0.24 * this.cableTwangEnergy;
+      this.angledEastCable.position.z = Math.cos(elapsed * 47.0) * 0.18 * this.cableTwangEnergy;
+    } else if (this.angledEastCable) {
+      this.angledEastCable.position.set(0, 0, 0);
+    }
+
+    // 37 Watchers: subtle weeping-angel advance when player looks away
+    if (this.watchersRevealed && playerPos.y > -10 && camDir.z > 0.45 && this.watchersCreptCount < 2) {
+      this.watchersCreptCount++;
+      for (let i = 0; i < Math.min(12, this.watcherFigures.length); i++) {
+        const fig = this.watcherFigures[i].group;
+        fig.position.z += 5.5;
+        fig.position.y = blueCanonTerrainHeight(fig.position.x, fig.position.z) - 0.05;
+      }
+    }
+
+    // 37 Watchers: always eerily turned toward the nearest living surface player, tracking continuously
+    const activeSurfaceTargets: SurfacePlayerTarget[] =
+      surfaceTargets && surfaceTargets.length > 0
+        ? surfaceTargets
+        : playerPos.y > -10
+          ? [{ id: localPlayerId, pos: playerPos, camDir }]
+          : [];
+
+    if (this.watchersGroup.visible && activeSurfaceTargets.length > 0) {
+      for (const w of this.watcherFigures) {
+        let bestTarget = activeSurfaceTargets[0];
+        let bestDistSq = Infinity;
+        for (const t of activeSurfaceTargets) {
+          const dSq =
+            (t.pos.x - w.group.position.x) ** 2 + (t.pos.z - w.group.position.z) ** 2;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestTarget = t;
+          }
+        }
+        const playerEyeY = bestTarget.pos.y + 1.56;
+        const dx = bestTarget.pos.x - w.group.position.x;
+        const dz = bestTarget.pos.z - w.group.position.z;
+        const horizDist = Math.hypot(dx, dz);
+        if (horizDist < 0.05) continue;
+
+        const targetYaw = Math.atan2(dx, dz);
+        let diff = targetYaw - w.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+
+        // Turn smoothly & relentlessly — slightly faster when you walk right past or among them
+        const closeBoost = horizDist < 12.0 ? 2.0 : 1.0;
+        const step = diff * Math.min(1, dt * w.turnSpeed * closeBoost);
+        w.group.rotation.y += step;
+
+        // Head leads slightly ahead of torso & pitches subtly toward the player's eye level
+        const remainingDiff = diff - step;
+        const headLeadYaw = THREE.MathUtils.clamp(remainingDiff * 0.65, -0.5, 0.5);
+        const headWorldY = w.group.position.y + 1.71 * w.group.scale.y;
+        const eyeDy = playerEyeY - headWorldY;
+        const targetPitch =
+          w.baseHeadPitch - THREE.MathUtils.clamp(Math.atan2(eyeDy, Math.max(1.2, horizDist)), -0.35, 0.35);
+
+        w.head.rotation.x = THREE.MathUtils.lerp(w.head.rotation.x, targetPitch, Math.min(1, dt * 6.0));
+        w.head.rotation.y = THREE.MathUtils.lerp(w.head.rotation.y, headLeadYaw, Math.min(1, dt * 8.0));
+        w.head.rotation.z = w.baseHeadRoll;
+      }
+    }
+
+    // Monumental Mist-Shrouded Watching Giant (Host-authoritative AI; Clients interpolate host state)
+    let giantStareDread = 0;
+    if (this.giantActive && !this.giantKilledPlayer && this.isNetworkClient) {
+      this.giantPos.lerp(this.remoteGiantTargetPos, Math.min(1, dt * 10.0));
+      const gy = blueCanonTerrainHeight(this.giantPos.x, this.giantPos.z);
+      this.giantGroup.position.set(this.giantPos.x, gy - 1.4, this.giantPos.z);
+      if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
+
+      let yawDiff = this.remoteGiantTargetYaw - this.giantGroup.rotation.y;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      this.giantGroup.rotation.y += yawDiff * Math.min(1, dt * 8.0);
+      this.giantCurrentHeadYaw = THREE.MathUtils.lerp(this.giantCurrentHeadYaw, this.remoteGiantTargetHeadYaw, dt * 8.0);
+      this.giantHeadTilt = THREE.MathUtils.lerp(this.giantHeadTilt, this.giantHeadTiltTarget, dt * 2.0);
+      this.giantHeadTiltTarget = THREE.MathUtils.lerp(this.giantHeadTiltTarget, 0, dt * 0.35);
+
+      const horizDist = Math.hypot(this.giantPos.x - playerPos.x, this.giantPos.z - playerPos.z);
+      const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.52);
+      this.giantHeadPivot.rotation.set(pitchDown, this.giantCurrentHeadYaw, this.giantHeadTilt);
+    } else if (this.giantActive && !this.giantKilledPlayer && activeSurfaceTargets.length > 0) {
+      // Pick closest living surface player as Giant's primary target
+      let target = activeSurfaceTargets[0];
+      let bestDistSq = Infinity;
+      for (const t of activeSurfaceTargets) {
+        const dSq = (t.pos.x - this.giantPos.x) ** 2 + (t.pos.z - this.giantPos.z) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          target = t;
+        }
+      }
+
+      const toGiant = new THREE.Vector3(
+        this.giantPos.x - target.pos.x,
+        14.0 - target.pos.y,
+        this.giantPos.z - target.pos.z
+      );
+      const horizDist = Math.hypot(this.giantPos.x - target.pos.x, this.giantPos.z - target.pos.z);
+      const lookDot = toGiant.normalize().dot(target.camDir);
+
+      // 1. Silent, eerie head-tracking: its colossal featureless face ALWAYS turns slowly to watch its target!
+      const worldYawToPlayer = Math.atan2(target.pos.x - this.giantPos.x, target.pos.z - this.giantPos.z);
+      let relYaw = worldYawToPlayer - this.giantGroup.rotation.y;
+      while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+      while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+      relYaw = THREE.MathUtils.clamp(relYaw, -0.95, 0.95);
+      this.giantCurrentHeadYaw = THREE.MathUtils.lerp(this.giantCurrentHeadYaw, relYaw, dt * 1.4);
+
+      const subtleTilt = lookDot > 0.55 ? Math.sin(elapsed * 0.45) * 0.075 : 0;
+      this.giantHeadTilt = THREE.MathUtils.lerp(this.giantHeadTilt, this.giantHeadTiltTarget + subtleTilt, dt * 1.6);
+      this.giantHeadTiltTarget = THREE.MathUtils.lerp(this.giantHeadTiltTarget, 0, dt * 0.35);
+
+      const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.52);
+      this.giantHeadPivot.rotation.set(pitchDown, this.giantCurrentHeadYaw, this.giantHeadTilt);
+
+      const snapLocalFace = target.id === localPlayerId;
+      if (this.giantStaggerTimer > 0) {
+        this.giantStaggerTimer = Math.max(0, this.giantStaggerTimer - dt);
+      } else if (lookDot < 0.2) {
+        // 2. Looking AWAY too long -> silently snaps closer behind your back (or kills if already looming <= 20m!)
+        this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 0.8);
+        this.giantUnseenTimer += dt;
+        const unseenLimit = horizDist <= 20.5 ? 3.2 : 3.4;
+        if (this.giantUnseenTimer >= unseenLimit) {
+          this.giantUnseenTimer = 0;
+          const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
+          if (newDist < 0) {
+            this.cb.onGiantSnapKill(target.id);
+          } else {
+            this.cb.onGiantUnseenAdvance(newDist);
+          }
+        }
+      } else if (lookDot > 0.58) {
+        // 3. Staring too long -> unbearable dread builds until a VHS dropout snaps it closer (or onto your face!)
+        this.giantUnseenTimer = 0;
+        this.giantStareTimer += dt;
+        const stareLimit = horizDist <= 20.5 ? 4.2 : 5.4;
+        giantStareDread = THREE.MathUtils.clamp(this.giantStareTimer / stareLimit, 0, 1);
+        if (this.giantStareTimer >= stareLimit) {
+          this.giantStareTimer = 0;
+          const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
+          if (newDist < 0) {
+            this.cb.onGiantSnapKill(target.id);
+          } else {
+            this.cb.onGiantStareDropout(newDist);
+          }
+        }
+      }
+    }
+
+    // Continuous ambient dread level (0..1)
+    let targetDread = 0.04;
+    if (playerPos.y < -10) {
+      targetDread = this.corridorBlackout ? 0.68 : 0.22;
+      if (this.screechTriggered) targetDread = Math.max(targetDread, 0.52);
+      if (
+        this.door7State === 'spotted' ||
+        this.door7ScarePhase === 'knocks' ||
+        this.door7ScarePhase === 'reveal' ||
+        this.door7ScarePhase === 'slammed' ||
+        this.r2HandState === 'twitching' ||
+        this.r2HandState === 'yanked'
+      ) {
+        targetDread = 0.96;
+      }
+    } else if (this.returnPhaseActive) {
+      targetDread = this.watchersRevealed ? 0.58 : 0.30;
+      if (this.giantKilledPlayer) {
+        targetDread = 1.0;
+      } else if (this.giantActive) {
+        const dGiant = Math.hypot(this.giantPos.x - playerPos.x, this.giantPos.z - playerPos.z);
+        const proxDread = THREE.MathUtils.clamp(0.55 + (1.0 - dGiant / 110.0) * 0.43, 0.52, 0.98);
+        targetDread = Math.max(proxDread, 0.52 + giantStareDread * 0.48);
+      }
+    }
+    this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, targetDread, dt * 2.5);
+  }
+}

@@ -1,0 +1,141 @@
+import * as THREE from 'three';
+
+export interface BoxCollider {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface WalkBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/**
+ * Exact port of `terrain_height(bx, by)` from models/scripts/build_blue_prologue.py.
+ * Blender (bx, by, bz) -> glTF/Three.js (tx, ty, tz) = (bx, bz, -by)
+ * So bx = tx, by = -tz, and returned height is Three.js Y.
+ */
+const MIRROR_BX = -2.4;
+const MIRROR_BY = -36.0;
+
+export function blueTerrainHeight(tx: number, tz: number): number {
+  const x = tx;
+  const y = -tz;
+  const r = Math.hypot(x, y);
+
+  let h =
+    1.45 * Math.sin(x * 0.022 + 0.4) * Math.cos(y * 0.019 - 0.25) +
+    0.85 * Math.sin(x * 0.048 - y * 0.036 + 1.1) +
+    0.42 * Math.cos(x * 0.095 + y * 0.082) +
+    0.16 * Math.sin(x * 0.21 + y * 0.18);
+
+  if (r > 65.0) {
+    const ridgeWave = Math.sin(y * 0.038 + Math.cos(x * 0.022) * 1.4);
+    h += Math.max(0.0, (r - 65.0) * 0.018) * (0.45 + 0.55 * ridgeWave);
+  }
+
+  const dMir = Math.hypot(x - MIRROR_BX, y - MIRROR_BY);
+  if (dMir < 11.0) {
+    const f = Math.max(0.0, 1.0 - dMir / 11.0);
+    h = h * (1.0 - 0.65 * f) + 1.05 * f;
+  }
+
+  if (y > MIRROR_BY - 1.0 && y < -3.0) {
+    const tPath = (y - MIRROR_BY) / (0.0 - MIRROR_BY);
+    const px = MIRROR_BX * (1.0 - tPath);
+    const dxP = Math.abs(x - px);
+    if (dxP < 2.4) {
+      const rut = Math.exp(-((dxP - 0.6) ** 2) / 0.11);
+      h -= 0.14 * rut;
+    }
+  }
+
+  if (r < 11.0) {
+    const flatF = Math.max(0.0, Math.min(1.0, (r - 2.0) / 9.0));
+    h *= flatF ** 1.35;
+    const ang = Math.atan2(y, x);
+    const moundBump = 0.58 + 0.42 * Math.sin(ang * 3.0 + 0.8) * Math.cos(ang * 2.0 - 0.4);
+    const pathCut = 1.0 - 0.86 * Math.exp(-((ang + Math.PI * 0.5) ** 2) / 0.42);
+    const ring = Math.exp(-((r - 3.35) ** 2) / 1.95);
+    h += ring * 0.86 * moundBump * pathCut;
+    if (r < 2.55) {
+      const dip = Math.max(0.0, (2.55 - r) / 0.75);
+      h -= dip * 0.66;
+    }
+  }
+
+  return h;
+}
+
+/**
+ * Resolve horizontal circle-vs-AABB collisions for a player capsule of radius `rad`.
+ */
+export function resolveHorizontalCollisions(
+  pos: THREE.Vector3,
+  radius: number,
+  playerHeight: number,
+  colliders: BoxCollider[],
+  bounds?: WalkBounds
+): void {
+  const feetY = pos.y;
+  const headY = pos.y + playerHeight;
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (const c of colliders) {
+      if (headY <= c.minY || feetY >= c.maxY) continue;
+      const closestX = THREE.MathUtils.clamp(pos.x, c.minX, c.maxX);
+      const closestZ = THREE.MathUtils.clamp(pos.z, c.minZ, c.maxZ);
+      const dx = pos.x - closestX;
+      const dz = pos.z - closestZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < radius * radius) {
+        if (distSq > 1e-6) {
+          const dist = Math.sqrt(distSq);
+          const push = radius - dist;
+          pos.x += (dx / dist) * push;
+          pos.z += (dz / dist) * push;
+        } else {
+          // Inside AABB: push along shallowest axis
+          const dl = Math.abs(pos.x - c.minX);
+          const dr = Math.abs(c.maxX - pos.x);
+          const df = Math.abs(pos.z - c.minZ);
+          const db = Math.abs(c.maxZ - pos.z);
+          const m = Math.min(dl, dr, df, db);
+          if (m === dl) pos.x = c.minX - radius;
+          else if (m === dr) pos.x = c.maxX + radius;
+          else if (m === df) pos.z = c.minZ - radius;
+          else pos.z = c.maxZ + radius;
+        }
+      }
+    }
+
+    if (bounds) {
+      pos.x = THREE.MathUtils.clamp(pos.x, bounds.minX + radius, bounds.maxX - radius);
+      pos.z = THREE.MathUtils.clamp(pos.z, bounds.minZ + radius, bounds.maxZ - radius);
+    }
+  }
+}
+
+export function makeBoxFromCenter(
+  cx: number,
+  cy: number,
+  cz: number,
+  sx: number,
+  sy: number,
+  sz: number
+): BoxCollider {
+  return {
+    minX: cx - sx * 0.5,
+    maxX: cx + sx * 0.5,
+    minY: cy - sy * 0.5,
+    maxY: cy + sy * 0.5,
+    minZ: cz - sz * 0.5,
+    maxZ: cz + sz * 0.5,
+  };
+}
