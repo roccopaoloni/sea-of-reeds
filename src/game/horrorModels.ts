@@ -25,18 +25,27 @@ export interface UncleanGiantRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
   torso: THREE.Object3D | null;
+  neck: THREE.Object3D | null;
   head: THREE.Object3D | null;
   armLU: THREE.Object3D | null;
   armLF: THREE.Object3D | null;
   armLH: THREE.Object3D | null;
+  armLFingers: THREE.Object3D | null;
+  armLThumb: THREE.Object3D | null;
   armRU: THREE.Object3D | null;
   armRF: THREE.Object3D | null;
   armRH: THREE.Object3D | null;
+  armRFingers: THREE.Object3D | null;
+  armRThumb: THREE.Object3D | null;
+  viscera: THREE.Object3D | null;
+  visceraMat: THREE.ShaderMaterial | null;
   drips: THREE.Object3D[];
   hitMeshes: THREE.Object3D[];
   woundMarks: THREE.Group;
   fogShroud: THREE.Group;
   fogShroudMat: THREE.ShaderMaterial;
+  restRot: Map<THREE.Object3D, THREE.Euler>;
+  restPos: Map<THREE.Object3D, THREE.Vector3>;
 }
 
 export type WatcherKind = 'man' | 'woman' | 'child';
@@ -50,6 +59,7 @@ const WATCHER_FILES: Record<WatcherKind, string> = {
 const watcherProtos = new Map<WatcherKind, Promise<THREE.Group>>();
 let uncleanGiantProtoPromise: Promise<THREE.Group> | null = null;
 let skinMap: THREE.Texture | null = null;
+let visceraMap: THREE.Texture | null = null;
 
 /** Baked occlusion/albedo arrives as a normalised RGBA attribute; the creature shaders want plain vec3 floats. */
 function bakeTintAttribute(root: THREE.Object3D): void {
@@ -103,9 +113,19 @@ export function loadUncleanGiantProto(): Promise<THREE.Group> {
     uncleanGiantProtoPromise = loadGLBModel('./models/unclean_giant.glb', false).then((g) => {
       g.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh && m.name.startsWith('Giant_') && !skinMap) {
+        if (m.isMesh && m.name.startsWith('Giant_')) {
           const std = m.material as THREE.MeshStandardMaterial;
-          if (std.name === 'Horror_UncleanSkin') skinMap = std.map;
+          if (std.name === 'Horror_UncleanSkin' && std.map && !skinMap) {
+            skinMap = std.map;
+            skinMap.wrapS = THREE.RepeatWrapping;
+            skinMap.wrapT = THREE.RepeatWrapping;
+            skinMap.needsUpdate = true;
+          } else if (std.name === 'Horror_Viscera' && std.map && !visceraMap) {
+            visceraMap = std.map;
+            visceraMap.wrapS = THREE.RepeatWrapping;
+            visceraMap.wrapT = THREE.RepeatWrapping;
+            visceraMap.needsUpdate = true;
+          }
         }
       });
       bakeTintAttribute(g);
@@ -191,8 +211,9 @@ export function createNightmareWatcherMaterial(opts: {
 }
 
 /**
- * The Unclean: wet tallow lit from one side, its baked sculpt doing the work. Distance swallows it in the
- * level's own fog, always darker than the sky behind it, so it arrives as a shape before it arrives as a body.
+ * The Unclean: seamless triplanar corpse-parchment skin with writhing sub-dermal bulges,
+ * Jacob's Ladder seizure spasms, dripping dark wet ichor streaks, pitch-black hollow sockets,
+ * eerie cold rim light, and terrifying field-lantern reveal.
  */
 export function createHorrorUncleanMistMaterial(
   fogColor: THREE.Color,
@@ -212,6 +233,8 @@ export function createHorrorUncleanMistMaterial(
       uAlert: { value: 0.0 },
       uCloseKill: { value: 0.0 },
       uStagger: { value: 0.0 },
+      uTwitch: { value: 0.0 },
+      uBreath: { value: 0.0 },
       uMistScale: { value: 0.0145 },
       uLampPos: worldFx.uLampPos,
       uLampDir: worldFx.uLampDir,
@@ -225,7 +248,12 @@ export function createHorrorUncleanMistMaterial(
       uniform float uTime;
       uniform float uStagger;
       uniform float uAlert;
+      uniform float uCloseKill;
+      uniform float uTwitch;
+      uniform float uBreath;
       varying vec2 vUv;
+      varying vec3 vLocalPos;
+      varying vec3 vLocalN;
       varying vec3 vTint;
       varying vec3 vN;
       varying vec3 vNV;
@@ -234,12 +262,30 @@ export function createHorrorUncleanMistMaterial(
       varying float vDist;
       void main() {
         vUv = uv;
+        vLocalPos = position;
+        vLocalN = normalize(normal);
         vTint = aTint;
         vec3 p = position;
-        // Things move under the skin. Slowly, unless you have hurt it.
-        float crawl = sin(p.x * 1.9 + uTime * 0.9) * sin(p.y * 1.4 - uTime * 0.6) * sin(p.z * 1.7 + uTime * 0.75);
-        float spasm = uStagger * (sin(uTime * 42.0 + p.y * 1.7) * 0.12 + cos(uTime * 31.0 + p.x * 1.3) * 0.09);
-        p += normal * (crawl * (0.10 + uAlert * 0.07) + sin(uTime * 1.25) * 0.03 + spasm * 0.6);
+
+        // Trapped people pushing & writhing desperately beneath stretched skin
+        float speed = 0.85 + uAlert * 1.15 + uCloseKill * 0.9;
+        float w1 = sin(p.x * 1.55 + uTime * speed) * sin(p.y * 1.35 - uTime * (speed * 0.78)) * sin(p.z * 1.65 + uTime * (speed * 0.62));
+        float w2 = sin(p.x * 3.1 - uTime * (speed * 1.45) + p.z * 1.2) * cos(p.y * 2.6 + uTime * (speed * 1.15));
+        float bulge = max(0.0, w1) * (0.14 + uAlert * 0.10) + w2 * (0.045 + uAlert * 0.035);
+
+        // Ragged asymmetric respiration & ribcage heave
+        float heave = uBreath * (0.085 + 0.04 * sin(p.y * 0.7));
+
+        // Jacob's Ladder / Silent Hill bone-snap high-frequency seizure tremor
+        float snapT = floor(uTime * 28.0);
+        float jx = sin(snapT * 17.3 + p.y * 1.9) * cos(snapT * 9.1 + p.z * 1.3);
+        float jy = cos(snapT * 23.7 + p.x * 2.1);
+        vec3 seizure = vec3(jx, jy * 0.45, -jx * 0.65) * (uTwitch * 0.18);
+
+        // Violent hit-stagger convulsion waves
+        float spasm = uStagger * (sin(uTime * 44.0 + p.y * 1.8) * 0.14 + cos(uTime * 33.0 + p.x * 1.4) * 0.11);
+
+        p += normal * (bulge + heave + spasm * 0.65) + seizure;
         vec4 wp = modelMatrix * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         vN = normalize(mat3(modelMatrix) * normal);
@@ -261,6 +307,7 @@ export function createHorrorUncleanMistMaterial(
       uniform float uAlert;
       uniform float uCloseKill;
       uniform float uStagger;
+      uniform float uTwitch;
       uniform float uMistScale;
       uniform vec3 uLampPos;
       uniform vec3 uLampDir;
@@ -268,6 +315,191 @@ export function createHorrorUncleanMistMaterial(
       uniform float uBright;
       uniform vec3 uKey;
       varying vec2 vUv;
+      varying vec3 vLocalPos;
+      varying vec3 vLocalN;
+      varying vec3 vTint;
+      varying vec3 vN;
+      varying vec3 vNV;
+      varying vec3 vWorldPos;
+      varying vec3 vViewDir;
+      varying float vDist;
+
+      vec3 triplanarSkin(vec3 pos, vec3 nrm) {
+        vec3 w = pow(abs(normalize(nrm)), vec3(4.0));
+        w /= max(w.x + w.y + w.z, 0.0001);
+        float sc = 0.34;
+        vec3 cx = texture2D(uMap, pos.yz * sc).rgb;
+        vec3 cy = texture2D(uMap, pos.xz * sc).rgb;
+        vec3 cz = texture2D(uMap, pos.xy * sc).rgb;
+        return cx * w.x + cy * w.y + cz * w.z;
+      }
+
+      void main() {
+        vec3 n = normalize(vN);
+        vec3 nv = normalize(vNV);
+        vec3 vd = normalize(vViewDir);
+        float ndv = clamp(dot(nv, vd), 0.0, 1.0);
+
+        // Seamless triplanar drowned-parchment skin multiplied by high-contrast anatomical vertex tint
+        vec3 texCol = triplanarSkin(vLocalPos, vLocalN);
+        // Desaturate slightly toward sickly drowned corpse-tallow so lantern never looks orange
+        float texL = dot(texCol, vec3(0.299, 0.587, 0.114));
+        texCol = mix(texCol, vec3(texL) * vec3(0.98, 0.96, 0.88), 0.38);
+
+        vec3 anat = pow(clamp(vTint, 0.0, 1.0), vec3(1.12));
+        float luma = dot(anat, vec3(0.299, 0.587, 0.114));
+        // Hollow mask: keeps deep eye sockets, screaming mouth & absorbed voids pitch-black!
+        float hollowMask = smoothstep(0.06, 0.32, luma);
+
+        // Slowly oozing vertical dark wet ichor trails dripping down the flesh
+        float streakX = sin(vLocalPos.x * 3.8 + sin(vLocalPos.z * 2.1) * 1.4) * 0.5 + 0.5;
+        float dripWave = sin(vLocalPos.y * 1.15 + uTime * 0.38 + streakX * 5.2) * 0.5 + 0.5;
+        float ichor = smoothstep(0.76, 0.97, streakX * 0.72 + dripWave * 0.35) * smoothstep(0.2, 0.9, 1.0 - abs(vLocalN.y));
+        ichor *= (0.30 + uAlert * 0.30 + uCloseKill * 0.25);
+
+        vec3 skin = pow(clamp(texCol * anat, 0.0, 1.0), vec3(1.18));
+        skin = mix(skin, skin * vec3(0.22, 0.10, 0.09), ichor * 0.72);
+
+        float key = clamp(dot(n, normalize(uKey)), 0.0, 1.0);
+        float fill = clamp(dot(n, normalize(vec3(0.45, 0.25, 0.75))), 0.0, 1.0);
+        float sky = n.y * 0.5 + 0.5;
+        vec3 ambient = mix(uFogColor, vec3(dot(uFogColor, vec3(0.333))), 0.52);
+        vec3 light = ambient * (0.24 + 0.52 * sky)
+                   + vec3(0.56, 0.55, 0.52) * pow(key, 1.35)
+                   + vec3(0.22, 0.23, 0.24) * fill;
+
+        // Wet glistening specular — stronger along dripping ichor trails, muted inside dark hollows
+        float specPow = mix(20.0, 42.0, ichor);
+        float wet = pow(clamp(dot(nv, normalize(vec3(-0.22, 0.78, 0.52) + vd)), 0.0, 1.0), specPow);
+        float wetAmt = (0.18 + ichor * 0.42) * hollowMask;
+
+        // Ghostly corpse rim highlight tracing ribs, cheekbones, stretched mouth strands & spider claws!
+        float rim = pow(1.0 - ndv, 2.35) * hollowMask * (0.34 + uAlert * 0.24 + uCloseKill * 0.28);
+        vec3 rimCol = mix(uFogColor * 0.85, vec3(0.76, 0.78, 0.74), 0.55);
+
+        // Field lantern: harsh sickly pale-tungsten horror reveal on wet corpse skin & screaming faces!
+        vec3 toLamp = uLampPos - vWorldPos;
+        float ld = length(toLamp);
+        vec3 ldir = toLamp / max(ld, 0.001);
+        float cone = smoothstep(0.76, 0.92, dot(-ldir, uLampDir));
+        float lampNdl = clamp(dot(n, ldir), 0.0, 1.0);
+        float lampAtten = 14.0 / (7.5 + ld * ld * 0.11);
+        light += vec3(0.95, 0.90, 0.76) * uLamp * cone * lampNdl * lampAtten;
+        float lampWet = pow(clamp(dot(n, normalize(ldir + vd)), 0.0, 1.0), 28.0);
+        wetAmt += uLamp * cone * lampAtten * lampWet * 0.28 * hollowMask;
+
+        vec3 body = skin * light * 1.32 * uBright + vec3(0.46, 0.45, 0.43) * wet * wetAmt + rimCol * rim * (0.38 + key * 0.42);
+        // Preserve abyssal pitch-black interior depth inside eye sockets, mouth chasm & absorbed mouths
+        body *= mix(0.06, 1.0, hollowMask);
+        body += uBodyTint * 0.18 * hollowMask;
+
+        // Wound flash & seizure exposure flicker
+        body = mix(body, body * vec3(1.45, 0.46, 0.38) + vec3(0.03, 0.0, 0.0), clamp(uStagger * 0.85, 0.0, 0.88));
+        body *= 1.0 + uTwitch * (sin(uTime * 55.0) * 0.14);
+
+        float swirl = sin(vWorldPos.x * 0.14 + uTime * 0.35) * cos(vWorldPos.y * 0.18 - uTime * 0.25) * 0.5 + 0.5;
+        float swirl2 = sin(vWorldPos.z * 0.12 - uTime * 0.28 + swirl * 2.2) * 0.5 + 0.5;
+        float veil = (swirl * 0.55 + swirl2 * 0.45) * 0.26;
+        vec3 fog = uFogColor * mix(0.24, 0.55, smoothstep(24.0, 115.0, vDist));
+        float distMist = clamp(1.0 - exp(-pow(vDist * uMistScale, 1.45)), 0.04, 0.76);
+        float heightFade = smoothstep(0.0, 5.8, vWorldPos.y - uGroundY);
+        float mist = clamp(mix(0.76, distMist + veil * 0.35, heightFade), 0.04, 0.80);
+        mist = mix(mist, 0.02, max(uCloseKill, uAlert * 0.65));
+        vec3 col = mix(body, fog, mist);
+
+        // Ordered Bayer screen-door dissolve (authentic PS1 transparency)
+        float ground = smoothstep(-0.6, 3.0, vWorldPos.y - uGroundY);
+        float alpha = mix(ground, 1.0, max(uCloseKill, uAlert * 0.50)) * uVisibility;
+        alpha *= mix(1.0, smoothstep(0.0, 0.14, ndv), smoothstep(32.0, 74.0, vDist));
+        vec2 px = mod(floor(gl_FragCoord.xy), 2.0);
+        float th = (px.x + px.y * 2.0 - 3.0 * px.x * px.y * step(1.5, px.x + px.y)) * 0.25 + 0.125;
+        if (alpha < th) discard;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  void loadUncleanGiantProto().then(() => {
+    mat.uniforms.uMap.value = skinMap;
+  });
+  return mat;
+}
+
+/**
+ * Dedicated slick, writhing wet-gore & necrotic ichor shader for Giant_Viscera,
+ * synchronized with the Giant's fog, lamp, stagger & visibility uniforms.
+ */
+export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: true,
+    uniforms: {
+      uTime: skinMat.uniforms.uTime,
+      uMap: { value: visceraMap },
+      uFogColor: skinMat.uniforms.uFogColor,
+      uGroundY: skinMat.uniforms.uGroundY,
+      uVisibility: skinMat.uniforms.uVisibility,
+      uAlert: skinMat.uniforms.uAlert,
+      uCloseKill: skinMat.uniforms.uCloseKill,
+      uStagger: skinMat.uniforms.uStagger,
+      uMistScale: skinMat.uniforms.uMistScale,
+      uLampPos: worldFx.uLampPos,
+      uLampDir: worldFx.uLampDir,
+      uLamp: worldFx.uLamp,
+      uBright: skinMat.uniforms.uBright,
+      uKey: skinMat.uniforms.uKey,
+    },
+    vertexShader: `
+      attribute vec3 aTint;
+      uniform float uTime;
+      uniform float uAlert;
+      uniform float uStagger;
+      varying vec3 vLocalPos;
+      varying vec3 vLocalN;
+      varying vec3 vTint;
+      varying vec3 vN;
+      varying vec3 vNV;
+      varying vec3 vWorldPos;
+      varying vec3 vViewDir;
+      varying float vDist;
+      void main() {
+        vLocalPos = position;
+        vLocalN = normalize(normal);
+        vTint = aTint;
+        vec3 p = position;
+        // Trailing entrails slither, sag & drag behind the ruptured waist!
+        float tail = clamp(length(p.xz) * 0.14, 0.0, 1.0);
+        float sp = 1.4 + uAlert * 1.4;
+        p.x += sin(uTime * sp + p.z * 0.85) * 0.32 * tail;
+        p.y += cos(uTime * (sp * 1.2) + p.x * 1.1 + p.z * 0.6) * 0.18 * tail;
+        p += normal * (sin(uTime * 2.8 + p.z * 1.9) * 0.045 + uStagger * sin(uTime * 36.0 + p.z) * 0.12);
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
+        vN = normalize(mat3(modelMatrix) * normal);
+        vec4 mv = viewMatrix * wp;
+        vNV = normalize(normalMatrix * normal);
+        vDist = -mv.z;
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+        ${PS1_SNAP_GLSL}
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uTime;
+      uniform vec3 uFogColor;
+      uniform float uGroundY;
+      uniform float uVisibility;
+      uniform float uAlert;
+      uniform float uCloseKill;
+      uniform float uStagger;
+      uniform float uMistScale;
+      uniform vec3 uLampPos;
+      uniform vec3 uLampDir;
+      uniform float uLamp;
+      uniform float uBright;
+      uniform vec3 uKey;
+      varying vec3 vLocalPos;
+      varying vec3 vLocalN;
       varying vec3 vTint;
       varying vec3 vN;
       varying vec3 vNV;
@@ -278,40 +510,29 @@ export function createHorrorUncleanMistMaterial(
         vec3 n = normalize(vN);
         vec3 nv = normalize(vNV);
         vec3 vd = normalize(vViewDir);
-        float ndv = clamp(dot(nv, vd), 0.0, 1.0);
-        vec3 skin = texture2D(uMap, vUv).rgb * vTint;
+        vec3 w = pow(abs(normalize(vLocalN)), vec3(4.0));
+        w /= max(w.x + w.y + w.z, 0.0001);
+        vec3 tex = (texture2D(uMap, vLocalPos.yz * 0.30).rgb * w.x
+                  + texture2D(uMap, vLocalPos.xz * 0.30).rgb * w.y
+                  + texture2D(uMap, vLocalPos.xy * 0.30).rgb * w.z) * vTint;
 
         float key = clamp(dot(n, normalize(uKey)), 0.0, 1.0);
-        float sky = n.y * 0.5 + 0.5;
-        vec3 ambient = mix(uFogColor, vec3(dot(uFogColor, vec3(0.333))), 0.35);
-        vec3 light = ambient * (0.10 + 0.42 * sky) + vec3(0.34, 0.33, 0.31) * key * key;
-        float wet = pow(clamp(dot(nv, normalize(vec3(-0.25, 0.75, 0.55) + vd)), 0.0, 1.0), 26.0);
-
-        // Field lantern, if somebody is stupid enough to point one at it
+        vec3 light = uFogColor * 0.25 + vec3(0.45, 0.26, 0.22) * key;
         vec3 toLamp = uLampPos - vWorldPos;
         float ld = length(toLamp);
         vec3 ldir = toLamp / max(ld, 0.001);
-        float cone = smoothstep(0.80, 0.93, dot(-ldir, uLampDir));
-        light += vec3(1.0, 0.80, 0.52) * uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (9.0 / (9.0 + ld * ld * 0.16));
+        float cone = smoothstep(0.78, 0.93, dot(-ldir, uLampDir));
+        light += vec3(1.0, 0.72, 0.48) * uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (12.0 / (8.0 + ld * ld * 0.14));
 
-        vec3 body = skin * skin * light * 1.25 * uBright + vec3(0.30, 0.31, 0.30) * wet * 0.16 * vTint.g;
-        body += uBodyTint * 0.25;
-        body = mix(body, body * vec3(1.35, 0.55, 0.45) + vec3(0.02, 0.0, 0.0), clamp(uStagger * 0.8, 0.0, 0.85));
+        // High glistening wet blood/gel sheen
+        float wet = pow(clamp(dot(nv, normalize(vec3(-0.2, 0.8, 0.5) + vd)), 0.0, 1.0), 38.0);
+        vec3 body = tex * light * 1.45 * uBright + vec3(0.55, 0.22, 0.18) * wet * 0.42;
 
-        float swirl = sin(vWorldPos.x * 0.14 + uTime * 0.35) * cos(vWorldPos.y * 0.18 - uTime * 0.25) * 0.5 + 0.5;
-        float swirl2 = sin(vWorldPos.z * 0.12 - uTime * 0.28 + swirl * 2.2) * 0.5 + 0.5;
-        float veil = (swirl * 0.55 + swirl2 * 0.45) * 0.30;
-        vec3 fog = uFogColor * mix(0.22, 0.52, smoothstep(25.0, 115.0, vDist));
         float distMist = clamp(1.0 - exp(-pow(vDist * uMistScale, 1.45)), 0.06, 0.80);
-        float heightFade = smoothstep(0.0, 6.8, vWorldPos.y - uGroundY);
-        float mist = clamp(mix(0.82, distMist + veil * 0.40, heightFade), 0.05, 0.84);
-        mist = mix(mist, 0.03, max(uCloseKill, uAlert * 0.55));
-        vec3 col = mix(body, fog, mist);
+        vec3 fog = uFogColor * mix(0.20, 0.50, smoothstep(24.0, 115.0, vDist));
+        vec3 col = mix(body, fog, mix(distMist, 0.04, max(uCloseKill, uAlert * 0.55)));
 
-        // Ordered dissolve instead of blending: PS1 transparency was a screen door
-        float ground = smoothstep(-0.6, 3.2, vWorldPos.y - uGroundY);
-        float alpha = mix(ground, 1.0, max(uCloseKill, uAlert * 0.45)) * uVisibility;
-        alpha *= mix(1.0, smoothstep(0.0, 0.16, ndv), smoothstep(30.0, 70.0, vDist));
+        float alpha = uVisibility;
         vec2 px = mod(floor(gl_FragCoord.xy), 2.0);
         float th = (px.x + px.y * 2.0 - 3.0 * px.x * px.y * step(1.5, px.x + px.y)) * 0.25 + 0.125;
         if (alpha < th) discard;
@@ -320,7 +541,7 @@ export function createHorrorUncleanMistMaterial(
     `,
   });
   void loadUncleanGiantProto().then(() => {
-    mat.uniforms.uMap.value = skinMap;
+    mat.uniforms.uMap.value = visceraMap;
   });
   return mat;
 }
@@ -439,48 +660,89 @@ export function instantiateUncleanGiant(
   bodyPivot.add(clone);
   root.add(bodyPivot);
 
+  // Dedicated animated wet-gore shader synchronized to mistMat's uniforms!
+  const visceraMat = createHorrorVisceraMaterial(mistMat);
+
   const drips: THREE.Object3D[] = [];
   const hitMeshes: THREE.Object3D[] = [];
   let torso: THREE.Object3D | null = null;
+  let neck: THREE.Object3D | null = null;
   let head: THREE.Object3D | null = null;
   let armLU: THREE.Object3D | null = null;
   let armLF: THREE.Object3D | null = null;
   let armLH: THREE.Object3D | null = null;
+  let armLFingers: THREE.Object3D | null = null;
+  let armLThumb: THREE.Object3D | null = null;
   let armRU: THREE.Object3D | null = null;
   let armRF: THREE.Object3D | null = null;
   let armRH: THREE.Object3D | null = null;
+  let armRFingers: THREE.Object3D | null = null;
+  let armRThumb: THREE.Object3D | null = null;
+  let viscera: THREE.Object3D | null = null;
 
   clone.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) {
       const m = o as THREE.Mesh;
       m.frustumCulled = false;
-      if (m.name.includes('GelDrip') || m.name.includes('Viscera')) {
-        if (!m.name.includes('Viscera')) m.material = viscMat;
-        if (m.name.includes('GelDrip')) drips.push(m);
+      if (m.name.includes('GelDrip')) {
+        m.material = viscMat;
+        drips.push(m);
+      } else if (m.name.includes('Viscera')) {
+        m.material = visceraMat;
       } else {
         m.material = mistMat;
         hitMeshes.push(m);
       }
     }
     if (o.name === 'Giant_Torso') torso = o;
+    else if (o.name === 'Giant_Neck') neck = o;
     else if (o.name === 'Giant_Head') head = o;
     else if (o.name === 'Giant_ArmL_Upper') armLU = o;
     else if (o.name === 'Giant_ArmL_Fore') armLF = o;
     else if (o.name === 'Giant_ArmL_Hand') armLH = o;
+    else if (o.name === 'Giant_ArmL_Fingers') armLFingers = o;
+    else if (o.name === 'Giant_ArmL_Thumb') armLThumb = o;
     else if (o.name === 'Giant_ArmR_Upper') armRU = o;
     else if (o.name === 'Giant_ArmR_Fore') armRF = o;
     else if (o.name === 'Giant_ArmR_Hand') armRH = o;
+    else if (o.name === 'Giant_ArmR_Fingers') armRFingers = o;
+    else if (o.name === 'Giant_ArmR_Thumb') armRThumb = o;
+    else if (o.name === 'Giant_Viscera') viscera = o;
   });
 
-  // Hierarchically chain Shoulder -> Forearm -> Hand preserving exact Blender world transforms
+  // Hierarchically chain the full 14-part skeleton preserving exact Blender world transforms:
+  // Torso -> Neck -> Head, Torso -> Viscera, Torso -> ArmUpper -> ArmFore -> ArmHand -> (Fingers, Thumb)
   root.updateMatrixWorld(true);
-  if (armLU && armLF) {
-    (armLU as THREE.Object3D).attach(armLF);
-    if (armLH) (armLF as THREE.Object3D).attach(armLH);
-  }
-  if (armRU && armRF) {
-    (armRU as THREE.Object3D).attach(armRF);
-    if (armRH) (armRF as THREE.Object3D).attach(armRH);
+  const attach = (parent: THREE.Object3D | null, child: THREE.Object3D | null): void => {
+    if (parent && child) parent.attach(child);
+  };
+  attach(torso, neck);
+  attach(neck ?? torso, head);
+  attach(torso, viscera);
+  attach(torso, armLU);
+  attach(armLU, armLF);
+  attach(armLF, armLH);
+  attach(armLH, armLFingers);
+  attach(armLH, armLThumb);
+  attach(torso, armRU);
+  attach(armRU, armRF);
+  attach(armRF, armRH);
+  attach(armRH, armRFingers);
+  attach(armRH, armRThumb);
+
+  // Capture bind-pose transforms AFTER hierarchical attachment so animators apply clean relative deltas
+  const restRot = new Map<THREE.Object3D, THREE.Euler>();
+  const restPos = new Map<THREE.Object3D, THREE.Vector3>();
+  const allParts: Array<THREE.Object3D | null> = [
+    torso, neck, head, viscera,
+    armLU, armLF, armLH, armLFingers, armLThumb,
+    armRU, armRF, armRH, armRFingers, armRThumb,
+  ];
+  for (const part of allParts) {
+    if (part) {
+      restRot.set(part, part.rotation.clone());
+      restPos.set(part, part.position.clone());
+    }
   }
 
   const woundMarks = new THREE.Group();
@@ -495,18 +757,27 @@ export function instantiateUncleanGiant(
     root,
     bodyPivot,
     torso,
+    neck,
     head,
     armLU,
     armLF,
     armLH,
+    armLFingers,
+    armLThumb,
     armRU,
     armRF,
     armRH,
+    armRFingers,
+    armRThumb,
+    viscera,
+    visceraMat,
     drips,
     hitMeshes,
     woundMarks,
     fogShroud,
     fogShroudMat,
+    restRot,
+    restPos,
   };
 }
 

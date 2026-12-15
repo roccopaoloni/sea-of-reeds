@@ -4,6 +4,7 @@ import { ps1ifyStatic } from '../engine/ps1Materials';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { BlueActionType, BlueWorldSnapshot, GiantSyncEvent } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
+import { SeepMass } from './canonMonsters';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures, createDoorStencilTexture } from './ps1Textures';
 import {
@@ -17,6 +18,7 @@ import {
   loadAllWatcherProtos,
   watcherKindFor,
 } from './horrorModels';
+import { animateGiantWatcherStalk } from './giantAnimator';
 
 export const BLUE_HOLE_Z = -105.0;
 export const BLUE_SHAFT_BOTTOM_Y = -48.0;
@@ -194,6 +196,7 @@ export class BlueTestWorld {
   private l1SlammedBehind = false;
   private l1SlamPlayed = false;
   private l1AutoCloseTimer: number | null = null;
+  private l3Seep: SeepMass | null = null;
 
   // Door 7 gaunt peering figure + close-up Door 07 scare (silence -> 3 knocks -> silhouette -> slam + sludge + lamp blowout)
   private door7Figure = new THREE.Group();
@@ -1475,6 +1478,9 @@ export class BlueTestWorld {
       else blob.position.set(-2.6 - (i % 4) * 0.75, y0 + 1.2 + (i % 3) * 0.4, -159.85);
       this.scene.add(blob);
     }
+    this.l3Seep = new SeepMass(new THREE.Color(0x0b1218), { radius: 0.92, armCount: 4, fogDensity: 0.03 });
+    this.l3Seep.group.position.set(-4.6, y0 + 0.04, -162.8);
+    this.scene.add(this.l3Seep.group);
 
     // --- ROOM R2 (Articulated Hand Scare) ---
     this.buildRoomShell(3.8, -152, 4.4, 4.6, y0, h, wallMat, floorMat, ceilMat);
@@ -2391,6 +2397,7 @@ export class BlueTestWorld {
       const isUnder = playerPos.y < -15;
       this.dustPoints.visible = isUnder;
       if (isUnder) {
+        if (this.l3Seep) this.l3Seep.update(dt, elapsed, playerPos);
         // Fixed world-space drifting dust motes (NEVER follow camera/player!)
         const pAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pAttr.array as Float32Array;
@@ -2775,7 +2782,7 @@ export class BlueTestWorld {
       if (this.giantStaggerTimer > 0) {
         this.giantStaggerTimer = Math.max(0, this.giantStaggerTimer - dt);
       }
-      this.applyGiantPoseAndStagger(elapsed, pitchDown);
+      this.applyGiantPoseAndStagger(elapsed, pitchDown, 0);
     } else if (this.giantActive && !this.giantKilledPlayer && activeSurfaceTargets.length > 0) {
       // Pick closest living surface player as Giant's primary target
       let target = activeSurfaceTargets[0];
@@ -2843,7 +2850,9 @@ export class BlueTestWorld {
           }
         }
       }
-      this.applyGiantPoseAndStagger(elapsed, pitchDown);
+      this.applyGiantPoseAndStagger(elapsed, pitchDown, giantStareDread);
+    } else if (this.giantActive && this.giantKilledPlayer) {
+      this.applyGiantPoseAndStagger(elapsed, 0.56, 1.0);
     }
 
     // Continuous ambient dread level (0..1)
@@ -2875,63 +2884,36 @@ export class BlueTestWorld {
   }
 
   /**
-   * Drives the unified Giant's eerie head-tracking AND unmistakable violent hit-stagger recoil
-   * (head snaps violently back, torso convulses & recoils backward, arms flail defensively, dark shudder!).
+   * Drives the unified Giant's escalating weeping-angel horror silhouette, crooked broken-neck
+   * tracking, Jacob's Ladder stare-dread seizures, violent hit-stagger recoil, and wrap-around kill lunge!
    */
-  private applyGiantPoseAndStagger(elapsed: number, pitchDown: number): void {
+  private applyGiantPoseAndStagger(elapsed: number, pitchDown: number, stareDread = 0): void {
     const staggerT = THREE.MathUtils.clamp(this.giantStaggerTimer / 2.6, 0, 1);
-    const recoilWave = staggerT > 0 ? Math.sin(Math.pow(staggerT, 0.55) * Math.PI) : 0;
-    const convulse = staggerT > 0 ? Math.sin(elapsed * 28.0) * staggerT : 0;
+    const closeKill = this.giantKilledPlayer ? 1.0 : 0.0;
 
     if (this.giantShaderMat) {
       this.giantShaderMat.uniforms.uStagger.value = staggerT;
+      this.giantShaderMat.uniforms.uAlert.value = Math.max(
+        stareDread,
+        closeKill,
+        THREE.MathUtils.clamp(this.giantAdvanceStep * 0.22, 0, 0.72)
+      );
+      this.giantShaderMat.uniforms.uCloseKill.value = closeKill;
     }
 
     const rig = this.giantRig;
     if (!rig) return;
 
-    // Torso recoils sharply backward & shudders when shot!
-    rig.bodyPivot.rotation.set(
-      -recoilWave * 0.36,
-      Math.PI + convulse * 0.08,
-      this.giantStaggerDir * recoilWave * 0.16
-    );
-    rig.bodyPivot.position.set(
-      convulse * 0.45,
-      -recoilWave * 1.1,
-      -recoilWave * 2.4
-    );
-
-    // Head snaps sharply backward & whips side-to-side on hit; otherwise silently tracks player!
-    if (rig.head) {
-      if (staggerT > 0.01) {
-        rig.head.rotation.set(
-          -pitchDown - recoilWave * 0.72,
-          this.giantCurrentHeadYaw + convulse * 0.28,
-          this.giantStaggerDir * recoilWave * 0.45 + Math.cos(elapsed * 22.0) * 0.16 * staggerT
-        );
-      } else {
-        rig.head.rotation.set(
-          -pitchDown,
-          this.giantCurrentHeadYaw,
-          this.giantHeadTilt
-        );
-      }
-    }
-
-    // Arms hang heavily into the fog at rest, then flail upward/outward in visceral pain when shot!
-    const armSway = Math.sin(elapsed * 0.7) * 0.05;
-    if (rig.armLU) {
-      rig.armLU.rotation.set(-0.55 + recoilWave * 0.65 + armSway, 0.14 + recoilWave * 0.35, 0.08 + recoilWave * 0.28);
-    }
-    if (rig.armLF) {
-      rig.armLF.rotation.set(-0.32 - recoilWave * 0.45, 0, 0);
-    }
-    if (rig.armRU) {
-      rig.armRU.rotation.set(-0.52 + recoilWave * 0.62 - armSway, -0.14 - recoilWave * 0.35, -0.08 - recoilWave * 0.28);
-    }
-    if (rig.armRF) {
-      rig.armRF.rotation.set(-0.30 - recoilWave * 0.42, 0, 0);
-    }
+    animateGiantWatcherStalk(rig, this.giantShaderMat, {
+      elapsed,
+      pitchDown,
+      headYaw: this.giantCurrentHeadYaw,
+      headTilt: this.giantHeadTilt,
+      stareDread,
+      staggerT,
+      staggerDir: this.giantStaggerDir,
+      advanceStep: this.giantAdvanceStep,
+      closeKill,
+    });
   }
 }

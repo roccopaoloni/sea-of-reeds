@@ -9,21 +9,68 @@ export class InputManager {
   public rightMouseDown = false;
   public leftMouseJustClicked = false;
   public isPointerLocked = false;
+  /** When true (active game session), intercepts accidental tab-close / reload shortcuts like Ctrl+W / Ctrl+Shift+W. */
+  public guardUnload = false;
   private targetEl: HTMLElement;
   private lockListeners: Set<(locked: boolean) => void> = new Set();
 
   constructor(targetEl: HTMLElement) {
     this.targetEl = targetEl;
 
+    const BLOCKED_MOD_CODES = new Set([
+      'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyF', 'KeyR', 'KeyQ', 'KeyC', 'KeyT', 'KeyN',
+      'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+    ]);
+
     window.addEventListener('keydown', (e) => {
       // Typing into a field is typing, not playing.
-      if (e.code !== 'Escape' && e.target instanceof HTMLInputElement && e.target.type === 'text') return;
+      const isTextInput =
+        (e.target instanceof HTMLInputElement && e.target.type === 'text') ||
+        e.target instanceof HTMLTextAreaElement;
+      if (e.code !== 'Escape' && isTextInput) return;
+
       if (!this.keys.has(e.code)) {
         this.justPressed.add(e.code);
       }
       this.keys.add(e.code);
-      if (e.code === 'Tab') {
+
+      // Block browser shortcuts that hijack/reload/navigate away during gameplay (Ctrl+S/D/F/R/E/W, Alt+Left, Space, Tab)
+      if (e.code === 'Tab' || e.code === 'F5') {
         e.preventDefault();
+      } else if (this.isPointerLocked || this.guardUnload) {
+        if ((e.ctrlKey || e.metaKey || e.altKey) && BLOCKED_MOD_CODES.has(e.code)) {
+          e.preventDefault();
+        } else if (this.isPointerLocked && (e.code === 'Space' || e.code.startsWith('Arrow'))) {
+          e.preventDefault();
+        }
+      }
+    });
+
+    // Windowed browsers refuse to let JS cancel Ctrl+W / Ctrl+Shift+W directly on keydown;
+    // beforeunload intercepts accidental tab/window closure during active play with a confirmation prompt.
+    window.addEventListener('beforeunload', (e) => {
+      if (this.guardUnload || this.isPointerLocked) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+
+    // In fullscreen mode, Chromium's Keyboard Lock API can trap Ctrl+W / Ctrl+Shift+W completely!
+    document.addEventListener('fullscreenchange', () => {
+      const nav = navigator as Navigator & {
+        keyboard?: { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void };
+      };
+      if (!nav.keyboard) return;
+      if (document.fullscreenElement) {
+        nav.keyboard.lock?.(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyT', 'KeyN', 'ControlLeft', 'ShiftLeft']).catch(() => {
+          /* unsupported or denied */
+        });
+      } else {
+        try {
+          nav.keyboard.unlock?.();
+        } catch {
+          /* ignore */
+        }
       }
     });
 

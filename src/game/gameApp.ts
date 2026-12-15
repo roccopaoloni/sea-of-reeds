@@ -1387,7 +1387,7 @@ export class GameApp {
     }
     if (this.activeArea === 'violet') {
       if (
-        !this.violetWorld.climaxActive ||
+        this.violetWorld.insideCleanCar ||
         this.violetEpilogueSeq ||
         this.violetElevSeq ||
         this.spectating ||
@@ -2653,14 +2653,142 @@ export class GameApp {
       onExpresswayBellow: () => {
         this.audio.playUncleanBellow(3.8);
         this.audio.playSubDrop(1.0, 2.5);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.048);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.72);
+        this.horror.stinger(1.1, 2.2);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.068);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.78);
         this.fpRig.resetAmmo();
         this.fpRig.setPistolDrawn(true);
         this.voice.line('violet_expressway_bellow', true);
       },
       onUncleanCaughtPlayer: () => {
+        this.horror.fleshCrunch(this.playerPos, 1.25);
+        this.horror.stinger(1.2, 2.0);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
         this.finishLocalVioletKill();
+      },
+      onDiscoverBlankHouse: () => {
+        this.horror.holdBreath(4.5);
+        this.audio.playSubDrop(0.55, 1.4);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.24);
+        this.voice.line('violet_city_blank_house', true);
+      },
+      onDiscoverBlankShop: () => {
+        this.audio.playSubDrop(0.48, 1.2);
+        this.voice.line('violet_city_blank_shop', true);
+      },
+      onReadCivicNotice: () => {
+        this.audio.playOneShot('sfx_switch', { volume: 0.34 });
+        if (!this.spectating && this.activeArea === 'violet') {
+          this.ui.showDocument(DOCUMENTS.violet_civic_notice);
+          this.input.exitPointerLock();
+          this.input.clearMouseDelta();
+        }
+      },
+      onBreachBlankFlat: () => {
+        this.horror.huskScreech(new THREE.Vector3(-37.5, 1.3, 1.5), 1.1);
+        this.horror.stinger(1.0, 1.9);
+        this.audio.playSubDrop(0.85, 1.8);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.045);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.68);
+        this.fpRig.setPistolDrawn(true);
+        this.voice.line('violet_city_husk_breach', true);
+      },
+      onEyeLockOn: (pos) => {
+        this.horror.eyeLockOn(pos, 1.0);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.42);
+        this.voice.line('violet_city_eye_alert');
+      },
+      onMilitiaSpot: (pos) => {
+        this.horror.arcCrack(pos, 1.0);
+        this.horror.holdBreath(3.5);
+        this.voice.line('violet_city_militia');
+      },
+      onBlankWallKnock: (pos) => {
+        this.horror.knock(pos, 3, 0.46);
+      },
+      onHuskAttackPlayer: () => {
+        this.horror.huskScreech(this.playerPos, 1.15);
+        this.horror.fleshCrunch(this.playerPos, 0.9);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.06);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.82);
+        this.flashLevel = Math.max(this.flashLevel, 0.45);
+      },
+      onClimaxGuardMauled: (guardNum, pos) => {
+        this.horror.fleshCrunch(pos, 1.2);
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.72, lowpassHz: 2100, maxDuration: 0.42 });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.062);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.66);
+        this.flashLevel = Math.max(this.flashLevel, 0.35);
+        if (guardNum === 2) {
+          this.horror.huskScreech(pos, 1.1);
+        } else if (guardNum === 3) {
+          this.audio.playUncleanBellow(2.2);
+          this.horror.stinger(1.1, 1.8);
+        }
+        this.voice.line(`violet_maul_${guardNum}`, true);
+      },
+      onClimaxSlamImpact: (pos, nearPlayer) => {
+        this.audio.playOneShot('sfx_slam', {
+          volume: nearPlayer ? 0.98 : 0.68,
+          rate: 0.48 + Math.random() * 0.14,
+          lowpassHz: 720,
+          position: pos,
+          refDistance: 6,
+          maxDistance: 55,
+        });
+        this.audio.playSubDrop(nearPlayer ? 0.95 : 0.55, 1.4);
+        this.shakeIntensity = Math.max(this.shakeIntensity, nearPlayer ? 0.072 : 0.028);
+        if (nearPlayer) {
+          this.glitchLevel = Math.max(this.glitchLevel, 0.48);
+          this.audio.playOneShot('sfx_heartbeat', { volume: 0.52, rate: 1.35 });
+        }
+      },
+      onClimaxGuardShot: (pos) => {
+        this.audio.playGunshot(pos);
+      },
+      onHuskShotHit: (pos) => {
+        this.horror.huskScreech(pos, 0.9);
+        this.audio.playWetDrag(0.55, 0.65);
+      },
+      onEyeShutter: (pos) => {
+        this.horror.eyeShutterClick(pos, 0.85);
+      },
+      onEyeShatter: (pos) => {
+        this.horror.eyeShatter(pos, 1.0);
+        this.flashLevel = Math.max(this.flashLevel, 0.28);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.35);
+      },
+      onHuskGurgle: (pos) => {
+        this.horror.huskGurgle(pos, 0.95);
+      },
+      onHuskBlink: (pos) => {
+        this.horror.huskQuantumBlink(pos, 1.0);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.025);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.45);
+      },
+      onSeepWhisper: (pos) => {
+        this.horror.seepWhisper(pos, 0.85);
+      },
+      onSeepGrab: (pos) => {
+        this.horror.seepGrab(pos, 1.05);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.042);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.40);
+        this.pitch = Math.max(-1.2, this.pitch - 0.14);
+      },
+      onMilitiaStep: (pos) => {
+        this.horror.militiaBellStep(pos, 0.95);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.014);
+      },
+      onMilitiaArcShock: (pos) => {
+        this.horror.arcCrack(pos, 1.25);
+        this.horror.stinger(0.85, 1.1);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.058);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.88);
+        this.flashLevel = Math.max(this.flashLevel, 0.65);
+      },
+      onMilitiaRicochet: (pos) => {
+        this.horror.brassRicochet(pos, 1.05);
+        this.flashLevel = Math.max(this.flashLevel, 0.22);
       },
       onReturnTooEarly: () => {
         this.voice.line('green_return_early', true);
@@ -3523,7 +3651,11 @@ export class GameApp {
       return;
     }
 
-    const crouch = this.activeArea !== 'inside' && (this.input.isDown('KeyC') || this.input.isDown('ControlLeft'));
+    // Keep C as the safe browser crouch key; only honor ControlLeft in fullscreen (where Keyboard Lock traps Ctrl+W!)
+    const allowCtrlCrouch = Boolean(document.fullscreenElement);
+    const crouch =
+      this.activeArea !== 'inside' &&
+      (this.input.isDown('KeyC') || (allowCtrlCrouch && this.input.isDown('ControlLeft')));
     const sprint = this.input.isDown('ShiftLeft') && !crouch;
     this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, crouch ? 1 : 0, dt * 10);
 
@@ -3541,7 +3673,8 @@ export class GameApp {
       moveDir.set(-sy * fwd + cy * right, 0, -cy * fwd - sy * right).normalize();
     }
 
-    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? 5.15 : 3.05) * (this.level?.speedScale ?? 1);
+    const violetSlow = this.activeArea === 'violet' ? this.violetWorld.playerSlowFactor : 1;
+    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? 5.15 : 3.05) * (this.level?.speedScale ?? 1) * violetSlow;
     const before = this.playerPos.clone();
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
@@ -3595,8 +3728,9 @@ export class GameApp {
       }
     } else if (this.activeArea === 'violet') {
       // Seamlessly transition between street and X.E.A. lobby through the ajar etched glass doors at Z = -22!
+      // Keep outer Blank City buildings (142 Vesper Row at X < -16 & Mercantile at X > +16) in 'street' zone!
       if (this.violetWorld.currentFloor === 1) {
-        this.violetZone = this.playerPos.z < -22.0 ? 'lobby' : 'street';
+        this.violetZone = this.playerPos.z < -22.0 && Math.abs(this.playerPos.x) < 12.0 ? 'lobby' : 'street';
       } else if (this.violetWorld.currentFloor === 114) {
         this.violetZone = 'floor114';
       } else {
@@ -3742,6 +3876,7 @@ export class GameApp {
     this.ui.updateToast(dt);
 
     const mode = this.ui.getMode();
+    this.input.guardUnload = mode !== 'title' && mode !== 'lobby';
     if (mode !== 'playing') {
       this.input.clearMouseDelta();
     }

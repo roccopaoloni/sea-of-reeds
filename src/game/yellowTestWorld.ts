@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ps1ifyStatic } from '../engine/ps1Materials';
 import { BoxCollider } from './collision';
+import { HollowMilitia, OverwatcherEye, SeepMass } from './canonMonsters';
 import { Crawler } from './crawler';
 import {
   LevelHost, LevelWorld, Placement, Rift, boxCollider, loadProps, propClone, propField, slab, speckle, surface, swatch,
@@ -95,6 +96,9 @@ export class YellowTestWorld extends LevelWorld {
   private stun = 0;
   private floatCam = new THREE.Group();
   private floatLight = new THREE.SpotLight(0xfff0c8, 0, 40, 0.2, 0.5, 1.2);
+  private deckEye: OverwatcherEye;
+  private deckSeep: SeepMass;
+  private safeMilitia: HollowMilitia;
   private cues = new Set<string>();
   private fog = new THREE.FogExp2(0x2a2108, 0.062);
   private hemi = new THREE.HemisphereLight(0xcaa84c, 0x2c2410, 0.42);
@@ -117,10 +121,26 @@ export class YellowTestWorld extends LevelWorld {
     this.crawler.material.uniforms.uBright.value = 2.6;
     this.crawler.group.visible = false;
     this.windowFace = new Crawler(new THREE.Color(0x4a3a10), -30, 0.2, 0.002);
+    this.windowFace.mode = 'peer';
     this.windowFace.material.uniforms.uBright.value = 1.8;
     this.windowFace.group.position.set(-13.2, -2.2, -44.9);
     this.windowFace.group.visible = false;
     this.giant = new Crawler(new THREE.Color(0x3c300f), FLOORS.deck - VOID, 1.15, 0.0075);
+
+    this.deckEye = new OverwatcherEye(
+      [
+        new THREE.Vector3(8, FLOORS.deck + 3.2, -16),
+        new THREE.Vector3(6, FLOORS.deck + 3.4, 8),
+        new THREE.Vector3(-12, FLOORS.deck + 3.2, 14),
+        new THREE.Vector3(-16, FLOORS.deck + 3.6, 36),
+      ],
+      { speed: 2.8, beamLength: 13.5, beamRadius: 2.8 }
+    );
+    this.deckSeep = new SeepMass(new THREE.Color(0x3c300f), { radius: 1.35, armCount: 5, fogDensity: 0.0115 });
+    this.deckSeep.group.position.set(PATH[1][0] - 1.2, FLOORS.deck + 0.04, PATH[1][1] + 0.4);
+    this.safeMilitia = new HollowMilitia();
+    this.safeMilitia.group.position.set(CAB.x, FLOORS.safe, -27.5);
+    this.safeMilitia.group.visible = false;
 
     this.shutter = this.buildOffice();
     this.buildCab();
@@ -128,7 +148,7 @@ export class YellowTestWorld extends LevelWorld {
     this.buildDeck();
     this.setupInteractables();
     ps1ifyStatic(this.scene);
-    this.scene.add(this.crawler.group, this.windowFace.group, this.crawlLamp);
+    this.scene.add(this.crawler.group, this.windowFace.group, this.crawlLamp, this.deckEye.group, this.deckSeep.group, this.safeMilitia.group);
     void this.furnish();
   }
 
@@ -726,6 +746,7 @@ export class YellowTestWorld extends LevelWorld {
     } else if (action === 'gun_taken' && !this.gunTaken) {
       this.gunTaken = true;
       if (this.gunMesh) this.gunMesh.visible = false;
+      this.safeMilitia.group.visible = true;
       h.rig.setStrangeGun(true, 6);
       h.rig.setPistolDrawn(true);
       void h.audio.playOneShot('sfx_clasp', { volume: 0.55 });
@@ -796,6 +817,21 @@ export class YellowTestWorld extends LevelWorld {
       this.objective = this.gunTaken ? 'DOWN AGAIN' : this.safeOpened ? 'TAKE IT' : 'THE SAFE';
       this.readout = 'FL −54';
       if (this.host.player.pos.z > -32.5) this.cue('f54', 'yellow_f54');
+      if (this.safeMilitia.group.visible) {
+        const distM = this.host.player.pos.distanceTo(this.safeMilitia.group.position);
+        const mRes = this.safeMilitia.update(dt, elapsed, this.host.player.pos, distM < 11.5, {
+          camera: this.host.camera,
+          maxChaseDist: 16.0,
+        });
+        if (mRes.stepped) this.host.horror.militiaBellStep(this.safeMilitia.group.position, 0.72);
+        if (mRes.arcShock || distM < 4.5) {
+          this.safeMilitia.group.visible = false;
+          this.host.blackout(0.16);
+          this.host.horror.arcCrack(this.safeMilitia.group.position, 0.95);
+          this.host.glitch(0.65);
+          this.host.shake(0.025);
+        }
+      }
     } else this.updateDeck(dt, elapsed);
   }
 
@@ -1161,6 +1197,20 @@ export class YellowTestWorld extends LevelWorld {
     if (s > 10) this.cue('cam', 'yellow_cam');
     if (s > 23) this.cue('crawler', 'yellow_crawler');
 
+    // Autonomous Overwatcher Eye sweeping the Floor -110 gantry & SeepMass reaching from corner grates
+    const seepRes = this.deckSeep.update(dt, elapsed, p.pos);
+    if (seepRes.whisperTick) h.horror.seepWhisper(this.deckSeep.group.position, 0.75);
+    if (seepRes.justGrabbed) {
+      h.horror.seepGrab(this.deckSeep.group.position, 0.9);
+      h.shake(0.02);
+    }
+    const locked = this.deckEye.update(dt, elapsed, p.pos, { maxDetectDist: 16, canDetect: !this.awake });
+    if (this.deckEye.shutterClick) h.horror.eyeShutterClick(this.deckEye.group.position, 0.7);
+    if (locked) {
+      h.horror.eyeLockOn(this.deckEye.group.position, 0.95);
+      h.glitch(0.45);
+    }
+
     const g = this.giant;
     const st = g.material.uniforms.uStagger;
     st.value = Math.max(0, st.value - dt * 0.6);
@@ -1169,6 +1219,8 @@ export class YellowTestWorld extends LevelWorld {
       const R = 34;
       g.group.position.set(Math.sin(this.giantAngle) * R, y - VOID, 10 + Math.cos(this.giantAngle) * R);
       g.group.rotation.y = this.giantAngle + Math.PI / 2;
+      g.mode = 'crawl';
+      g.aggro = 0.2;
       g.phase += dt * 0.8;
       this.dread = THREE.MathUtils.lerp(this.dread, 0.35 + Math.min(0.3, s / 120), dt);
       if (Math.floor(elapsed / 4.4) !== Math.floor((elapsed - dt) / 4.4)) {
@@ -1197,8 +1249,10 @@ export class YellowTestWorld extends LevelWorld {
       const u = g.material.uniforms;
       if (this.face === 'down') {
         // It has gone under and come up on the far side, with its face across the walkway
+        g.mode = 'peer';
+        g.lunge = THREE.MathUtils.smoothstep(this.faceT, 6.2, 8.4) * 0.7;
         const head = this.faceAt() ?? g.group.position.clone();
-        g.headPitch = THREE.MathUtils.damp(g.headPitch, 0.1 - Math.min(0.32, this.faceT * 0.07), 3, dt);
+        g.headPitch = THREE.MathUtils.damp(g.headPitch, -0.08 - Math.min(0.28, this.faceT * 0.06), 3, dt);
         const drop = THREE.MathUtils.smoothstep(this.faceT, 0.2, 1.1);
         const off = g.group.position.clone().sub(head);
         const at = new THREE.Vector3(PATH[3][0], y + 2.7 + (1 - drop) * 10, FACE_Z + 1.5 - Math.min(2, this.faceT * 0.3)).add(off);
@@ -1206,6 +1260,7 @@ export class YellowTestWorld extends LevelWorld {
         g.group.position.lerp(at, Math.min(1, dt * 7));
         (u.uKey.value as THREE.Vector3).set(0.5, -0.1, -0.8);
         u.uBright.value = 2.8;
+        u.uCloseKill.value = THREE.MathUtils.smoothstep(this.faceT, 0.3, 1.2) * 0.85;
         if (this.faceT >= 1.05 && this.faceT - dt < 1.05) {
           h.shake(0.07);
           h.glitch(0.5);
@@ -1216,8 +1271,12 @@ export class YellowTestWorld extends LevelWorld {
         // It will not wait for ever, and neither should anybody who has no bullets left
         if (this.faceT > 8.5) this.lift();
       } else {
+        g.mode = 'crawl';
+        g.lunge = 0;
+        g.aggro = 1.0;
         g.headPitch = THREE.MathUtils.damp(g.headPitch, 0, 2, dt);
         u.uBright.value = THREE.MathUtils.damp(u.uBright.value, 1, 1.2, dt);
+        u.uCloseKill.value = THREE.MathUtils.damp(u.uCloseKill.value, 0, 2, dt);
         if (this.face === 'gone' && this.faceT < 1.6) beside.set(PATH[3][0] + 9, y - VOID + 41, FACE_Z + 15);
         g.group.position.lerp(beside, Math.min(1, dt * (this.face === 'gone' && this.faceT < 1.6 ? 2.4 : this.stun > 0 ? 0.4 : 1.9)));
       }

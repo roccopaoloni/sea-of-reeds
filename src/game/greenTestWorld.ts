@@ -8,6 +8,7 @@ import { batchStatic } from '../engine/batchStatic';
 import { ps1ifyStatic } from '../engine/ps1Materials';
 import { GreenActionType, GreenWorldSnapshot } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
+import { HollowMilitia, SeepMass } from './canonMonsters';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures } from './ps1Textures';
 import {
@@ -20,6 +21,7 @@ import {
   loadUncleanGiantProto,
   loadWatcherHorrorProto,
 } from './horrorModels';
+import { animateGiantCrawl } from './giantAnimator';
 
 export type GreenZone = 'exterior' | 'cellar' | 'bunker' | 'house1' | 'house2';
 
@@ -211,6 +213,8 @@ export class GreenTestWorld {
   private bunkerTetherDrop: THREE.Mesh | null = null;
   private tunnelPeeringFigure: THREE.Group;
   private tunnelVoidLight: THREE.PointLight;
+  private bunkerSeep: SeepMass;
+  private farmlandMilitia: HollowMilitia;
   private tunnelFigureTimer = -1;
   private tunnelFigureWithdrawing = false;
 
@@ -305,6 +309,17 @@ export class GreenTestWorld {
     this.build300StaringCrowd();
     this.crowdGroup.visible = false;
     this.scene.add(this.crowdGroup);
+
+    // Canon Green Test extra horrors:
+    // 1) Living SeepMass oozing from the bunker's Lifeweb/Ethernet socket ("something seeped through it")
+    this.bunkerSeep = new SeepMass(this.bunkerFogColor, { radius: 0.72, armCount: 3, fogDensity: 0.022 });
+    this.bunkerSeep.group.position.set(21.1, GREEN_BUNKER_Y + 0.05, -11.75);
+    this.scene.add(this.bunkerSeep.group);
+
+    // 2) Distant Blessed Militia sentinel watching from the green farmland mist (vanishes when approached!)
+    this.farmlandMilitia = new HollowMilitia();
+    this.farmlandMilitia.group.position.set(-28.0, greenTerrainHeight(-28.0, -34.0), -34.0);
+    this.scene.add(this.farmlandMilitia.group);
 
     this.setupColliders();
     this.setupInteractables();
@@ -1172,10 +1187,13 @@ export class GreenTestWorld {
     c.group.visible = show > 0.01;
     this.faceLight.intensity = 9 * show;
     if (!c.group.visible) return;
+    c.mode = 'peer';
+    c.lunge = go;
     c.headYaw = Math.sin(elapsed * 0.5) * 0.22 * (1 - go);
-    c.headPitch = 0.16 + Math.sin(elapsed * 0.83) * 0.06;
+    c.headPitch = -0.16 - Math.sin(elapsed * 0.83) * 0.06;
     c.rear = 0;
-    c.material.uniforms.uAlert.value = 0.35 + go * 0.65;
+    c.material.uniforms.uAlert.value = 0.45 + go * 0.55;
+    c.material.uniforms.uCloseKill.value = go;
     c.group.rotation.y = Math.PI;
     c.update(elapsed);
     const head = c.rig?.head;
@@ -2078,6 +2096,19 @@ export class GreenTestWorld {
       piv.obj.rotation[piv.axis] += piv.current;
     }
 
+    // Update Bunker Lifeweb SeepMass & Farmland Blessed Militia Watcher
+    if (zone === 'bunker') {
+      const sRes = this.bunkerSeep.update(dt, elapsed, playerPos);
+      if (sRes.proximity > 0.25) dreadBoost = Math.max(dreadBoost, sRes.proximity * 0.45);
+    }
+    if (zone === 'exterior' && this.farmlandMilitia.group.visible) {
+      const mRes = this.farmlandMilitia.update(dt, elapsed, playerPos, false, { camera, maxChaseDist: 0 });
+      if (mRes.distance < 34) dreadBoost = Math.max(dreadBoost, THREE.MathUtils.clamp(1 - mRes.distance / 34, 0.15, 0.55));
+      if (mRes.distance < 14.5) {
+        this.farmlandMilitia.group.visible = false;
+      }
+    }
+
     // 6. Gently swaying broken cellar light fixtures
     if (this.cellarLamp1) {
       this.cellarLamp1.position.x = this.cellarLamp1BaseX + Math.sin(elapsed * 1.15) * 0.06;
@@ -2233,9 +2264,6 @@ export class GreenTestWorld {
         const speedMul = isHunter ? 1.75 : 1.0;
         const crawlPhase = elapsed * rig.speed * speedMul + rig.phaseOffset;
 
-        // Asymmetric heavy weight-shifting reach -> slam -> heave pull!
-        const reachL = Math.sin(crawlPhase);
-        const reachR = Math.sin(crawlPhase + Math.PI);
         const heave = Math.max(0, Math.cos(crawlPhase * 2.0));
 
         if (isHunter) {
@@ -2278,52 +2306,27 @@ export class GreenTestWorld {
           rig.curYaw += yDiff * Math.min(1, dt * 2.0);
         }
 
-        const curY = greenTerrainHeight(rig.curX, rig.curZ) - 0.45 + heave * 0.55;
+        const curY = greenTerrainHeight(rig.curX, rig.curZ) - 0.55 + heave * 0.62;
         rig.root.position.set(rig.curX, curY, rig.curZ);
-        rig.root.rotation.set(
-          (isHunter ? 0.08 : 0.02) + heave * 0.06,
-          rig.curYaw,
-          reachL * 0.085 // heavy asymmetrical shoulder roll as each arm plants & drags!
-        );
+        rig.root.rotation.set(0, rig.curYaw, 0);
 
-        // Seamless hierarchically-attached 3-segment elastic crawl & lunge arms!
-        const lLift = Math.max(0, reachL);
-        const rLift = Math.max(0, reachR);
-        const lungeBonus = isHunter ? 0.55 : 0.0;
-        if (rig.armLU) {
-          rig.armLU.rotation.x = 0.18 * lLift - 0.28 * (1.0 - lLift) - lungeBonus * 0.25;
-          rig.armLU.rotation.y = 0.18 * reachL;
-          rig.armLU.scale.set(1, 1, 1.0 + lLift * 0.42 + lungeBonus * 0.38);
-        }
-        if (rig.armLF) {
-          rig.armLF.rotation.x = -0.32 * (1.0 - lLift) - 0.12;
-          rig.armLF.scale.set(1, 1, 0.92 + lLift * 0.65 + lungeBonus * 0.45);
-        }
-        if (rig.armRU) {
-          rig.armRU.rotation.x = 0.18 * rLift - 0.28 * (1.0 - rLift) - lungeBonus * 0.25;
-          rig.armRU.rotation.y = -0.18 * reachR;
-          rig.armRU.scale.set(1, 1, 1.0 + rLift * 0.42 + lungeBonus * 0.38);
-        }
-        if (rig.armRF) {
-          rig.armRF.rotation.x = -0.32 * (1.0 - rLift) - 0.12;
-          rig.armRF.scale.set(1, 1, 0.92 + rLift * 0.65 + lungeBonus * 0.45);
-        }
+        const staggerNorm = i === 0 ? THREE.MathUtils.clamp(this.uncleanStaggerTimer / 1.8, 0, 1) : 0;
+        const alertTurn = i === 0 ? -this.uncleanAlertLook * 0.85 : 0.0;
+        const headYawTarget = isHunter ? 0 : Math.sin(crawlPhase * 0.45) * 0.22 + alertTurn;
+        const headPitchTarget = isHunter ? -0.22 : -0.10 + heave * 0.08;
 
-        if (rig.head) {
-          if (this.uncleanStaggerTimer > 0 && i === 0) {
-            rig.head.rotation.set(-0.38, Math.sin(elapsed * 18) * 0.22, Math.cos(elapsed * 15) * 0.18);
-          } else if (isHunter) {
-            rig.head.rotation.set(0.18 + Math.sin(elapsed * 5.0) * 0.06, 0, Math.sin(elapsed * 3.4) * 0.14);
-          } else {
-            // If player shines light or stands up on steps, the closer giant whips its blank head sharply toward the house!
-            const alertTurn = i === 0 ? -this.uncleanAlertLook * 0.85 : 0.0;
-            rig.head.rotation.set(
-              0.08 + heave * 0.08,
-              Math.sin(crawlPhase * 0.45) * 0.22 + alertTurn,
-              Math.sin(crawlPhase * 0.7) * 0.08
-            );
-          }
-        }
+        // Full 14-bone biomechanical weighted crawl (reach -> slam -> claw-dig -> heave drag!)
+        animateGiantCrawl(rig.rig, this.uncleanMistMat, {
+          elapsed,
+          phase: crawlPhase,
+          aggro: isHunter ? 1.0 : this.uncleanAlertLook * 0.65,
+          rear: isHunter ? 0.22 : 0.0,
+          staggerT: staggerNorm,
+          headYaw: headYawTarget,
+          headPitch: headPitchTarget,
+          elasticStretch: isHunter ? 0.62 : 0.44,
+          seed: 3.1 + i * 2.7,
+        });
       }
 
       if (noisy && !this.uncleanHunting) {

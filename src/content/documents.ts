@@ -81,4 +81,16 @@ export const DOCUMENTS = {
     ],
     back: 'It is not water.\nIt is not tears.\n\nIt is what was left of the first one who was forgiven.',
   },
+
+  violet_civic_notice: {
+    style: 'print',
+    title: 'SITUATION X-550 · LOCKDOWN',
+    date: 'CITY OF HIS WORD · 1953',
+    front: [
+      'By decree of Clear-10 Staff: the City of His Word is placed on full lockdown. All travel is denied.',
+      'Authorized Holy Union citizens report to the nearest Sky Platform for evacuation to Star Eye Eden.',
+      'Do not enter unmarked residences. The Eyes remain active to watch over those who stay behind.',
+    ],
+    back: 'we walked inside three houses on vesper row to hide\nthere were no doors on the inside\njust white walls shaped like rooms',
+  },
 } satisfies Record<string, GameDocument>;

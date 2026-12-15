@@ -157,6 +157,10 @@ export interface GreenWorldSnapshot {
 export type VioletActionType =
   | 'wipe_dirty_car'
   | 'inspect_dirty_car'
+  | 'inspect_blank_house'
+  | 'inspect_blank_shop'
+  | 'inspect_civic_notice'
+  | 'breach_blank_flat'
   | 'enter_clean_car'
   | 'inspect_dashboard'
   | 'escort_arrived'

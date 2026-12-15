@@ -519,4 +519,401 @@ export class HorrorAudio {
     }
     this.noiseBurst(o, t, 0.8, 0.6, 'lowpass', 900, 140, 0.9);
   }
+
+  /** Visceral wet mauling / impact crunch + snapping bone + brief radio-squelch distortion. */
+  public fleshCrunch(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.95 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Heavy sub-bass thump of colossal impact
+    const sub = ctx.createOscillator();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(118, t);
+    sub.frequency.exponentialRampToValueAtTime(28, t + 0.42);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.95, t + 0.015);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+    sub.connect(sg);
+    sg.connect(o);
+    sub.start(t);
+    sub.stop(t + 0.58);
+    // Wet tearing bursts + snapping crack
+    this.noiseBurst(o, t, 0.14, 0.95, 'bandpass', 1800, 420, 1.1);
+    this.noiseBurst(o, t + 0.08, 0.36, 0.72, 'lowpass', 950, 180, 0.85);
+    this.noiseBurst(o, t + 0.22, 0.28, 0.55, 'bandpass', 1100, 260, 1.4);
+  }
+
+  /** Overwatcher Eye optical lock-on: eerie Faithful OS angelic-tritone chime + rising iris servo scream. */
+  public eyeLockOn(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.48 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Chilling Faithful OS broadcast bell triad decaying into a sinister tritone
+    for (const [freq, delay, det] of [
+      [1046.5, 0.0, 0],
+      [1318.5, 0.08, -7],
+      [740.0, 0.17, 11], // sinister F# tritone!
+      [1480.0, 0.25, -14],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t + delay);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.96, t + delay + 0.92);
+      osc.detune.value = det;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t + delay);
+      g.gain.linearRampToValueAtTime(0.24, t + delay + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + delay + 0.95);
+      osc.connect(g);
+      g.connect(o);
+      osc.start(t + delay);
+      osc.stop(t + delay + 0.98);
+    }
+    // Mechanical aperture snap + rising bio-optical servo whine
+    this.noiseBurst(o, t, 0.045, 0.72, 'highpass', 3200, 1400, 1.8);
+    const servo = ctx.createOscillator();
+    servo.type = 'sawtooth';
+    servo.frequency.setValueAtTime(290, t);
+    servo.frequency.exponentialRampToValueAtTime(1720, t + 0.48);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1320;
+    bp.Q.value = 3.8;
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, t);
+    sg.gain.linearRampToValueAtTime(0.22, t + 0.05);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.56);
+    servo.connect(bp);
+    bp.connect(sg);
+    sg.connect(o);
+    servo.start(t);
+    servo.stop(t + 0.6);
+  }
+
+  /** Mechanical brass camera aperture shutter snap on Overwatcher Eye focus shift. */
+  public eyeShutterClick(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.36 * power, pos);
+    if (!o) return;
+    const t = this.audio.getContext()!.currentTime;
+    this.noiseBurst(o, t, 0.032, 0.85, 'bandpass', 3400, 1800, 2.4);
+    this.noiseBurst(o, t + 0.042, 0.028, 0.65, 'bandpass', 2600, 1100, 2.0);
+  }
+
+  /** Shattering thick optical lens glass + sparking short-circuit + dying gyro spool-down when Eye is shot. */
+  public eyeShatter(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.72 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Glass shatter shards
+    for (let i = 0; i < 6; i++) {
+      this.noiseBurst(o, t + i * 0.028, 0.075, 0.65 - i * 0.06, 'highpass', 3800 + Math.random() * 2600, 1900, 1.5);
+    }
+    // Dying gyro motor spool-down
+    const motor = ctx.createOscillator();
+    motor.type = 'sawtooth';
+    motor.frequency.setValueAtTime(840, t);
+    motor.frequency.exponentialRampToValueAtTime(64, t + 1.15);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1400;
+    const mg = ctx.createGain();
+    mg.gain.setValueAtTime(0.34, t);
+    mg.gain.exponentialRampToValueAtTime(0.001, t + 1.18);
+    motor.connect(lp);
+    lp.connect(mg);
+    mg.connect(o);
+    motor.start(t);
+    motor.stop(t + 1.2);
+  }
+
+  /** Breached Tears-Husk wet choking shriek: waveshaped vocal tear + cracked rubber mask rasp. */
+  public huskScreech(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.66 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    const sh = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) curve[i] = Math.tanh(((i / 128) - 1) * 5.2);
+    sh.curve = curve;
+    sh.connect(o);
+
+    for (const [f0, f1, f2] of [
+      [390, 1290, 260],
+      [615, 960, 410],
+      [195, 540, 130],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + 0.22);
+      osc.frequency.exponentialRampToValueAtTime(f2, t + 1.05);
+      // Violent vocal-cord vibrato tremor
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 27 + Math.random() * 9;
+      const vg = ctx.createGain();
+      vg.gain.value = 38;
+      vib.connect(vg);
+      vg.connect(osc.detune);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1150, t);
+      bp.frequency.exponentialRampToValueAtTime(620, t + 1.05);
+      bp.Q.value = 2.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.28, t + 0.035);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.10);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(sh);
+      osc.start(t);
+      vib.start(t);
+      osc.stop(t + 1.14);
+      vib.stop(t + 1.14);
+    }
+    this.noiseBurst(o, t, 0.85, 0.65, 'bandpass', 1850, 480, 1.6);
+  }
+
+  /** Tears-Husk ragged drowning breath rattling inside cracked rubber breathing mask + neck-bone crack! */
+  public huskGurgle(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.55 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Wet rubber-mask inhalation wheeze
+    this.noiseBurst(o, t, 0.62, 0.44, 'bandpass', 580, 1450, 3.2);
+    this.noiseBurst(o, t + 0.42, 0.55, 0.36, 'bandpass', 1100, 360, 2.8);
+    // Wet fluid bubbles rattling in throat
+    for (let i = 0; i < 6; i++) {
+      const tt = t + 0.08 + i * 0.085 + Math.random() * 0.03;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(125 + Math.random() * 95, tt);
+      osc.frequency.exponentialRampToValueAtTime(340 + Math.random() * 220, tt + 0.065);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, tt);
+      g.gain.linearRampToValueAtTime(0.24, tt + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, tt + 0.08);
+      osc.connect(g);
+      g.connect(o);
+      osc.start(tt);
+      osc.stop(tt + 0.09);
+    }
+    // Dry cervical bone crack during head seizure!
+    this.noiseBurst(o, t + 0.14, 0.038, 0.82, 'bandpass', 2400, 750, 2.2);
+  }
+
+  /** Tears-Husk quantum restructuring blink-lunge ("molecules detach and reattach"): static tear + vacuum pop! */
+  public huskQuantumBlink(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.62 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Harsh quantum static rip
+    this.noiseBurst(o, t, 0.18, 0.95, 'highpass', 2200, 680, 1.1);
+    this.noiseBurst(o, t + 0.07, 0.12, 0.78, 'bandpass', 4200, 1200, 2.2);
+    // Sub-bass air-displacement thump as flesh snaps back into space
+    const pop = ctx.createOscillator();
+    pop.type = 'triangle';
+    pop.frequency.setValueAtTime(190, t + 0.04);
+    pop.frequency.exponentialRampToValueAtTime(34, t + 0.28);
+    const pg = ctx.createGain();
+    pg.gain.setValueAtTime(0.001, t + 0.04);
+    pg.gain.linearRampToValueAtTime(0.75, t + 0.055);
+    pg.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+    pop.connect(pg);
+    pg.connect(o);
+    pop.start(t + 0.04);
+    pop.stop(t + 0.34);
+  }
+
+  /** SeepMass churning tar bubbles + faint muffled drowning chorus whispering from inside the brown sludge. */
+  public seepWhisper(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.52 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Wet viscous tar-bubble pops
+    for (let i = 0; i < 5; i++) {
+      const tt = t + i * 0.14 + Math.random() * 0.07;
+      const b = ctx.createOscillator();
+      b.type = 'sine';
+      b.frequency.setValueAtTime(68 + Math.random() * 55, tt);
+      b.frequency.exponentialRampToValueAtTime(210 + Math.random() * 140, tt + 0.09);
+      const bg = ctx.createGain();
+      bg.gain.setValueAtTime(0.0001, tt);
+      bg.gain.linearRampToValueAtTime(0.22, tt + 0.018);
+      bg.gain.exponentialRampToValueAtTime(0.0001, tt + 0.11);
+      b.connect(bg);
+      bg.connect(o);
+      b.start(tt);
+      b.stop(tt + 0.12);
+    }
+    // Muffled absorbed human chorus groaning through liquid formants
+    for (const [f, formant] of [
+      [138, 480],
+      [174, 720],
+      [207, 980],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.linearRampToValueAtTime(f * 0.91, t + 1.15);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = formant;
+      bp.Q.value = 5.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.25);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(o);
+      osc.start(t);
+      osc.stop(t + 1.28);
+    }
+    this.noiseBurst(o, t + 0.05, 0.95, 0.32, 'lowpass', 640, 220, 1.4);
+  }
+
+  /** SeepMass ankle-snare latch: visceral wet suction grab + heavy sub-bass downward pull! */
+  public seepGrab(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.84 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(92, t);
+    sub.frequency.exponentialRampToValueAtTime(32, t + 0.55);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.82, t + 0.03);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.62);
+    sub.connect(sg);
+    sg.connect(o);
+    sub.start(t);
+    sub.stop(t + 0.65);
+    this.noiseBurst(o, t, 0.34, 0.85, 'bandpass', 420, 1380, 2.2);
+    this.noiseBurst(o, t + 0.14, 0.45, 0.65, 'lowpass', 980, 180, 1.1);
+  }
+
+  /** Hollow Militia heavy stop-motion boot thud + distant tarnished bronze cathedral bell resonance + chain clink! */
+  public militiaBellStep(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.58 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Heavy liturgical boot stomp
+    const thud = ctx.createOscillator();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(108, t);
+    thud.frequency.exponentialRampToValueAtTime(34, t + 0.22);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.001, t);
+    tg.gain.linearRampToValueAtTime(0.72, t + 0.01);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    thud.connect(tg);
+    tg.connect(o);
+    thud.start(t);
+    thud.stop(t + 0.28);
+    // Tarnished bronze bell inharmonic partials (cathedral dread)
+    const root = 212 + Math.random() * 14;
+    for (const [mul, amp, dur] of [
+      [1.0, 0.16, 1.45],
+      [2.02, 0.10, 1.05],
+      [2.76, 0.08, 0.82],
+      [4.07, 0.05, 0.55],
+    ] as const) {
+      const bell = ctx.createOscillator();
+      bell.type = 'sine';
+      bell.frequency.value = root * mul;
+      const bg = ctx.createGain();
+      bg.gain.setValueAtTime(0.0001, t);
+      bg.gain.linearRampToValueAtTime(amp, t + 0.012);
+      bg.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      bell.connect(bg);
+      bg.connect(o);
+      bell.start(t);
+      bell.stop(t + dur + 0.05);
+    }
+    // Faint swinging censer chain clink
+    this.noiseBurst(o, t + 0.06, 0.07, 0.26, 'highpass', 4200, 2600, 2.2);
+  }
+
+  /** Bullet ricochet ping off Hollow Militia's hammered-brass funerary death-mask! */
+  public brassRicochet(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.68 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    for (const [f0, f1, amp] of [
+      [2180, 1920, 0.34],
+      [3520, 3190, 0.24],
+      [5180, 2600, 0.18],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + 0.42);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(amp, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.48);
+      osc.connect(g);
+      g.connect(o);
+      osc.start(t);
+      osc.stop(t + 0.52);
+    }
+    this.noiseBurst(o, t, 0.08, 0.72, 'highpass', 3000, 1400, 1.5);
+  }
+
+  /** Hollow Militia magnetic-rail arc lance discharge crackle + reversed detuned liturgical baritone chord! */
+  public arcCrack(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.58 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Jacob's-ladder high-voltage lightning snaps
+    for (let i = 0; i < 6; i++) {
+      this.noiseBurst(o, t + i * 0.038, 0.065, 0.78, 'highpass', 2400 + i * 380, 950, 1.4);
+    }
+    // 60Hz/120Hz violent rail-transformer buzz
+    const hum = ctx.createOscillator();
+    hum.type = 'sawtooth';
+    hum.frequency.setValueAtTime(120, t);
+    hum.frequency.linearRampToValueAtTime(58, t + 0.52);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.28, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+    hum.connect(g);
+    g.connect(o);
+    hum.start(t);
+    hum.stop(t + 0.58);
+    // Swelling ominous liturgical tritone baritone chord (swells IN like backwards tape!)
+    for (const f of [110, 155.56, 220]) {
+      const ch = ctx.createOscillator();
+      ch.type = 'sawtooth';
+      ch.frequency.value = f;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 540;
+      bp.Q.value = 4.2;
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, t);
+      cg.gain.exponentialRampToValueAtTime(0.16, t + 0.36);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.72);
+      ch.connect(bp);
+      bp.connect(cg);
+      cg.connect(o);
+      ch.start(t);
+      ch.stop(t + 0.76);
+    }
+  }
 }

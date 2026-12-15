@@ -27,6 +27,16 @@ class Field:
         ax = [self.lo[i] + np.arange(n[i], dtype=np.float32) * res for i in range(3)]
         self.X, self.Y, self.Z = np.meshgrid(*ax, indexing='ij')
         self.d = np.full(self.X.shape, 1e3, dtype=np.float32)
+        self.dark_d = np.full(self.X.shape, 1e3, dtype=np.float32)
+
+    def mark_dark(self, d):
+        """Record an anatomical hollow (eye socket, screaming mouth, deep gash) for abyssal vertex darkening."""
+        self.dark_d = np.minimum(self.dark_d, d)
+        return self
+
+    def sample_dark(self, pts):
+        """Trilinear sample of the dark-hollow field at points (N, 3)."""
+        return self._sample_grid(self.dark_d, pts)
 
     # -- primitives (return distance arrays) --
     def ellipsoid(self, c, r, rot_x=0.0, rot_y=0.0, rot_z=0.0):
@@ -91,8 +101,8 @@ class Field:
         self.d = self.d + acc * (amp / 5.0)
         return self
 
-    def press_face(self, c, normal, size, k=None, scream=1.0, roll=0.0):
-        """Push a human face out from under the skin at c, looking along normal."""
+    def press_face(self, c, normal, size, k=None, scream=1.0, roll=0.0, relief=1.0):
+        """Push an agonised, unmistakable human face out from under taut skin at c, looking along normal."""
         n = np.array(normal, dtype=np.float32)
         n /= np.linalg.norm(n)
         up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
@@ -104,15 +114,15 @@ class Field:
         cr, sr = math.cos(roll), math.sin(roll)
         r, u = r * cr + u * sr, u * cr - r * sr
         s = size
-        k = 0.22 * s if k is None else k
+        k = 0.26 * s if k is None else k
 
         def at(x, y, z):
-            return np.array(c, dtype=np.float32) + (r * x + u * y + n * z) * s
+            return np.array(c, dtype=np.float32) + (r * x + u * y + n * z * relief) * s
 
         px, py, pz = self.X - c[0], self.Y - c[1], self.Z - c[2]
         lx = (px * r[0] + py * r[1] + pz * r[2]) / s
         ly = (px * u[0] + py * u[1] + pz * u[2]) / s
-        lz = (px * n[0] + py * n[1] + pz * n[2]) / s
+        lz = (px * n[0] + py * n[1] + pz * n[2]) / (s * max(relief, 0.25))
 
         def el(cx, cy, cz, a, b, d):
             x, y, z = lx - cx, ly - cy, lz - cz
@@ -120,20 +130,64 @@ class Field:
             k1 = np.sqrt((x / a ** 2) ** 2 + (y / b ** 2) ** 2 + (z / d ** 2) ** 2)
             return k0 * (k0 - 1.0) / np.maximum(k1, 1e-6) * s
 
-        self.add(el(0, 0.06, 0.05, 0.42, 0.60, 0.44), k)
-        self.add(self.capsule(at(0, 0.22, 0.46), at(0, -0.02, 0.56), 0.05 * s, 0.085 * s), 0.10 * s)
-        self.add(el(0, 0.27, 0.36, 0.33, 0.075, 0.14), 0.10 * s)
+        # Solid stretched-skin facial mask pushing cleanly forward from the body surface
+        self.add(el(0, 0.06, 0.05, 0.42, 0.58, 0.44), k)
+        # Elongated screaming jaw & chin pushing taut skin outward
+        self.add(el(0, -0.34, 0.14, 0.25, 0.28, 0.30), 0.16 * s)
+        # Prominent forehead / brow ridge & clear human nose bridge
+        self.add(el(0, 0.29, 0.34, 0.34, 0.085, 0.16), 0.08 * s)
+        self.add(self.capsule(at(0, 0.24, 0.42), at(0, -0.02, 0.56), 0.052 * s, 0.082 * s), 0.07 * s)
+        # Clear human eye sockets + high cheekbones
         for sx in (-1, 1):
-            self.cut(el(sx * 0.165, 0.14, 0.50, 0.115, 0.095, 0.17), 0.07 * s)
-            self.add(el(sx * 0.25, -0.05, 0.30, 0.11, 0.12, 0.12), 0.09 * s)
-        self.cut(el(0, -0.30 - 0.05 * scream, 0.44, 0.115, 0.07 + 0.15 * scream, 0.26), 0.06 * s)
+            self.add(el(sx * 0.25, -0.02, 0.32, 0.12, 0.11, 0.15), 0.08 * s)
+            # Shallow crisp orbital depression (never punches holes through the torso!)
+            self.cut(el(sx * 0.165, 0.14, 0.50, 0.115, 0.092, 0.16), 0.045 * s)
+            self.mark_dark(el(sx * 0.165, 0.14, 0.40, 0.135, 0.105, 0.19))
+        # Unmistakable wide-open O-shaped screaming mouth
+        my = -0.28 - 0.04 * scream
+        self.cut(el(0, my, 0.48, 0.125, 0.095 + 0.13 * scream, 0.21), 0.045 * s)
+        self.mark_dark(el(0, my, 0.36, 0.145, 0.115 + 0.15 * scream, 0.24))
+        return self
+
+    def press_hand(self, c, normal, size, roll=0.0, splay=1.0):
+        """Push a desperate 5-fingered human hand outward from under the skin at c."""
+        n = np.array(normal, dtype=np.float32)
+        n /= np.linalg.norm(n)
+        up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        if abs(float(n @ up)) > 0.92:
+            up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        r = np.cross(up, n)
+        r /= np.linalg.norm(r)
+        u = np.cross(n, r)
+        cr, sr = math.cos(roll), math.sin(roll)
+        r, u = r * cr + u * sr, u * cr - r * sr
+        s = size
+
+        def at(x, y, z):
+            return np.array(c, dtype=np.float32) + (r * x + u * y + n * z) * s
+
+        # Palm pushing taut skin out
+        self.add(self.capsule(at(0, -0.25, -0.10), at(0, 0.10, 0.22), 0.18 * s, 0.22 * s), 0.22 * s)
+        # Five bony fingers tenting the skin desperately
+        fingers = [
+            (-0.34, -0.02, -0.56 * splay, 0.22, 0.42),
+            (-0.18, 0.14, -0.28 * splay, 0.62, 0.50),
+            (-0.02, 0.18, -0.02 * splay, 0.72, 0.54),
+            (0.14, 0.14, 0.24 * splay, 0.64, 0.48),
+            (0.28, 0.08, 0.44 * splay, 0.48, 0.40),
+        ]
+        for bx, by, tx, ty, push in fingers:
+            mx, my = (bx + tx) * 0.5, (by + ty) * 0.5
+            self.add(self.chain(
+                [at(bx, by, 0.12), at(mx, my, push * 0.72), at(tx, ty, push)],
+                [0.068 * s, 0.056 * s, 0.044 * s], 0.04 * s
+            ), 0.11 * s)
         return self
 
     # -- output --
-    def sample(self, pts):
-        """Trilinear sample of the field at points (N, 3)."""
+    def _sample_grid(self, grid_arr, pts):
         g = (pts - self.lo) / self.res
-        mx = np.array(self.d.shape) - 2
+        mx = np.array(grid_arr.shape) - 2
         i = np.clip(np.floor(g).astype(int), 0, mx)
         f = np.clip(g - i, 0, 1)
         out = np.zeros(len(pts), dtype=np.float32)
@@ -142,12 +196,16 @@ class Field:
                 for dz in (0, 1):
                     w = ((f[:, 0] if dx else 1 - f[:, 0]) * (f[:, 1] if dy else 1 - f[:, 1])
                          * (f[:, 2] if dz else 1 - f[:, 2]))
-                    out += w * self.d[i[:, 0] + dx, i[:, 1] + dy, i[:, 2] + dz]
+                    out += w * grid_arr[i[:, 0] + dx, i[:, 1] + dy, i[:, 2] + dz]
         return out
 
+    def sample(self, pts):
+        """Trilinear sample of the field at points (N, 3)."""
+        return self._sample_grid(self.d, pts)
+
     def to_object(self, name, tris, mat, col, loc=(0, 0, 0), uv_scale=1.0, smooth=True, tint=None,
-                  ao_dist=None, ao_strength=1.0):
-        """Polygonise, decimate to `tris`, box-project UVs, bake occlusion x tint(points) into Col."""
+                  ao_dist=None, ao_strength=1.0, uv_mode='box', cavity_boost=0.0, dark_strength=0.0):
+        """Polygonise, decimate to `tris`, project UVs, bake occlusion + cavity + hollows x tint into Col."""
         # Keep the field small away from the surface so the grid stays a sane level set
         band = np.clip(self.d, -self.res * 40, self.res * 40)
         grid = openvdb.FloatGrid(float(self.res * 40))
@@ -175,16 +233,27 @@ class Field:
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         uv = bm.loops.layers.uv.new('UVMap')
         for f in bm.faces:
-            n = f.normal
-            ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
-            for lp in f.loops:
-                p = lp.vert.co
-                if az >= ax and az >= ay:
-                    lp[uv].uv = (p.x * uv_scale, p.y * uv_scale)
-                elif ax >= ay:
-                    lp[uv].uv = (p.y * uv_scale, p.z * uv_scale)
-                else:
-                    lp[uv].uv = (p.x * uv_scale, p.z * uv_scale)
+            if uv_mode == 'cylindrical_z':
+                for lp in f.loops:
+                    p = lp.vert.co
+                    ang = math.atan2(p.x, p.y) / (2.0 * math.pi)
+                    lp[uv].uv = (ang * 6.0 * uv_scale, p.z * uv_scale)
+            elif uv_mode == 'cylindrical_y':
+                for lp in f.loops:
+                    p = lp.vert.co
+                    ang = math.atan2(p.x, p.z) / (2.0 * math.pi)
+                    lp[uv].uv = (ang * 4.0 * uv_scale, p.y * uv_scale)
+            else:
+                n = f.normal
+                ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+                for lp in f.loops:
+                    p = lp.vert.co
+                    if az >= ax and az >= ay:
+                        lp[uv].uv = (p.x * uv_scale, p.y * uv_scale)
+                    elif ax >= ay:
+                        lp[uv].uv = (p.y * uv_scale, p.z * uv_scale)
+                    else:
+                        lp[uv].uv = (p.x * uv_scale, p.z * uv_scale)
         bm.to_mesh(low)
         bm.free()
 
@@ -193,11 +262,23 @@ class Field:
         no = np.array([v.normal[:] for v in low.vertices], dtype=np.float32)
         step = ao_dist if ao_dist else self.res * 5
         ao = np.zeros(len(co), dtype=np.float32)
-        for w, m in ((0.45, 0.4), (0.35, 1.0), (0.2, 2.0)):
+        for w, m in ((0.45, 0.35), (0.35, 1.0), (0.20, 2.2)):
             ao += w * np.clip(self.sample(co + no * step * m) / (step * m), 0, 1)
         ao = 1.0 - ao_strength * (1.0 - np.clip(ao, 0, 1))
+        if cavity_boost > 0.0:
+            # Estimate local mean curvature: convex bony ridges brighten slightly, concave folds darken sharply
+            d_out = self.sample(co + no * (step * 0.45))
+            d_in = self.sample(co - no * (step * 0.45))
+            curv = np.clip((d_out + d_in) / (step * 0.9), -1.0, 1.0)
+            # Positive curv = ridge, negative curv = crevice
+            ao = np.clip(ao * (1.0 + curv * cavity_boost), 0.08, 1.25)
         rgb = np.ones((len(co), 3), dtype=np.float32) if tint is None else np.asarray(tint(co, no), dtype=np.float32)
-        rgb = np.clip(rgb * ao[:, None], 0, 1)
+        rgb = rgb * ao[:, None]
+        if dark_strength > 0.0:
+            hd = self.sample_dark(co)
+            hmask = np.clip(1.0 - hd / max(step * 0.55, 1e-3), 0.0, 1.0) * dark_strength
+            rgb = rgb * (1.0 - hmask[:, None]) + np.array([0.035, 0.015, 0.014], dtype=np.float32) * hmask[:, None]
+        rgb = np.clip(rgb, 0, 1)
 
         ca = low.color_attributes.new(name='Col', type='FLOAT_COLOR', domain='POINT')
         ca.data.foreach_set('color', np.concatenate([rgb, np.ones((len(co), 1), np.float32)], 1).ravel())

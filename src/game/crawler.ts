@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { animateGiantCrawl, animateGiantPeeringFace } from './giantAnimator';
 import { createHorrorUncleanMistMaterial, instantiateUncleanGiant, loadUncleanGiantProto, UncleanGiantRig } from './horrorModels';
 
-/** An Unclean at any size, with a crawl. Faces +Z. */
+/** An Unclean at any size, with biomechanical weighted crawl & predatory peering/lunge modes. Faces +Z. */
 export class Crawler {
   public readonly group = new THREE.Group();
   public rig: UncleanGiantRig | null = null;
@@ -12,18 +13,24 @@ export class Crawler {
   public headPitch = 0;
   /** 0 crawling, 1 reared up with both arms lifted. */
   public rear = 0;
-  private rest = new Map<THREE.Object3D, THREE.Euler>();
+  /** 0 stalking/calm, 1 frantic hunting aggro. */
+  public aggro = 0;
+  /** 'crawl' for locomotion/rearing, 'peer' for close-up listening face & lunge. */
+  public mode: 'crawl' | 'peer' = 'crawl';
+  /** 0 listening -> 1 blinding lunge (used when mode === 'peer'). */
+  public lunge = 0;
+  /** Last palm-slam impact pulse (0..1) from weighted crawl. */
+  public lastImpact = 0;
+  private readonly seed: number;
 
   constructor(fog: THREE.Color, groundY: number, public readonly size: number, mist = 0.0145) {
+    this.seed = Math.abs(Math.sin(size * 91.7 + groundY * 0.37) * 100.0);
     this.material = createHorrorUncleanMistMaterial(fog, groundY);
     this.material.uniforms.uMistScale.value = mist;
     void loadUncleanGiantProto().then((proto) => {
       this.rig = instantiateUncleanGiant(proto, this.material, this.material, fog, { facePlusZ: true });
       this.rig.fogShroud.visible = false;
       this.rig.root.scale.setScalar(size);
-      for (const o of [this.rig.armLU, this.rig.armLF, this.rig.armRU, this.rig.armRF, this.rig.head, this.rig.torso]) {
-        if (o) this.rest.set(o, o.rotation.clone());
-      }
       this.group.add(this.rig.root);
     });
   }
@@ -32,18 +39,30 @@ export class Crawler {
     this.material.uniforms.uTime.value = elapsed;
     const r = this.rig;
     if (!r) return;
-    const set = (o: THREE.Object3D | null, x: number, y = 0, z = 0): void => {
-      const b = o && this.rest.get(o);
-      if (o && b) o.rotation.set(b.x + x, b.y + y, b.z + z);
-    };
-    const l = Math.sin(this.phase);
-    const q = Math.sin(this.phase + Math.PI);
-    const up = this.rear;
-    set(r.armLU, (-0.2 - Math.max(0, l) * 0.5) * (1 - up) - up * 0.95, l * 0.22, up * 0.25);
-    set(r.armLF, Math.max(0, l) * 0.45 * (1 - up) + up * 0.6);
-    set(r.armRU, (-0.2 - Math.max(0, q) * 0.5) * (1 - up) - up * 0.95, -q * 0.22, -up * 0.25);
-    set(r.armRF, Math.max(0, q) * 0.45 * (1 - up) + up * 0.6);
-    set(r.torso, -up * 0.3 + Math.sin(elapsed * 0.9) * 0.015, Math.sin(this.phase) * 0.05);
-    set(r.head, this.headPitch, this.headYaw, Math.sin(elapsed * 0.7) * 0.08);
+    const alert = Number(this.material.uniforms.uAlert?.value ?? 0);
+    const staggerT = Number(this.material.uniforms.uStagger?.value ?? 0);
+    if (this.mode === 'peer') {
+      animateGiantPeeringFace(r, this.material, {
+        elapsed,
+        headYaw: this.headYaw,
+        headPitch: this.headPitch,
+        lunge: this.lunge,
+        alert,
+      });
+      this.lastImpact = 0;
+    } else {
+      const res = animateGiantCrawl(r, this.material, {
+        elapsed,
+        phase: this.phase,
+        aggro: Math.max(this.aggro, alert * 0.8),
+        rear: this.rear,
+        staggerT,
+        headYaw: this.headYaw,
+        headPitch: this.headPitch,
+        elasticStretch: 0.36,
+        seed: this.seed,
+      });
+      this.lastImpact = res.impact;
+    }
   }
 }

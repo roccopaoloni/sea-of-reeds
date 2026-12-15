@@ -446,6 +446,41 @@ def tex_white_clinical_tile(w=128, h=128, seed=765):
     return np.clip(arr, 0.0, 1.0)
 
 
+def tex_car_lacquer(w=64, h=64, base=(0.56, 0.62, 0.70), grime=0.04, seed=721):
+    """Smooth 1950s metallic automotive coachwork lacquer with subtle dust/oxidation (zero plaid streaks!)."""
+    arr = np.ones((h, w, 4), dtype=np.float32)
+    n1 = _hash_noise(w, h, seed, 5)
+    n2 = _hash_noise(w, h, seed + 1, 2)
+    mottle = (n1 * 0.65 + n2 * 0.35 - 0.5) * (0.06 + grime * 0.28)
+    dust = np.clip((n1 - 0.45) * grime * 1.4, 0.0, 0.45)
+    for c in range(3):
+        arr[:, :, c] = base[c] * (1.0 + mottle) * (1.0 - dust) + (0.28, 0.25, 0.22)[c] * dust
+    return np.clip(arr, 0.02, 1.0)
+
+
+def tex_satin_chrome(w=32, h=32, seed=724):
+    """Clean brushed satin automotive chrome trim without noisy dark stripes."""
+    arr = np.ones((h, w, 4), dtype=np.float32)
+    n = _hash_noise(w, h, seed, 4)
+    val = 0.76 + (n - 0.5) * 0.12
+    arr[:, :, 0] = val * 0.96
+    arr[:, :, 1] = val * 0.98
+    arr[:, :, 2] = val * 1.02
+    return np.clip(arr, 0.05, 1.0)
+
+
+def tex_car_grille(w=64, h=32):
+    """Recessed horizontal slatted 1950s jet-age chrome radiator grille."""
+    arr = np.ones((h, w, 4), dtype=np.float32)
+    arr[:, :, :3] = (0.06, 0.065, 0.08)
+    for y in range(4, h - 3, 6):
+        arr[y:y + 2, 2:w - 2, :3] = (0.76, 0.78, 0.82)
+        arr[y + 2:y + 3, 2:w - 2, :3] = (0.36, 0.38, 0.42)
+    # Center vertical chrome rib
+    arr[2:h - 2, w // 2 - 2:w // 2 + 2, :3] = (0.80, 0.82, 0.86)
+    return np.clip(arr, 0.0, 1.0)
+
+
 def tex_unclean_skin(w=128, h=128, seed=770):
     """Mottled pale-gray / corpse-ochre featureless Unclean flesh."""
     arr = np.ones((h, w, 4), dtype=np.float32)
@@ -481,14 +516,23 @@ def build_violet_materials():
     m["steel_rust"] = make_ps1_material("V_SteelRust", tex_rust_steel(seed=716), roughness=0.65, metallic=0.45)
     m["brass"] = make_ps1_material("V_Brass", tex_brass(seed=717), roughness=0.42, metallic=0.68)
 
-    # Streamlined futuristic cars
-    m["car_dirty_body"] = make_ps1_material("V_CarDirtyBody", tex_metal(64, 64, base=(0.28, 0.27, 0.29), rust=(0.24, 0.16, 0.10), rust_amt=0.26, rivets=False, seed=721), roughness=0.58, metallic=0.38)
-    m["car_clean_body"] = make_ps1_material("V_CarCleanBody", tex_metal(64, 64, base=(0.48, 0.52, 0.60), rust=(0.44, 0.48, 0.56), rust_amt=0.02, rivets=False, seed=722), roughness=0.24, metallic=0.62)
-    m["car_clean_trim"] = make_ps1_material("V_CarCleanTrim", np.full((16, 16, 4), (0.14, 0.15, 0.18, 1.0), dtype=np.float32), roughness=0.55)
-    m["car_clean_seat"] = make_ps1_material("V_CarCleanSeat", tex_fabric(64, 64, base=(0.24, 0.22, 0.26), fold_strength=0.16, seam=False, seed=723), roughness=0.64)
-    m["car_dirty_glass"] = make_ps1_material("V_CarDirtyGlass", tex_dirty_car_window(seed=725), roughness=0.36)
-    m["car_clean_glass"] = make_ps1_material("V_CarCleanGlass", np.full((16, 16, 4), (0.28, 0.34, 0.42, 0.32), dtype=np.float32), roughness=0.12, alpha_blend=True, use_vcol=False)
-    m["blank_screen"] = make_ps1_material("V_BlankScreen", np.full((16, 16, 4), (0.04, 0.05, 0.07, 1.0), dtype=np.float32), roughness=0.14, metallic=0.18)
+    # Streamlined 1950s Jet-Age futuristic cars (clean metallic lacquer & period oxidized dirty paint!)
+    m["car_dirty_body"] = make_ps1_material("V_CarDirtyBody", tex_car_lacquer(base=(0.24, 0.30, 0.32), grime=0.52, seed=721), roughness=0.46, metallic=0.36)
+    m["car_dirty_burg"] = make_ps1_material("V_CarDirtyBurg", tex_car_lacquer(base=(0.30, 0.17, 0.21), grime=0.48, seed=726), roughness=0.48, metallic=0.34)
+    m["car_dirty_sage"] = make_ps1_material("V_CarDirtySage", tex_car_lacquer(base=(0.27, 0.30, 0.26), grime=0.55, seed=727), roughness=0.50, metallic=0.32)
+    m["car_clean_body"] = make_ps1_material("V_CarCleanBody", tex_car_lacquer(base=(0.56, 0.64, 0.74), grime=0.02, seed=722), roughness=0.18, metallic=0.66)
+    m["car_chrome"] = make_ps1_material("V_CarChrome", tex_satin_chrome(seed=724), roughness=0.16, metallic=0.88, use_vcol=False)
+    m["car_grille"] = make_ps1_material("V_CarGrille", tex_car_grille(), roughness=0.30, metallic=0.72, use_vcol=False)
+    m["car_tire"] = make_ps1_material("V_CarTire", np.full((16, 16, 4), (0.07, 0.07, 0.08, 1.0), dtype=np.float32), roughness=0.88)
+    m["car_whitewall"] = make_ps1_material("V_CarWhitewall", np.full((16, 16, 4), (0.76, 0.75, 0.72, 1.0), dtype=np.float32), roughness=0.62)
+    m["car_headlight"] = make_ps1_material("V_CarHeadlight", np.full((16, 16, 4), (0.82, 0.84, 0.88, 1.0), dtype=np.float32), roughness=0.12, metallic=0.25, emission_strength=0.12, use_vcol=False)
+    m["car_taillight"] = make_ps1_material("V_CarTaillight", np.full((16, 16, 4), (0.52, 0.08, 0.10, 1.0), dtype=np.float32), roughness=0.18, metallic=0.15, use_vcol=False)
+    m["car_clean_trim"] = make_ps1_material("V_CarCleanTrim", tex_car_lacquer(base=(0.14, 0.15, 0.19), grime=0.02, seed=728), roughness=0.42, metallic=0.22)
+    m["car_dash_fascia"] = make_ps1_material("V_CarDashFascia", tex_satin_chrome(seed=729) * np.array([0.62, 0.64, 0.68, 1.0], dtype=np.float32), roughness=0.26, metallic=0.72, use_vcol=False)
+    m["car_clean_seat"] = make_ps1_material("V_CarCleanSeat", tex_fabric(64, 64, base=(0.24, 0.22, 0.28), fold_strength=0.14, seam=False, seed=723), roughness=0.66)
+    m["car_dirty_glass"] = make_ps1_material("V_CarDirtyGlass", tex_dirty_car_window(seed=725), roughness=0.26)
+    m["car_clean_glass"] = make_ps1_material("V_CarCleanGlass", np.full((16, 16, 4), (0.34, 0.42, 0.52, 0.26), dtype=np.float32), roughness=0.08, alpha_blend=True, use_vcol=False)
+    m["blank_screen"] = make_ps1_material("V_BlankScreen", np.full((16, 16, 4), (0.025, 0.032, 0.045, 1.0), dtype=np.float32), roughness=0.08, metallic=0.22, use_vcol=False)
 
     # Strange brown organic matter & translucent amber Lord's Tears
     m["brown_matter"] = make_ps1_material("V_BrownMatter", tex_brown_matter(seed=720), roughness=0.20, metallic=0.05)
@@ -557,14 +601,34 @@ def build_violet_materials():
 # Reusable Hero Prop Builders
 # ---------------------------------------------------------------------------
 
-def build_streamlined_car(prefix, loc, rot_z, mats, col, clean=False, open_door=False):
+def _car_section_ring(y, half_w, z_bot, z_mid, z_top, crown=0.06, tuck=0.07):
+    """Build a crisp 10-vertex automotive body cross-section (flat underbelly, flared fenders, sculpted deck)."""
+    return [
+        Vector((-half_w + tuck, y, z_bot)),
+        Vector((-half_w, y, z_bot + (z_mid - z_bot) * 0.42)),
+        Vector((-half_w * 1.02, y, z_mid)),
+        Vector((-half_w * 0.88, y, z_top)),
+        Vector((-half_w * 0.36, y, z_top + crown)),
+        Vector((half_w * 0.36, y, z_top + crown)),
+        Vector((half_w * 0.88, y, z_top)),
+        Vector((half_w * 1.02, y, z_mid)),
+        Vector((half_w, y, z_bot + (z_mid - z_bot) * 0.42)),
+        Vector((half_w - tuck, y, z_bot)),
+    ]
+
+
+def build_streamlined_car(prefix, loc, rot_z, mats, col, clean=False, open_door=False, body_mat_key=None):
     """
-    Build a sleek 1950s-60s retro-futuristic aerodynamic streamlined car of unknown make/model:
-    - Teardrop swept bodywork, covered wheel skirts, flush chrome trim, no badges.
-    - If clean=False: dirty windows packed solid with dark brown organic matter + floor seepage.
-    - If clean=True: spotless metallic silver-blue body, enterable cabin, hinged driver door
-      (f'{prefix}_DoorL'), bucket seats, and blank futuristic dashboard void of steering wheel
-      or ignition, featuring 4 recessed blank GPS-like glass screens!
+    Build a sleek 1955 Jet-Age retro-futuristic concept sedan/coupe of unknown make or model:
+    - True automotive silhouette: long sculpted hood w/ speed ridge, flared pontoon fenders,
+      real wheel wells with whitewall tires & conical chrome turbine hubcaps, wraparound chrome
+      bumpers w/ Dagmar bullet guards, recessed slatted grille, hooded twin jet-nacelle headlamps,
+      swept canted tailfins w/ ruby bullet lenses, and slender chrome-framed wraparound greenhouse.
+    - Dirty cars: oxidized mid-century lacquer + grime-caked windows packed solid from the inside
+      with glistening amber-brown organic matter + floor seepage + wipeable driver glass panel.
+    - Clean 4th car: spotless metallic silver-blue coachwork, hinged driver door (f'{prefix}_DoorL'),
+      sculpted twin bucket seats, carpeted cabin, and canon blank futuristic dashboard (zero steering
+      wheel or ignition, sweeping aluminum fascia w/ 4 recessed beveled dark-glass GPS displays).
     """
     cx, cy, cz = loc
     cr, sr = math.cos(rot_z), math.sin(rot_z)
@@ -572,130 +636,253 @@ def build_streamlined_car(prefix, loc, rot_z, mats, col, clean=False, open_door=
     def to_world(lx, ly, lz):
         return (cx + lx * cr - ly * sr, cy + lx * sr + ly * cr, cz + lz)
 
-    body_mat = mats["car_clean_body"] if clean else mats["car_dirty_body"]
+    if body_mat_key and body_mat_key in mats:
+        body_mat = mats[body_mat_key]
+    else:
+        body_mat = mats["car_clean_body"] if clean else mats["car_dirty_body"]
     glass_mat = mats["car_clean_glass"] if clean else mats["car_dirty_glass"]
+    chrome = mats["car_chrome"]
 
-    # Wheels tucked inside streamlined skirts
-    for wx in (-0.82, 0.82):
-        for wy in (-1.35, 1.35):
-            add_cyl(f"{prefix}_Wheel_{wx:.1f}_{wy:.1f}", 0.34, 0.34, 0.22, segs=12,
-                    loc=to_world(wx, wy, 0.34), rot=(0, math.pi * 0.5, rot_z),
-                    mat=mats["car_clean_trim"], col=col)
-            add_cyl(f"{prefix}_Hub_{wx:.1f}_{wy:.1f}", 0.18, 0.18, 0.24, segs=10,
-                    loc=to_world(wx, wy, 0.34), rot=(0, math.pi * 0.5, rot_z),
-                    mat=mats["steel_brushed"], col=col)
+    # --- 1. WHEELS: Recessed black rubber tires + crisp whitewall rings + chrome jet-turbine hubcaps ---
+    for wx in (-0.84, 0.84):
+        for wy in (-1.38, 1.38):
+            add_cyl(f"{prefix}_Tire_{wx:.1f}_{wy:.1f}", 0.35, 0.35, 0.24, segs=14,
+                    loc=to_world(wx, wy, 0.35), rot=(0, math.pi * 0.5, rot_z),
+                    mat=mats["car_tire"], col=col, smooth=True)
+            ww_x = wx + (0.115 if wx > 0 else -0.115)
+            add_cyl(f"{prefix}_Whitewall_{wx:.1f}_{wy:.1f}", 0.25, 0.25, 0.03, segs=14,
+                    loc=to_world(ww_x, wy, 0.35), rot=(0, math.pi * 0.5, rot_z),
+                    mat=mats["car_whitewall"], col=col, smooth=True)
+            hub_x = wx + (0.135 if wx > 0 else -0.135)
+            add_cyl(f"{prefix}_Hub_{wx:.1f}_{wy:.1f}", 0.16, 0.05, 0.06, segs=12,
+                    loc=to_world(hub_x, wy, 0.35), rot=(0, (math.pi * 0.5 if wx > 0 else -math.pi * 0.5), rot_z),
+                    mat=chrome, col=col, smooth=True)
+            # Dark wheel well housing behind tire so there's zero see-through under fender!
+            add_box(f"{prefix}_WheelWell_{wx:.1f}_{wy:.1f}", (0.34, 0.82, 0.52),
+                    loc=to_world(wx * 0.82, wy, 0.44), rot=(0, 0, rot_z),
+                    mat=mats["car_tire"], col=col)
+
+    # --- 2. FRONT & REAR WRAPAROUND CHROME BUMPERS, GRILLE, HOODED HEADLAMPS & CANTED TAILFINS ---
+    # Front wraparound chrome bumper + twin bullet Dagmar over-riders
+    add_box(f"{prefix}_BumperF", (1.84, 0.20, 0.18), loc=to_world(0, 2.38, 0.36), rot=(0, 0, rot_z),
+            mat=chrome, col=col, bevel=0.05, smooth=True)
+    for sx in (-0.90, 0.90):
+        add_box(f"{prefix}_BumperFWrap_{sx:.1f}", (0.14, 0.46, 0.16), loc=to_world(sx, 2.18, 0.36), rot=(0, 0, rot_z),
+                mat=chrome, col=col, bevel=0.04, smooth=True)
+        add_cyl(f"{prefix}_DagmarF_{sx:.1f}", 0.07, 0.03, 0.18, segs=10,
+                loc=to_world(sx * 0.54, 2.48, 0.42), rot=(-math.pi * 0.5, 0, rot_z),
+                mat=chrome, col=col, smooth=True)
+    # Recessed horizontal slatted chrome grille
+    add_box(f"{prefix}_Grille", (1.16, 0.08, 0.24), loc=to_world(0, 2.34, 0.56), rot=(0, 0, rot_z),
+            mat=mats["car_grille"], col=col, planar_uv='Y')
+    # Hooded jet-age fender headlamp nacelles + glass headlamp lenses
+    for sx in (-0.68, 0.68):
+        add_cyl(f"{prefix}_HeadPod_{sx:.1f}", 0.16, 0.18, 0.52, segs=12,
+                loc=to_world(sx, 2.10, 0.68), rot=(math.pi * 0.5, 0, rot_z),
+                mat=body_mat, col=col, smooth=True)
+        add_cyl(f"{prefix}_HeadBezel_{sx:.1f}", 0.145, 0.15, 0.08, segs=12,
+                loc=to_world(sx, 2.35, 0.68), rot=(math.pi * 0.5, 0, rot_z),
+                mat=chrome, col=col, smooth=True)
+        add_cyl(f"{prefix}_HeadLens_{sx:.1f}", 0.12, 0.11, 0.05, segs=12,
+                loc=to_world(sx, 2.38, 0.68), rot=(math.pi * 0.5, 0, rot_z),
+                mat=mats["car_headlight"], col=col, smooth=True)
+
+    # Rear wraparound chrome bumper + twin jet-exhaust cones + sleek tapered 1950s tailfins w/ ruby bullet lenses!
+    add_box(f"{prefix}_BumperR", (1.82, 0.20, 0.18), loc=to_world(0, -2.38, 0.36), rot=(0, 0, rot_z),
+            mat=chrome, col=col, bevel=0.05, smooth=True)
+    for sx in (-0.88, 0.88):
+        sgn = -1.0 if sx < 0 else 1.0
+        add_box(f"{prefix}_BumperRWrap_{sx:.1f}", (0.14, 0.44, 0.16), loc=to_world(sx, -2.18, 0.36), rot=(0, 0, rot_z),
+                mat=chrome, col=col, bevel=0.04, smooth=True)
+        # Sleek tapered 1950s jet-age tailfin blade rising cleanly from rear fender deck
+        fin_rings = [
+            [Vector((sgn * 0.78, -0.96, 0.78)), Vector((sgn * 0.90, -0.96, 0.78)),
+             Vector((sgn * 0.88, -0.96, 0.87)), Vector((sgn * 0.80, -0.96, 0.87))],
+            [Vector((sgn * 0.79, -1.68, 0.78)), Vector((sgn * 0.93, -1.68, 0.78)),
+             Vector((sgn * 0.94, -1.68, 0.98)), Vector((sgn * 0.87, -1.68, 0.98))],
+            [Vector((sgn * 0.74, -2.34, 0.74)), Vector((sgn * 0.88, -2.34, 0.74)),
+             Vector((sgn * 0.96, -2.34, 1.04)), Vector((sgn * 0.91, -2.34, 1.04))],
+        ]
+        if sgn < 0:
+            fin_rings = [list(reversed(r)) for r in fin_rings]
+        add_loft(f"{prefix}_Tailfin_{sx:.1f}", fin_rings, mat=body_mat, col=col,
+                 loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True, uv_scale=0.35)
+        add_box(f"{prefix}_FinChrome_{sx:.1f}", (0.032, 1.38, 0.032),
+                loc=to_world(sgn * 0.90, -1.66, 0.97), rot=(-0.12, -sgn * 0.06, rot_z),
+                mat=chrome, col=col)
+        # Recessed ruby bullet tail-lens & chrome jet-exhaust nacelle
+        add_cyl(f"{prefix}_TailBezel_{sx:.1f}", 0.105, 0.115, 0.15, segs=10,
+                loc=to_world(sx * 0.88, -2.32, 0.79), rot=(math.pi * 0.5, 0, rot_z),
+                mat=chrome, col=col, smooth=True)
+        add_cyl(f"{prefix}_TailLens_{sx:.1f}", 0.082, 0.038, 0.10, segs=10,
+                loc=to_world(sx * 0.88, -2.41, 0.79), rot=(math.pi * 0.5, 0, rot_z),
+                mat=mats["car_taillight"], col=col, smooth=True)
+        add_cyl(f"{prefix}_Exhaust_{sx:.1f}", 0.062, 0.052, 0.18, segs=10,
+                loc=to_world(sx * 0.44, -2.42, 0.28), rot=(math.pi * 0.5, 0, rot_z),
+                mat=chrome, col=col, smooth=True)
+    # Full-length swept chrome side spear + rocker trim (split around left door opening on clean car!)
+    for sx in (-0.96, 0.96):
+        if clean and sx < 0:
+            add_box(f"{prefix}_SideSpearF_{sx:.1f}", (0.045, 1.02, 0.052), loc=to_world(sx, 1.40, 0.66), rot=(0, 0, rot_z),
+                    mat=chrome, col=col, bevel=0.01)
+            add_box(f"{prefix}_SideSpearR_{sx:.1f}", (0.045, 1.04, 0.052), loc=to_world(sx, -1.42, 0.66), rot=(0, 0, rot_z),
+                    mat=chrome, col=col, bevel=0.01)
+        else:
+            add_box(f"{prefix}_SideSpear_{sx:.1f}", (0.045, 3.85, 0.052), loc=to_world(sx, -0.02, 0.66), rot=(0, 0, rot_z),
+                    mat=chrome, col=col, bevel=0.01)
+        add_box(f"{prefix}_RockerTrim_{sx:.1f}", (0.05, 1.95, 0.07), loc=to_world(sx * 0.94, 0.0, 0.27), rot=(0, 0, rot_z),
+                mat=chrome, col=col)
+
+    # Central sculptural jet-age hood ridge spear
+    add_box(f"{prefix}_HoodSpear", (0.08, 1.18, 0.05), loc=to_world(0, 1.62, 0.89), rot=(0.08, 0, rot_z),
+            mat=chrome, col=col, bevel=0.015)
 
     if not clean:
-        # Closed solid streamlined bullet chassis (lofted front-to-back along local Y)
-        rings = [
-            ellipse_ring(0, -2.35, 0.52, 0.62, 0.22, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, -1.75, 0.62, 0.92, 0.36, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, -0.70, 0.70, 1.00, 0.44, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, 0.75, 0.70, 0.98, 0.44, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, 1.85, 0.64, 0.88, 0.34, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, 2.42, 0.54, 0.52, 0.20, segs=12, tilt_x=math.pi * 0.5),
+        # === 3A. DIRTY STREAMLINED CONCEPT COUPE (True Automotive Coachwork + Packed Brown Matter!) ===
+        body_rings = [
+            _car_section_ring(-2.36, 0.78, 0.30, 0.58, 0.78, crown=0.04, tuck=0.08),
+            _car_section_ring(-1.85, 0.92, 0.26, 0.60, 0.84, crown=0.05, tuck=0.06),
+            _car_section_ring(-1.00, 0.94, 0.25, 0.60, 0.86, crown=0.06, tuck=0.05),
+            _car_section_ring(0.00, 0.95, 0.25, 0.60, 0.85, crown=0.05, tuck=0.05),
+            _car_section_ring(1.05, 0.94, 0.25, 0.60, 0.88, crown=0.07, tuck=0.06),
+            _car_section_ring(1.88, 0.90, 0.27, 0.58, 0.82, crown=0.06, tuck=0.07),
+            _car_section_ring(2.36, 0.76, 0.32, 0.56, 0.72, crown=0.04, tuck=0.08),
         ]
-        add_loft(f"{prefix}_Chassis", rings, mat=body_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True)
-        # Sleek teardrop bubble canopy filled completely with strange brown matter
-        canopy_rings = [
-            ellipse_ring(0, -1.05, 0.98, 0.72, 0.14, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, -0.45, 1.24, 0.82, 0.32, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, 0.55, 1.24, 0.80, 0.32, segs=12, tilt_x=math.pi * 0.5),
-            ellipse_ring(0, 1.35, 1.00, 0.64, 0.14, segs=12, tilt_x=math.pi * 0.5),
+        add_loft(f"{prefix}_Body", body_rings, mat=body_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True, uv_scale=0.32)
+
+        # Sleek swept wraparound greenhouse roof & chrome window framing
+        add_box(f"{prefix}_RoofCap", (1.42, 1.56, 0.08), loc=to_world(0, -0.18, 1.37), rot=(0, 0, rot_z),
+                mat=body_mat, col=col, bevel=0.04, smooth=True)
+        add_box(f"{prefix}_RoofTrim", (1.46, 1.60, 0.03), loc=to_world(0, -0.18, 1.33), rot=(0, 0, rot_z),
+                mat=chrome, col=col)
+        # Slender angled A-pillars & swept fastback C-pillars (leaning INWARD toward roof!)
+        for px in (-0.70, 0.70):
+            add_box(f"{prefix}_APillar_{px:.1f}", (0.06, 0.08, 0.60), loc=to_world(px, 0.74, 1.11),
+                    rot=(0.48, -px * 0.24, rot_z), mat=chrome, col=col)
+            add_box(f"{prefix}_BPillar_{px:.1f}", (0.055, 0.075, 0.50), loc=to_world(px, -0.22, 1.12),
+                    rot=(0, -px * 0.24, rot_z), mat=chrome, col=col)
+            add_box(f"{prefix}_CPillar_{px:.1f}", (0.08, 0.17, 0.58), loc=to_world(px, -1.06, 1.11),
+                    rot=(-0.54, -px * 0.24, rot_z), mat=body_mat, col=col)
+        # Curved grime-caked panoramic windows packed solid inside with brown organic sludge!
+        win_rings = [
+            _car_section_ring(-1.18, 0.76, 0.84, 1.00, 1.18, crown=0.03, tuck=0.02),
+            _car_section_ring(-0.72, 0.78, 0.85, 1.12, 1.34, crown=0.04, tuck=0.02),
+            _car_section_ring(0.45, 0.78, 0.85, 1.12, 1.34, crown=0.04, tuck=0.02),
+            _car_section_ring(0.86, 0.76, 0.85, 1.02, 1.16, crown=0.03, tuck=0.02),
         ]
-        add_loft(f"{prefix}_CanopyGlass", canopy_rings, mat=glass_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True)
-        # Visible glossy brown matter packed inside & seeping beneath the doors!
-        add_box(f"{prefix}_BrownMass", (1.42, 1.85, 0.55), loc=to_world(0, 0.05, 1.04), rot=(0, 0, rot_z),
+        add_loft(f"{prefix}_CanopyGlass", win_rings, mat=glass_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True, uv_scale=0.6)
+        # Dense glistening brown organic mass visibly bulging inside the cabin (revealed when wiped!)
+        add_box(f"{prefix}_BrownMass", (1.40, 1.72, 0.50), loc=to_world(0, -0.14, 1.08), rot=(0, 0, rot_z),
                 mat=mats["brown_matter"], col=col, bevel=0.14, smooth=True)
-        # Wipeable driver side window panel for hero dirty car
-        add_box(f"{prefix}_WipeGlass", (0.04, 0.92, 0.44), loc=to_world(-0.84, 0.05, 1.18), rot=(0, -0.22, rot_z),
+        # Wipeable driver side window panel for hero dirty car (exact node name preserved!)
+        add_box(f"{prefix}_WipeGlass", (0.04, 0.90, 0.44), loc=to_world(-0.79, 0.02, 1.10), rot=(0, 0.18, rot_z),
                 mat=glass_mat, col=col, planar_uv='X')
-        # Foul brown seepage puddle under dirty car sill
-        add_cyl(f"{prefix}_BrownSeep", 0.72, 0.85, 0.03, segs=12, loc=to_world(-0.72, -0.1, 0.015),
+        # Foul brown seepage puddle oozing out from beneath the lower door sill!
+        add_cyl(f"{prefix}_BrownSeep", 0.76, 0.90, 0.03, segs=14, loc=to_world(-0.74, -0.10, 0.015),
                 mat=mats["brown_matter"], col=col, smooth=True)
-        # Chrome side spears & headlamps
-        for sx in (-0.98, 0.98):
-            add_box(f"{prefix}_Trim_{sx:.1f}", (0.04, 3.6, 0.05), loc=to_world(sx, 0.0, 0.66), rot=(0, 0, rot_z),
-                    mat=mats["steel_brushed"], col=col)
-            add_cyl(f"{prefix}_Lamp_{sx:.1f}", 0.11, 0.11, 0.08, segs=10,
-                    loc=to_world(sx * 0.56, 2.28, 0.62), rot=(math.pi * 0.5, 0, rot_z),
-                    mat=mats["fluor_dead"], col=col)
         return
 
-    # === CLEAN IMMACULATE 4TH CAR (Enterable Cabin + Blank No-Steering GPS Dashboard!) ===
-    # Floor pan & lower rocker sills
-    add_box(f"{prefix}_FloorPan", (1.84, 4.45, 0.16), loc=to_world(0, 0.0, 0.36), rot=(0, 0, rot_z),
-            mat=mats["car_clean_trim"], col=col, bevel=0.04)
-    # Sleek tapered aerodynamic nose hood (Y = +0.95..+2.45)
+    # === 3B. IMMACULATE 4TH CAR (Enterable Jet-Age Cabin + Canon Blank 4-Screen GPS Dashboard!) ===
+    # Sculpted Front Nose Section (Y = +0.86..+2.36)
     nose_rings = [
-        ellipse_ring(0, 0.95, 0.68, 0.98, 0.36, segs=12, tilt_x=math.pi * 0.5),
-        ellipse_ring(0, 1.75, 0.62, 0.90, 0.32, segs=12, tilt_x=math.pi * 0.5),
-        ellipse_ring(0, 2.45, 0.50, 0.54, 0.18, segs=12, tilt_x=math.pi * 0.5),
+        _car_section_ring(0.86, 0.94, 0.25, 0.60, 0.89, crown=0.06, tuck=0.05),
+        _car_section_ring(1.45, 0.93, 0.25, 0.60, 0.88, crown=0.06, tuck=0.06),
+        _car_section_ring(1.98, 0.89, 0.27, 0.58, 0.82, crown=0.05, tuck=0.07),
+        _car_section_ring(2.36, 0.76, 0.32, 0.56, 0.72, crown=0.04, tuck=0.08),
     ]
-    add_loft(f"{prefix}_NoseHood", nose_rings, mat=body_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True)
-    # Tapered fastback tail (Y = -2.42..-0.90)
+    add_loft(f"{prefix}_NoseHood", nose_rings, mat=body_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True, uv_scale=0.32)
+
+    # Sculpted Rear Deck & Fastback Tail Section (Y = -2.36..-0.90)
     tail_rings = [
-        ellipse_ring(0, -2.42, 0.52, 0.56, 0.18, segs=12, tilt_x=math.pi * 0.5),
-        ellipse_ring(0, -1.68, 0.68, 0.92, 0.36, segs=12, tilt_x=math.pi * 0.5),
-        ellipse_ring(0, -0.88, 0.80, 0.98, 0.42, segs=12, tilt_x=math.pi * 0.5),
+        _car_section_ring(-2.36, 0.78, 0.30, 0.58, 0.78, crown=0.04, tuck=0.08),
+        _car_section_ring(-1.82, 0.92, 0.26, 0.60, 0.84, crown=0.05, tuck=0.06),
+        _car_section_ring(-1.30, 0.94, 0.25, 0.60, 0.86, crown=0.06, tuck=0.05),
+        _car_section_ring(-0.88, 0.94, 0.25, 0.60, 0.87, crown=0.06, tuck=0.05),
     ]
-    add_loft(f"{prefix}_FastbackTail", tail_rings, mat=body_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True)
-    # Cabin roof & pillars
-    add_box(f"{prefix}_Roof", (1.56, 1.62, 0.09), loc=to_world(0, -0.05, 1.44), rot=(0, 0, rot_z),
-            mat=body_mat, col=col, bevel=0.04, smooth=True)
+    add_loft(f"{prefix}_FastbackTail", tail_rings, mat=body_mat, col=col, loc=(cx, cy, cz), rot=(0, 0, rot_z), smooth=True, uv_scale=0.32)
+
+    # Recessed cabin floorpan + side rocker sills
+    add_box(f"{prefix}_FloorPan", (1.84, 1.88, 0.14), loc=to_world(0, -0.02, 0.32), rot=(0, 0, rot_z),
+            mat=mats["car_clean_trim"], col=col, bevel=0.03)
+    for sx in (-0.88, 0.88):
+        add_box(f"{prefix}_Sill_{sx:.1f}", (0.14, 1.82, 0.14), loc=to_world(sx, -0.02, 0.38), rot=(0, 0, rot_z),
+                mat=body_mat, col=col, bevel=0.03)
+
+    # Sleek panoramic roof + slender chrome pillars + translucent crystal windshield/rear/right glass
+    add_box(f"{prefix}_Roof", (1.44, 1.54, 0.08), loc=to_world(0, -0.14, 1.44), rot=(0, 0, rot_z),
+            mat=body_mat, col=col, bevel=0.035, smooth=True)
+    add_box(f"{prefix}_RoofHeadliner", (1.36, 1.46, 0.03), loc=to_world(0, -0.14, 1.39), rot=(0, 0, rot_z),
+            mat=mats["car_clean_seat"], col=col)
     for px in (-0.76, 0.76):
-        # A-pillar (front) & B/C-pillar (rear)
-        add_box(f"{prefix}_APillar_{px:.1f}", (0.08, 0.10, 0.62), loc=to_world(px, 0.82, 1.15),
-                rot=(0.45, 0, rot_z), mat=body_mat, col=col)
-        add_box(f"{prefix}_CPillar_{px:.1f}", (0.10, 0.18, 0.62), loc=to_world(px, -0.92, 1.14),
-                rot=(-0.40, 0, rot_z), mat=body_mat, col=col)
-    # Right closed door + right window glass
-    add_box(f"{prefix}_DoorR", (0.12, 1.72, 0.56), loc=to_world(0.90, 0.02, 0.68), rot=(0, 0, rot_z),
+        # Lean tops INWARD cleanly to meet roof rail edges!
+        add_box(f"{prefix}_APillar_{px:.1f}", (0.06, 0.075, 0.60), loc=to_world(px, 0.76, 1.15),
+                rot=(0.48, -px * 0.26, rot_z), mat=chrome, col=col)
+        add_box(f"{prefix}_CPillar_{px:.1f}", (0.075, 0.16, 0.58), loc=to_world(px, -1.00, 1.15),
+                rot=(-0.50, -px * 0.26, rot_z), mat=body_mat, col=col)
+
+    # Right closed door (sculpted panel + chrome beltline + interior armrest + right window glass)
+    add_box(f"{prefix}_DoorR", (0.12, 1.76, 0.56), loc=to_world(0.90, -0.01, 0.64), rot=(0, 0, rot_z),
             mat=body_mat, col=col, bevel=0.03)
-    add_box(f"{prefix}_WinR", (0.03, 1.48, 0.48), loc=to_world(0.84, 0.0, 1.18), rot=(0, 0.20, rot_z),
+    add_box(f"{prefix}_DoorRTrim", (0.05, 1.66, 0.06), loc=to_world(0.84, -0.01, 0.88), rot=(0, 0, rot_z),
+            mat=chrome, col=col)
+    add_box(f"{prefix}_WinR", (0.025, 1.48, 0.48), loc=to_world(0.81, -0.06, 1.18), rot=(0, -0.22, rot_z),
             mat=glass_mat, col=col)
-    # Front windshield & rear glass
-    add_box(f"{prefix}_Windshield", (1.52, 0.04, 0.62), loc=to_world(0, 0.88, 1.18), rot=(0.56, 0, rot_z),
+    add_box(f"{prefix}_Windshield", (1.46, 0.03, 0.62), loc=to_world(0, 0.82, 1.18), rot=(0.54, 0, rot_z),
             mat=glass_mat, col=col)
-    add_box(f"{prefix}_RearGlass", (1.46, 0.04, 0.56), loc=to_world(0, -0.98, 1.18), rot=(-0.52, 0, rot_z),
+    add_box(f"{prefix}_RearGlass", (1.42, 0.03, 0.58), loc=to_world(0, -1.00, 1.18), rot=(-0.50, 0, rot_z),
             mat=glass_mat, col=col)
-    # Hinged Left Driver Door (pivoted cleanly at front hinge so player can open/close it!)
-    door_angle = rot_z + (0.95 if open_door else 0.0)
-    hinge_w = to_world(-0.90, 0.86, 0.68)
+
+    # Rear-hinged 1950s Coach ("Suicide") Driver Door (f'{prefix}_DoorL') — positive Z/Y rotation swings OUTWARD!
+    # Matches violetTestWorld.ts cleanly: closed = rot_z (-0.26), open = rot_z + 0.91 (+0.65)!
+    hinge_w = to_world(-0.90, -0.88, 0.64)
     bm_d = bmesh.new()
     bmesh.ops.create_cube(bm_d, size=1.0)
-    bmesh.ops.scale(bm_d, vec=Vector((0.12, 1.72, 0.56)), verts=bm_d.verts)
+    bmesh.ops.scale(bm_d, vec=Vector((0.12, 1.74, 0.56)), verts=bm_d.verts)
     bmesh.ops.bevel(bm_d, geom=list(bm_d.edges), offset=0.025, segments=1, affect='EDGES', clamp_overlap=True)
-    bmesh.ops.translate(bm_d, verts=bm_d.verts, vec=Vector((0.0, -0.86, 0.0)))
-    create_mesh_obj(f"{prefix}_DoorL", bm_d, body_mat, col, loc=hinge_w, rot=(0, 0, door_angle))
+    bmesh.ops.translate(bm_d, verts=bm_d.verts, vec=Vector((0.0, 0.87, 0.0)))
+    door_l = create_mesh_obj(f"{prefix}_DoorL", bm_d, body_mat, col, loc=hinge_w, rot=(0, 0, rot_z))
+    # Parent chrome handle, chrome side spear, and beltline trim onto closed door first, then open!
+    bpy.context.view_layer.update()
+    for part_name, sz, lpos, pmat in [
+        (f"{prefix}_DoorLHandle", (0.04, 0.18, 0.035), (-0.97, 0.45, 0.78), chrome),
+        (f"{prefix}_DoorLSpear", (0.045, 1.72, 0.052), (-0.96, -0.01, 0.66), chrome),
+        (f"{prefix}_DoorLTrim", (0.05, 1.66, 0.055), (-0.84, -0.01, 0.88), chrome),
+    ]:
+        p_obj = add_box(part_name, sz, loc=to_world(*lpos), rot=(0, 0, rot_z), mat=pmat, col=col)
+        p_obj.parent = door_l
+        p_obj.matrix_parent_inverse = door_l.matrix_world.inverted()
+    if open_door:
+        door_l.rotation_euler = (0.0, 0.0, rot_z + 0.91)
+        bpy.context.view_layer.update()
 
-    # Immaculate Interior: two sculpted seats + center divider
+    # Sculpted Mid-Century Twin Bolster Bucket Seats + Headrests + Center Console Tunnel
     for sx in (-0.42, 0.42):
-        add_box(f"{prefix}_SeatBase_{sx:.1f}", (0.56, 0.58, 0.16), loc=to_world(sx, -0.18, 0.54), rot=(0, 0, rot_z),
-                mat=mats["car_clean_seat"], col=col, bevel=0.04)
-        add_box(f"{prefix}_SeatBack_{sx:.1f}", (0.54, 0.14, 0.64), loc=to_world(sx, -0.44, 0.86), rot=(-0.18, 0, rot_z),
-                mat=mats["car_clean_seat"], col=col, bevel=0.04)
-    add_box(f"{prefix}_CenterConsole", (0.24, 1.45, 0.24), loc=to_world(0, 0.10, 0.56), rot=(0, 0, rot_z),
-            mat=mats["car_clean_trim"], col=col, bevel=0.03)
+        add_box(f"{prefix}_SeatBase_{sx:.1f}", (0.58, 0.58, 0.16), loc=to_world(sx, -0.20, 0.50), rot=(0, 0, rot_z),
+                mat=mats["car_clean_seat"], col=col, bevel=0.05, smooth=True)
+        add_box(f"{prefix}_SeatBack_{sx:.1f}", (0.54, 0.15, 0.62), loc=to_world(sx, -0.46, 0.82), rot=(-0.20, 0, rot_z),
+                mat=mats["car_clean_seat"], col=col, bevel=0.05, smooth=True)
+        add_box(f"{prefix}_Headrest_{sx:.1f}", (0.28, 0.11, 0.16), loc=to_world(sx, -0.54, 1.18), rot=(-0.15, 0, rot_z),
+                mat=mats["car_clean_seat"], col=col, bevel=0.03, smooth=True)
+    add_box(f"{prefix}_CenterConsole", (0.26, 1.50, 0.24), loc=to_world(0, 0.08, 0.50), rot=(0, 0, rot_z),
+            mat=mats["car_clean_trim"], col=col, bevel=0.04)
+    add_box(f"{prefix}_ConsoleTrim", (0.20, 1.42, 0.03), loc=to_world(0, 0.08, 0.625), rot=(0, 0, rot_z),
+            mat=chrome, col=col)
 
-    # CANON BLANK DASHBOARD: NO steering wheel, NO ignition, NO pedals — just smooth dash + 4 blank GPS screens!
-    add_box(f"{prefix}_Dashboard", (1.64, 0.46, 0.34), loc=to_world(0, 0.72, 0.84), rot=(0, 0, rot_z),
-            mat=mats["car_clean_trim"], col=col, bevel=0.05)
-    add_box(f"{prefix}_DashCowling", (1.58, 0.28, 0.08), loc=to_world(0, 0.78, 1.02), rot=(0, 0, rot_z),
-            mat=mats["car_clean_body"], col=col, bevel=0.02)
-    # 4 recessed blank dark-glass GPS screens across the smooth dashboard
+    # CANON BLANK FUTURISTIC DASHBOARD: ZERO steering wheel, ZERO ignition, ZERO pedals!
+    # Sweeping jet-age cowling + brushed aluminum fascia + 4 recessed beveled dark-glass GPS displays
+    add_box(f"{prefix}_Dashboard", (1.66, 0.48, 0.34), loc=to_world(0, 0.72, 0.80), rot=(0, 0, rot_z),
+            mat=mats["car_clean_trim"], col=col, bevel=0.06, smooth=True)
+    add_box(f"{prefix}_DashCowling", (1.64, 0.38, 0.09), loc=to_world(0, 0.76, 0.98), rot=(0, 0, rot_z),
+            mat=body_mat, col=col, bevel=0.035, smooth=True)
+    add_box(f"{prefix}_DashFascia", (1.56, 0.05, 0.24), loc=to_world(0, 0.49, 0.83), rot=(-0.16, 0, rot_z),
+            mat=mats["car_dash_fascia"], col=col, bevel=0.015)
+    add_box(f"{prefix}_DashChromeBar", (1.58, 0.04, 0.025), loc=to_world(0, 0.47, 0.71), rot=(-0.16, 0, rot_z),
+            mat=chrome, col=col)
     for gi, gx in enumerate((-0.52, -0.18, 0.18, 0.52)):
-        add_box(f"{prefix}_GPSFrame_{gi}", (0.26, 0.05, 0.18), loc=to_world(gx, 0.48, 0.88),
-                rot=(-0.18, 0, rot_z), mat=mats["steel_brushed"], col=col, bevel=0.01)
-        add_box(f"{prefix}_GPS_{gi}", (0.22, 0.04, 0.14), loc=to_world(gx, 0.465, 0.88),
-                rot=(-0.18, 0, rot_z), mat=mats["blank_screen"], col=col)
-    # Polished chrome trim spears & crystal headlamps
-    for sx in (-0.98, 0.98):
-        add_box(f"{prefix}_Trim_{sx:.1f}", (0.04, 3.6, 0.05), loc=to_world(sx, 0.0, 0.66), rot=(0, 0, rot_z),
-                mat=mats["steel_brushed"], col=col)
-        add_cyl(f"{prefix}_Lamp_{sx:.1f}", 0.11, 0.11, 0.08, segs=10,
-                loc=to_world(sx * 0.56, 2.30, 0.60), rot=(math.pi * 0.5, 0, rot_z),
-                mat=mats["steel_brushed"], col=col)
+        add_box(f"{prefix}_GPSFrame_{gi}", (0.27, 0.05, 0.19), loc=to_world(gx, 0.475, 0.84),
+                rot=(-0.16, 0, rot_z), mat=chrome, col=col, bevel=0.014)
+        add_box(f"{prefix}_GPS_{gi}", (0.22, 0.035, 0.145), loc=to_world(gx, 0.455, 0.84),
+                rot=(-0.16, 0, rot_z), mat=mats["blank_screen"], col=col)
 
 
 def build_wireless_receiver(loc, mats, col):
@@ -780,10 +967,10 @@ def build_violet_street(mats, col):
     build_wireless_receiver((0.8, -11.5, 0.0), mats, col)
 
     # === 4 STREAMLINED FUTURISTIC CARS ===
-    # 3 Dirty cars packed with brown matter
-    build_streamlined_car("V_CarDirty_1", (-4.6, -5.2, 0.0), rot_z=0.14, mats=mats, col=col, clean=False)
-    build_streamlined_car("V_CarDirty_2", (-5.0, 6.2, 0.0), rot_z=-0.08, mats=mats, col=col, clean=False)
-    build_streamlined_car("V_CarDirty_3", (5.2, -7.8, 0.0), rot_z=2.92, mats=mats, col=col, clean=False)
+    # 3 Dirty cars in distinct weathered 1950s lacquers packed with brown matter
+    build_streamlined_car("V_CarDirty_1", (-4.6, -5.2, 0.0), rot_z=0.14, mats=mats, col=col, clean=False, body_mat_key="car_dirty_body")
+    build_streamlined_car("V_CarDirty_2", (-5.0, 6.2, 0.0), rot_z=-0.08, mats=mats, col=col, clean=False, body_mat_key="car_dirty_burg")
+    build_streamlined_car("V_CarDirty_3", (5.2, -7.8, 0.0), rot_z=2.92, mats=mats, col=col, clean=False, body_mat_key="car_dirty_sage")
     # 1 Immaculate unlocked 4th car (player enters & examines blank GPS dashboard!)
     build_streamlined_car("V_CarClean", (4.2, 4.6, 0.0), rot_z=-0.26, mats=mats, col=col, clean=True, open_door=True)
 
@@ -1669,6 +1856,13 @@ def main():
             cam_loc=(-1.2, -16.5, 2.4),
             target=(0.6, 12.0, 4.8),
             lens=24.0,
+        )
+        # 1b. Close-Up 3/4 Study of the New Streamlined 1950s Jet-Age Cars (Clean + Dirty)
+        render_shot(
+            os.path.join(RENDER_DIR, "01b_cars_closeup.png"),
+            cam_loc=(-0.6, 0.4, 1.45),
+            target=(4.2, 4.6, 0.72),
+            lens=34.0,
         )
         # 2. Inside Immaculate 4th Car: Driver's Eye View Across Blank 4-GPS Dashboard + Peering Watcher Outside!
         rot_c = -0.26
