@@ -12,14 +12,28 @@ interface RemoteVoiceChannel {
   source: MediaStreamAudioSourceNode;
   analyser: AnalyserNode;
   analyserData: Uint8Array<ArrayBuffer>;
+  // Path 1: 3D spatialized proximity voice with distance air-absorption & echo
+  proxHp: BiquadFilterNode;
+  proxAirLp: BiquadFilterNode;
   panner: PannerNode;
   proxGain: GainNode;
+  echoDelay: DelayNode;
+  echoFb: GainNode;
+  echoLp: BiquadFilterNode;
+  echoWetGain: GainNode;
+  // Path 2: 1974 Foundation tether-radio DSP (distant / shaft-separated / spectating)
   radioHp: BiquadFilterNode;
   radioPeak: BiquadFilterNode;
-  radioLp: BiquadFilterNode;
+  radioLp1: BiquadFilterNode;
+  radioLp2: BiquadFilterNode;
   radioShaper: WaveShaperNode;
   radioGain: GainNode;
+  staticSrc: AudioBufferSourceNode;
+  staticBp: BiquadFilterNode;
+  staticGain: GainNode;
+  // Voice activity & radio state
   isSpeaking: boolean;
+  speechEnvelope: number;
   lastRadioMode: boolean;
 }
 
@@ -27,9 +41,15 @@ interface RemoteVoiceChannel {
  * WebRTC Voice Audio Engine:
  * - Captures local microphone (with silent dummy fallback stream so mic-less players can still hear teammates)
  * - Gates microphone via Push-to-Talk (V) or Open Mic + Mute toggle (M)
- * - Routes each remote teammate's WebRTC MediaStream through dual Web Audio paths:
- *   1) Crisp 3D spatialized PannerNode when close & at same elevation (proximity voice)
- *   2) 1974 tether-radio bandpass + carbon-mic saturation when far away, separated by the 48m shaft, or spectating
+ * - Routes each remote teammate's WebRTC MediaStream through two strongly differentiated Web Audio paths:
+ *   1) True 3D HRTF proximity voice (0..26m):
+ *      - Steep, natural distance attenuation (clear 0..2.2m, noticeably quieter at 6m, faint at 15m, gone by 26m)
+ *      - Progressive air-absorption lowpass (14kHz -> 950Hz) and bass rolloff (70Hz -> 280Hz)
+ *      - Distance-scaled spatial slapback echo (tight concrete corridor bounce underground, wider open-plains echo outdoors)
+ *   2) Degraded 1974 Foundation tether-radio (>18m or separated by shaft/floor/area/spectating):
+ *      - Strict narrowband telephone/walkie-talkie filter (660Hz HP -> 1380Hz nasal peak -> dual 1850Hz LP)
+ *      - Carbon-mic saturation with level compensation (NEVER louder than close-up voice!)
+ *      - Gated static hiss ONLY while the remote teammate speaks, plus further volume & signal fade at extreme range (>45m)
  */
 export class VoiceAudioManager {
   private audio: AudioEngine;
@@ -40,6 +60,7 @@ export class VoiceAudioManager {
   private localAnalyser: AnalyserNode | null = null;
   private localAnalyserData: Uint8Array<ArrayBuffer> | null = null;
   private silentFallbackStream: MediaStream | null = null;
+  private sharedNoiseBuffer: AudioBuffer | null = null;
 
   private remoteChannels: Map<string, RemoteVoiceChannel> = new Map();
   private micState: MicState = 'idle';
@@ -140,6 +161,22 @@ export class VoiceAudioManager {
     }
   }
 
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.sharedNoiseBuffer && this.sharedNoiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.sharedNoiseBuffer;
+    }
+    const len = Math.floor(ctx.sampleRate * 2.5);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      // Slightly gritty radio crackle + white noise hiss
+      const crackle = Math.random() < 0.0025 ? (Math.random() * 2 - 1) * 2.2 : 0;
+      data[i] = Math.max(-1, Math.min(1, (Math.random() * 2 - 1) * 0.45 + crackle));
+    }
+    this.sharedNoiseBuffer = buf;
+    return buf;
+  }
+
   private setupLocalAnalyser(stream: MediaStream): void {
     const ctx = this.audio.getContext();
     if (!ctx) return;
@@ -175,6 +212,7 @@ export class VoiceAudioManager {
     const audioEl = document.createElement('audio');
     audioEl.srcObject = stream;
     audioEl.muted = true;
+    audioEl.volume = 0;
     audioEl.autoplay = true;
     audioEl.setAttribute('playsinline', 'true');
     audioEl.style.display = 'none';
@@ -188,37 +226,76 @@ export class VoiceAudioManager {
     const analyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
     source.connect(analyser);
 
-    // Path 1: 3D spatialized proximity voice
+    // ---- Path 1: 3D spatialized proximity voice + air absorption + distance echo ----
+    const proxHp = ctx.createBiquadFilter();
+    proxHp.type = 'highpass';
+    proxHp.frequency.value = 70;
+    proxHp.Q.value = 0.7;
+
+    const proxAirLp = ctx.createBiquadFilter();
+    proxAirLp.type = 'lowpass';
+    proxAirLp.frequency.value = 14000;
+    proxAirLp.Q.value = 0.65;
+
+    // Pure HRTF directionality; distance attenuation is driven explicitly by proxGain
+    // so our curve is steep, unmistakable, and actually reaches silence at 26m.
     const panner = ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
-    panner.refDistance = 2.4;
-    panner.maxDistance = 28.0;
-    panner.rolloffFactor = 1.25;
+    panner.refDistance = 1.0;
+    panner.maxDistance = 1000.0;
+    panner.rolloffFactor = 0.0;
 
     const proxGain = ctx.createGain();
-    proxGain.gain.value = 1.0;
+    proxGain.gain.value = 0.0;
 
-    source.connect(panner);
+    // Spatial distance slapback echo (bounces off concrete walls underground / open plains outdoors)
+    const echoDelay = ctx.createDelay(0.35);
+    echoDelay.delayTime.value = 0.075;
+    const echoLp = ctx.createBiquadFilter();
+    echoLp.type = 'lowpass';
+    echoLp.frequency.value = 1600;
+    const echoFb = ctx.createGain();
+    echoFb.gain.value = 0.34;
+    const echoWetGain = ctx.createGain();
+    echoWetGain.gain.value = 0.0;
+
+    source.connect(proxHp);
+    proxHp.connect(proxAirLp);
+    // Dry spatial send
+    proxAirLp.connect(panner);
+    // Wet echo loop also spatialized at the remote speaker's 3D position
+    proxAirLp.connect(echoDelay);
+    echoDelay.connect(echoLp);
+    echoLp.connect(echoFb);
+    echoFb.connect(echoDelay);
+    echoLp.connect(echoWetGain);
+    echoWetGain.connect(panner);
+
     panner.connect(proxGain);
     proxGain.connect(voiceBus);
 
-    // Path 2: 1974 Foundation tether-radio DSP (for long distance / bunker separation / spectating)
+    // ---- Path 2: 1974 Foundation tether-radio DSP (strictly narrowband, quieter & static-laced) ----
     const radioHp = ctx.createBiquadFilter();
     radioHp.type = 'highpass';
-    radioHp.frequency.value = 420;
-    radioHp.Q.value = 1.2;
+    radioHp.frequency.value = 660;
+    radioHp.Q.value = 1.45;
 
     const radioPeak = ctx.createBiquadFilter();
     radioPeak.type = 'peaking';
-    radioPeak.frequency.value = 1320;
-    radioPeak.Q.value = 1.4;
-    radioPeak.gain.value = 5.5;
+    radioPeak.frequency.value = 1380;
+    radioPeak.Q.value = 1.8;
+    radioPeak.gain.value = 3.8;
 
-    const radioLp = ctx.createBiquadFilter();
-    radioLp.type = 'lowpass';
-    radioLp.frequency.value = 2150;
-    radioLp.Q.value = 1.05;
+    const radioLp1 = ctx.createBiquadFilter();
+    radioLp1.type = 'lowpass';
+    radioLp1.frequency.value = 1850;
+    radioLp1.Q.value = 1.4;
+
+    const radioLp2 = ctx.createBiquadFilter();
+    radioLp2.type = 'lowpass';
+    radioLp2.frequency.value = 2050;
+    radioLp2.Q.value = 0.9;
 
     const radioShaper = ctx.createWaveShaper();
     radioShaper.curve = this.audio.getSharedRadioDistortionCurve() as Float32Array<ArrayBuffer>;
@@ -229,10 +306,27 @@ export class VoiceAudioManager {
 
     source.connect(radioHp);
     radioHp.connect(radioPeak);
-    radioPeak.connect(radioLp);
-    radioLp.connect(radioShaper);
+    radioPeak.connect(radioLp1);
+    radioLp1.connect(radioLp2);
+    radioLp2.connect(radioShaper);
     radioShaper.connect(radioGain);
     radioGain.connect(voiceBus);
+
+    // Gated tether-radio static hiss (audible ONLY while remote peer is speaking on radio!)
+    const staticSrc = ctx.createBufferSource();
+    staticSrc.buffer = this.getNoiseBuffer(ctx);
+    staticSrc.loop = true;
+    const staticBp = ctx.createBiquadFilter();
+    staticBp.type = 'bandpass';
+    staticBp.frequency.value = 1350;
+    staticBp.Q.value = 1.1;
+    const staticGain = ctx.createGain();
+    staticGain.gain.value = 0.0;
+
+    staticSrc.connect(staticBp);
+    staticBp.connect(staticGain);
+    staticGain.connect(voiceBus);
+    staticSrc.start(ctx.currentTime, Math.random() * 1.5);
 
     this.remoteChannels.set(peerId, {
       peerId,
@@ -241,14 +335,25 @@ export class VoiceAudioManager {
       source,
       analyser,
       analyserData,
+      proxHp,
+      proxAirLp,
       panner,
       proxGain,
+      echoDelay,
+      echoFb,
+      echoLp,
+      echoWetGain,
       radioHp,
       radioPeak,
-      radioLp,
+      radioLp1,
+      radioLp2,
       radioShaper,
       radioGain,
+      staticSrc,
+      staticBp,
+      staticGain,
       isSpeaking: false,
+      speechEnvelope: 0,
       lastRadioMode: false,
     });
   }
@@ -257,13 +362,24 @@ export class VoiceAudioManager {
     const ch = this.remoteChannels.get(peerId);
     if (!ch) return;
     try {
+      ch.staticSrc.stop();
+      ch.staticSrc.disconnect();
+      ch.staticBp.disconnect();
+      ch.staticGain.disconnect();
       ch.source.disconnect();
       ch.analyser.disconnect();
+      ch.proxHp.disconnect();
+      ch.proxAirLp.disconnect();
+      ch.echoDelay.disconnect();
+      ch.echoFb.disconnect();
+      ch.echoLp.disconnect();
+      ch.echoWetGain.disconnect();
       ch.panner.disconnect();
       ch.proxGain.disconnect();
       ch.radioHp.disconnect();
       ch.radioPeak.disconnect();
-      ch.radioLp.disconnect();
+      ch.radioLp1.disconnect();
+      ch.radioLp2.disconnect();
       ch.radioShaper.disconnect();
       ch.radioGain.disconnect();
       ch.audioEl.pause();
@@ -276,7 +392,7 @@ export class VoiceAudioManager {
   }
 
   public update(
-    listenerPos: THREE.Vector3,
+    listenerHeadPos: THREE.Vector3,
     listenerArea: GameArea,
     listenerUnderground: boolean,
     listenerSpectating: boolean,
@@ -297,9 +413,12 @@ export class VoiceAudioManager {
 
     const ctx = this.audio.getContext();
     if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     const now = ctx.currentTime;
 
-    // 2. Update each remote peer's 3D panner & proximity-vs-radio crossfade
+    // 2. Update each remote peer's 3D proximity, air absorption, echo & 1974 tether-radio DSP
     for (const [peerId, ch] of this.remoteChannels) {
       ch.analyser.getByteTimeDomainData(ch.analyserData);
       let peak = 0;
@@ -307,12 +426,17 @@ export class VoiceAudioManager {
         const v = Math.abs(ch.analyserData[i] - 128) / 128;
         if (v > peak) peak = v;
       }
-      ch.isSpeaking = peak > 0.04;
+      ch.isSpeaking = peak > 0.036;
+      // Smooth envelope for gating radio static cleanly when remote peer speaks
+      const envTarget = ch.isSpeaking ? Math.min(1, peak * 3.8) : 0;
+      ch.speechEnvelope += (envTarget - ch.speechEnvelope) * (envTarget > ch.speechEnvelope ? 0.45 : 0.14);
 
       const info = getRemoteInfo(peerId);
       if (!info) {
-        ch.proxGain.gain.setTargetAtTime(0.0, now, 0.08);
-        ch.radioGain.gain.setTargetAtTime(0.75, now, 0.08);
+        ch.proxGain.gain.setTargetAtTime(0.0, now, 0.06);
+        ch.echoWetGain.gain.setTargetAtTime(0.0, now, 0.06);
+        ch.radioGain.gain.setTargetAtTime(0.14, now, 0.06);
+        ch.staticGain.gain.setTargetAtTime(ch.speechEnvelope * 0.022, now, 0.05);
         ch.lastRadioMode = true;
         continue;
       }
@@ -322,30 +446,76 @@ export class VoiceAudioManager {
       const hy = info.pos.y + 1.56;
       const hz = info.pos.z;
       if (ch.panner.positionX) {
-        ch.panner.positionX.setTargetAtTime(hx, now, 0.04);
-        ch.panner.positionY.setTargetAtTime(hy, now, 0.04);
-        ch.panner.positionZ.setTargetAtTime(hz, now, 0.04);
+        ch.panner.positionX.setTargetAtTime(hx, now, 0.03);
+        ch.panner.positionY.setTargetAtTime(hy, now, 0.03);
+        ch.panner.positionZ.setTargetAtTime(hz, now, 0.03);
+      } else if (typeof ch.panner.setPosition === 'function') {
+        ch.panner.setPosition(hx, hy, hz);
       }
+
+      const dist = Math.hypot(hx - listenerHeadPos.x, hy - listenerHeadPos.y, hz - listenerHeadPos.z);
+      const verticalFloorSep = Math.abs(hy - listenerHeadPos.y) > 4.2;
 
       const separated =
         listenerSpectating ||
         info.area !== listenerArea ||
-        info.underground !== listenerUnderground;
+        info.underground !== listenerUnderground ||
+        verticalFloorSep;
 
-      let radioBlend = 0;
       if (separated) {
-        radioBlend = 1.0;
-      } else {
-        const dist = Math.hypot(hx - listenerPos.x, hy - (listenerPos.y + 1.56), hz - listenerPos.z);
-        // Pure crisp proximity under 12m; smooth crossfade into 1974 tether-radio 12m..22m
-        radioBlend = THREE.MathUtils.clamp((dist - 12.0) / 10.0, 0, 1);
+        // Separated by shaft, floor, area, or spectating -> pure quiet gritty 1974 tether-radio
+        // (radioShaper applies ~3x small-signal drive, so 0.13 post-shaper sits clearly quieter than close proximity)
+        ch.proxGain.gain.setTargetAtTime(0.0, now, 0.06);
+        ch.echoWetGain.gain.setTargetAtTime(0.0, now, 0.06);
+        // Slightly weaker & static-heavier if across a huge distance/shaft
+        const sepAtten = THREE.MathUtils.clamp(1.0 - (dist - 35.0) / 140.0, 0.52, 1.0);
+        ch.radioGain.gain.setTargetAtTime(0.13 * sepAtten, now, 0.07);
+        ch.radioLp1.frequency.setTargetAtTime(1620, now, 0.08);
+        ch.staticGain.gain.setTargetAtTime(ch.speechEnvelope * (0.032 + (1.0 - sepAtten) * 0.03), now, 0.04);
+        ch.lastRadioMode = true;
+        continue;
       }
 
-      ch.lastRadioMode = radioBlend > 0.55;
-      const proxLevel = 1.0 - radioBlend * 0.94;
-      const radioLevel = radioBlend * 0.85;
-      ch.proxGain.gain.setTargetAtTime(proxLevel, now, 0.08);
+      // ---- Same area & elevation: steep, dramatic 3D proximity attenuation ----
+      // Close (0..2.2m): 1.00 | 6m: ~0.46 | 10m: ~0.22 | 16m: ~0.08 | 24m: ~0.015 | >=26m: 0.0
+      let proxLevel = 1.0;
+      if (dist > 2.0) {
+        const dEff = dist - 2.0;
+        const rawCurve = 1.0 / (1.0 + Math.pow(dEff / 3.4, 1.65));
+        const cutoffFade = 1.0 - THREE.MathUtils.smoothstep(dist, 20.0, 26.5);
+        proxLevel = rawCurve * cutoffFade;
+      }
+
+      // Air absorption & proximity-bass loss: crisp 14kHz right beside you -> muffled 950Hz far away
+      const airT = THREE.MathUtils.clamp((dist - 2.2) / 18.0, 0, 1);
+      const airLpHz = 14000 * Math.pow(950 / 14000, airT); // perceptual logarithmic sweep
+      const bodyHpHz = THREE.MathUtils.lerp(70, 290, airT);
+
+      // Spatial slapback echo grows with distance (tight concrete bounce underground, wider plains echo outside)
+      const echoT = THREE.MathUtils.clamp((dist - 3.0) / 13.0, 0, 1);
+      const echoDelaySec = listenerUnderground ? 0.058 : 0.112;
+      const echoFbVal = listenerUnderground ? 0.38 : 0.24;
+      const echoWet = echoT * (listenerUnderground ? 0.52 : 0.34);
+
+      ch.proxAirLp.frequency.setTargetAtTime(airLpHz, now, 0.06);
+      ch.proxHp.frequency.setTargetAtTime(bodyHpHz, now, 0.06);
+      ch.echoDelay.delayTime.setTargetAtTime(echoDelaySec, now, 0.08);
+      ch.echoFb.gain.setTargetAtTime(echoFbVal, now, 0.08);
+      ch.echoWetGain.gain.setTargetAtTime(echoWet, now, 0.06);
+
+      // 1974 Tether-radio ONLY fades in once truly far away (>18m..28m), and stays MUCH quieter & tinnier than close voice!
+      // (Compensates for radioShaper's ~3x small-signal overdrive so distant radio never sounds loud like close proximity.)
+      const radioBlend = THREE.MathUtils.smoothstep(dist, 18.0, 28.0);
+      const farRadioFade = THREE.MathUtils.clamp(1.0 - (dist - 40.0) / 100.0, 0.45, 1.0);
+      const radioLevel = radioBlend * 0.125 * farRadioFade;
+      const radioLpHz = THREE.MathUtils.lerp(1850, 1360, THREE.MathUtils.clamp((dist - 25.0) / 70.0, 0, 1));
+      const staticLevel = radioBlend * ch.speechEnvelope * (0.028 + (1.0 - farRadioFade) * 0.036);
+
+      ch.proxGain.gain.setTargetAtTime(proxLevel, now, 0.05);
       ch.radioGain.gain.setTargetAtTime(radioLevel, now, 0.08);
+      ch.radioLp1.frequency.setTargetAtTime(radioLpHz, now, 0.08);
+      ch.staticGain.gain.setTargetAtTime(staticLevel, now, 0.04);
+      ch.lastRadioMode = radioBlend > 0.5;
     }
   }
 

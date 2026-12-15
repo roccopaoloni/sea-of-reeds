@@ -4015,7 +4015,21 @@ export class GameApp {
 
       const surfaceTargets = this.collectSurfaceTargets();
       const viewPos = this.spectating ? this.camera.position : this.playerPos;
-      this.blueWorld.update(dt, elapsed, viewPos, this.camera, surfaceTargets, this.net.myId || 'local');
+      const allBlueUndergroundPositions: THREE.Vector3[] = [];
+      for (const av of this.remoteAvatars.values()) {
+        if (av.alive && !av.extracted && av.currentArea === 'blue' && av.currentPos.y < -40) {
+          allBlueUndergroundPositions.push(av.currentPos);
+        }
+      }
+      this.blueWorld.update(
+        dt,
+        elapsed,
+        viewPos,
+        this.camera,
+        surfaceTargets,
+        this.net.myId || 'local',
+        allBlueUndergroundPositions
+      );
 
       // Host broadcasts Giant pose at 10Hz while active so clients interpolate smoothly
       if (this.net.isHost() && this.blueWorld.isGiantActive()) {
@@ -4698,10 +4712,12 @@ export class GameApp {
     }
 
     // 3. Update WebRTC 3D proximity & 1974 tether-radio voice mixing
-    const listenerPos = this.spectating ? this.camera.position : this.playerPos;
+    // Always sync Web Audio listener to the live camera first so HRTF panning & distances are zero-lag and exact.
+    this.audio.updateListener(this.camera);
+    const listenerHeadPos = this.camera.position;
     const listenerUnder = this.spectating ? this.camera.position.y < -15 : this.underground;
     this.voiceAudio.update(
-      listenerPos,
+      listenerHeadPos,
       this.activeArea,
       listenerUnder,
       this.spectating,

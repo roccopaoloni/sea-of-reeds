@@ -939,6 +939,7 @@ export class AudioEngine {
 
   public updateListener(camera: THREE.Camera): void {
     if (!this.ctx) return;
+    camera.updateMatrixWorld();
     const listener = this.ctx.listener;
     const pos = new THREE.Vector3();
     const fwd = new THREE.Vector3();
@@ -957,6 +958,9 @@ export class AudioEngine {
       listener.upX.setValueAtTime(up.x, t);
       listener.upY.setValueAtTime(up.y, t);
       listener.upZ.setValueAtTime(up.z, t);
+    } else if (typeof listener.setPosition === 'function' && typeof listener.setOrientation === 'function') {
+      listener.setPosition(pos.x, pos.y, pos.z);
+      listener.setOrientation(fwd.x, fwd.y, fwd.z, up.x, up.y, up.z);
     }
   }
 }

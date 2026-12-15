@@ -179,6 +179,8 @@ export class BlueTestWorld {
   private doorL3ColliderIdx = -1;
   private l1ForceAttempts = 0;
   private l1SlammedBehind = false;
+  private l1SlamPlayed = false;
+  private l1AutoCloseTimer: number | null = null;
 
   // Door 7 gaunt peering figure + close-up Door 07 scare (silence -> 3 knocks -> silhouette -> slam + sludge + lamp blowout)
   private door7Figure = new THREE.Group();
@@ -399,6 +401,8 @@ export class BlueTestWorld {
 
     if (snap.l1SlammedBehind) {
       this.l1SlammedBehind = true;
+      this.l1SlamPlayed = true;
+      this.l1ForceAttempts = Math.max(this.l1ForceAttempts, 2);
       this.doors['L1'].currentAngle = 0.0;
       this.doors['L1'].targetAngle = 0.0;
       this.doors['L1'].pivot.rotation.y = 0.0;
@@ -2090,33 +2094,48 @@ export class BlueTestWorld {
   }
 
   public execDoorL1Force(): void {
-    if (!this.screechTriggered || this.l1SlammedBehind) return;
+    if (!this.screechTriggered) return;
     const l1ForceItem = this.interactables.find((i) => i.id === 'door_l1_force');
+    if (this.l1AutoCloseTimer !== null) {
+      window.clearTimeout(this.l1AutoCloseTimer);
+      this.l1AutoCloseTimer = null;
+    }
     this.l1ForceAttempts++;
-    if (this.l1ForceAttempts === 1) {
+    if (this.l1ForceAttempts === 1 && !this.l1SlamPlayed) {
       this.doors['L1'].speed = 2.4;
       this.doors['L1'].targetAngle = 0.42;
       if (l1ForceItem) l1ForceItem.label = 'E · SHOVE HARDER!';
       this.cb.onDoorL1Resist(1);
     } else {
-      this.doors['L1'].speed = 3.2;
-      this.doors['L1'].targetAngle = 1.28;
+      // Allow re-forcing Door L-1 open even after it has slammed shut (prevents multiplayer trap!)
+      this.l1SlammedBehind = false;
+      this.doors['L1'].speed = 3.4;
+      this.doors['L1'].targetAngle = 1.42;
+      if (l1ForceItem) l1ForceItem.label = 'E · FORCE DOOR OPEN';
       this.cb.onDoorL1Resist(2);
-      setTimeout(() => {
+      this.l1AutoCloseTimer = window.setTimeout(() => {
+        this.l1AutoCloseTimer = null;
         if (!this.l1SlammedBehind) {
           this.doors['L1'].speed = 0.34;
           this.doors['L1'].targetAngle = 0.0;
         }
-      }, 1100);
+      }, 3200);
     }
   }
 
   public execDoorL1SlamBehind(): void {
     if (this.l1SlammedBehind) return;
+    if (this.l1AutoCloseTimer !== null) {
+      window.clearTimeout(this.l1AutoCloseTimer);
+      this.l1AutoCloseTimer = null;
+    }
     this.l1SlammedBehind = true;
     this.doors['L1'].speed = 5.5;
     this.doors['L1'].targetAngle = 0.0;
-    this.cb.onDoorL1SlamBehind();
+    if (!this.l1SlamPlayed) {
+      this.l1SlamPlayed = true;
+      this.cb.onDoorL1SlamBehind();
+    }
   }
 
   public execClippingTaken(openModal: boolean): void {
@@ -2235,11 +2254,11 @@ export class BlueTestWorld {
     const l1ForceItem: Interactable = {
       id: 'door_l1_force',
       label: 'E · FORCE DOOR OPEN',
-      position: new THREE.Vector3(-1.82, y0 + 1.2, -142),
-      radius: 2.4,
+      // Centered on the doorway threshold so both trapped players inside L-1 AND teammates in the corridor can force it open
+      position: new THREE.Vector3(-1.62, y0 + 1.2, -142),
+      radius: 2.65,
       enabled: () =>
         this.screechTriggered &&
-        !this.l1SlammedBehind &&
         this.doors['L1'].currentAngle < 0.72,
       onInteract: () => this.dispatchOrExec('door_l1_force', () => this.execDoorL1Force()),
     };
@@ -2377,7 +2396,8 @@ export class BlueTestWorld {
     playerPos: THREE.Vector3,
     camera: THREE.Camera,
     surfaceTargets?: SurfacePlayerTarget[],
-    localPlayerId = 'local'
+    localPlayerId = 'local',
+    allUndergroundPositions?: THREE.Vector3[]
   ): void {
     this.skyDome.position.copy(camera.position);
     (this.skyDome.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
@@ -2576,9 +2596,19 @@ export class BlueTestWorld {
       this.bunkerColliders[this.doorL1ColliderIdx] = makeBoxFromCenter(0, -999, 0, 0.1, 0.1, 0.1);
     }
 
+    // Only slam L-1 behind once it was actually forced open AND zero players remain inside Room L-1
+    // (Prevents a teammate standing outside in the corridor from slamming the door shut on someone inside!)
+    const isInsideRoomL1 = (p: THREE.Vector3) =>
+      p.y < -40 && p.x < -1.48 && Math.abs(p.z - -142) < 3.4;
+    const anyPlayerInsideL1 =
+      isInsideRoomL1(playerPos) ||
+      (allUndergroundPositions ? allUndergroundPositions.some(isInsideRoomL1) : false);
+
     if (
       this.screechTriggered &&
       !this.l1SlammedBehind &&
+      this.doors['L1'].currentAngle > 0.12 &&
+      !anyPlayerInsideL1 &&
       playerPos.y < -40 &&
       playerPos.x > -1.25 &&
       Math.abs(playerPos.z - -142) < 4.5
