@@ -51,6 +51,7 @@ export class PS1Pipeline {
         uFlash: { value: 0.0 },
         uBlueGrade: { value: 0.0 },
         uGreenGrade: { value: 0.0 },
+        uVioletGrade: { value: 0.0 },
         uFade: { value: 0.0 },
         uExposure: { value: 1.08 },
       },
@@ -74,6 +75,7 @@ export class PS1Pipeline {
         uniform float uFlash;
         uniform float uBlueGrade;
         uniform float uGreenGrade;
+        uniform float uVioletGrade;
         uniform float uFade;
         uniform float uExposure;
         varying vec2 vUv;
@@ -196,15 +198,21 @@ export class PS1Pipeline {
           srgb = clamp((srgb - 0.01) * 1.02, 0.0, 1.0);
           float luma = dot(srgb, vec3(0.299, 0.587, 0.114));
 
-          // Subtle shadow cool-slate magnetic tape look + canon Blue cerulean / Green verdant tinge
+          // Subtle shadow cool-slate magnetic tape look + canon Blue cerulean / Green verdant / Violet dusk tinge
           vec3 coldShadow = mix(vec3(0.95, 0.99, 1.04), vec3(0.82, 0.96, 1.18), uBlueGrade);
           coldShadow = mix(coldShadow, vec3(0.84, 1.12, 0.88), uGreenGrade);
+          coldShadow = mix(coldShadow, vec3(1.04, 0.86, 1.18), uVioletGrade);
           srgb *= mix(coldShadow, vec3(1.01, 1.01, 1.0), smoothstep(0.14, 0.82, luma));
           if (uGreenGrade > 0.005) {
             // Canon Green Test: deeper greens + subtle green tinge while preserving normal object colors underneath!
             float greenDominance = clamp((srgb.g - max(srgb.r, srgb.b)) * 2.4, 0.0, 1.0);
             vec3 deeperGreen = vec3(srgb.r * 0.95, min(1.0, srgb.g * (1.05 + greenDominance * 0.14) + 0.008), srgb.b * 0.94);
             srgb = mix(srgb, deeperGreen, uGreenGrade * 0.58);
+          }
+          if (uVioletGrade > 0.005) {
+            // Canon Violet Test: bruised dusk violet cast over gray silent concrete while preserving amber/brown & CRT hues!
+            vec3 violetTint = vec3(min(1.0, srgb.r * 1.03 + 0.012), srgb.g * 0.93, min(1.0, srgb.b * 1.10 + 0.018));
+            srgb = mix(srgb, violetTint, uVioletGrade * 0.54);
           }
 
           // Dread desaturation + cold sickly contrast shift
@@ -307,12 +315,13 @@ export class PS1Pipeline {
     this.rebuildRT();
   }
 
-  public setHorrorState(dread: number, glitch: number, flash = 0, blueGrade = 0, greenGrade = 0): void {
+  public setHorrorState(dread: number, glitch: number, flash = 0, blueGrade = 0, greenGrade = 0, violetGrade = 0): void {
     this.postMat.uniforms.uDread.value = THREE.MathUtils.clamp(dread, 0, 1);
     this.postMat.uniforms.uGlitch.value = THREE.MathUtils.clamp(glitch, 0, 1);
     this.postMat.uniforms.uFlash.value = THREE.MathUtils.clamp(flash, 0, 1);
     this.postMat.uniforms.uBlueGrade.value = THREE.MathUtils.clamp(blueGrade, 0, 1);
     this.postMat.uniforms.uGreenGrade.value = THREE.MathUtils.clamp(greenGrade, 0, 1);
+    this.postMat.uniforms.uVioletGrade.value = THREE.MathUtils.clamp(violetGrade, 0, 1);
   }
 
   public setFade(amount: number): void {

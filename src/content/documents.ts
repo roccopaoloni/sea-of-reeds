@@ -176,6 +176,75 @@ export const DOCUMENTS: Record<string, GameDocument> = {
     boardTitle: 'Silver Feathers Clippings',
     boardTag: 'GREEN BUNKER',
   },
+
+  violet_chart_mczirka: {
+    id: 'violet_chart_mczirka',
+    code: 'DOC-E093-V1',
+    title: 'PATIENT CHART · CITIZEN JENNIFER MCZIRKA',
+    date: '1953 · X.E.A. FLOOR 74 · CAPSULE 04',
+    location: 'Dr. Borisizki Clinic · Containment Chamber',
+    summary: 'Medical chart mounted on Capsule 04 detailing a three-day cleansing in the Lord\'s Tears.',
+    body: [
+      'VITALS: STABLE · RESPIRATION ASSISTED · MIXTURE: PURIFICATION BATH (MODIFIED).',
+      '"Citizen Jennifer McZirka did suffer a lapse of the heart that did lead her to lay with her neighbor twice upon nights of her husband\'s departure from their home."',
+      '"Patient did submit herself into the Lord\'s and our hands for cleansing of mind and body. Prayer administered by High Father Uwalakin and patient submitted to a three day period in the Lord\'s tears to cleanse her system then released in good spirits."',
+    ],
+    highlighted: [
+      'Personality flaws and moral lapses treated as clinical ailments.',
+      'Submitted to a three-day bath in "the Lord\'s Tears" by High Father Uwalakin.',
+    ],
+    discLayerTitle: 'CLIPPED CLINICAL ADDENDUM (DOCTOR\'S HAND)',
+    discLayerText:
+      '"20 cycles. Brain injury & moral misalignment following hov-ride crash at 18. Mixture adjusted for pregnancy before immersion. Keep intake log sealed from High Fathers."',
+    boardTitle: 'McZirka Capsule Chart',
+    boardTag: 'FLOOR 74',
+  },
+
+  violet_chart_farafan: {
+    id: 'violet_chart_farafan',
+    code: 'DOC-E093-V2',
+    title: 'PATIENT CHART · CITIZEN ALBERIOUS FARAFAN',
+    date: '1953 · X.E.A. FLOOR 74 · CAPSULE 05',
+    location: 'Dr. Borisizki Clinic · Containment Chamber',
+    summary: 'Topmost patient chart on Capsule 05 sentencing a farmer to a week-long Tears bath for blasphemy.',
+    body: [
+      'VITALS: ELEVATED PULSE · RESPIRATION ASSISTED · MIXTURE: 80% HOLY TEARS SOUL CLEANSING.',
+      '"Citizen Alberious Farafan struck out at a High Father during a sermon, blaspheming that the Lord\'s tears did turn his daughter to be unright in mind and heart thusly laying blame for her whoreish activities at the feet of the High Father and his blessing."',
+      '"With no proof of these blasphemes the Forgiving Judge and the Punishing Judge did agree that Alberious Farafan should bathe in the Lord\'s tears himself for a week to be cleansed of mind and soul thus to prove his daughter\'s ways are fault of not The Fathers Hands and to give him peace of self."',
+    ],
+    highlighted: [
+      'Blamed the Lord\'s Tears for changing his daughter; struck a High Father.',
+      'Sentenced by the Forgiving & Punishing Judges to a week in 80% Tears.',
+    ],
+    discLayerTitle: 'SCRATCHED IN PENCIL ON REVERSE',
+    discLayerText:
+      '"Farmer from outside Silver Feathers. Lost kin to an Unclean; High Fathers denied compensation. H.F.T. stock running dry—may have to go through the Dark."',
+    boardTitle: 'Farafan Capsule Chart',
+    boardTag: 'FLOOR 74',
+  },
+
+  violet_lords_tears_binder: {
+    id: 'violet_lords_tears_binder',
+    code: 'DOC-E093-V3',
+    title: 'BINDER: "THE LORD\'S TEARS"',
+    date: '1953 · RECOVERED CANON LEDGER',
+    location: 'X.E.A. Floor 74 · Reception Desk',
+    summary: 'Heavy crimson-and-cream clinical ledger recovered from Dr. Borisizki\'s reception desk.',
+    body: [
+      'LEDGER OF BLESSED PURIFICATIONIST DR. BORISIZKI — FLOOR 74 CLINICAL FORMULATIONS.',
+      'ENTRY 14-B: Jennifer McZirka (20 cycles) — Tears bath administered for moral misalignment. Medical officer notes seven private visits prior to immersion; dosage altered accordingly.',
+      'ENTRY 19-A: Alberious Farafan — Sentenced to 80% Holy Tears bath after confronting High Father over Unclean losses near Silver Feathers. Three wounded Blessed Militia placed on 75% Nutrient / 25% Blessing mixture (identities withheld).',
+    ],
+    highlighted: [
+      'Dr. Borisizki\'s Purificationist clinic dosed both civilians and Blessed Militia in "the Lord\'s Tears".',
+      'Pure Tears concentrations escalate from "cleansing" toward catastrophic restructuring.',
+    ],
+    discLayerTitle: 'TUCKED INSIDE THE BACK COVER',
+    discLayerText:
+      '"Do not step off at 13 or 113. The shafts were framed and sealed when the capsules failed. The amber leaks downward into the street."',
+    boardTitle: '"The Lord\'s Tears" Binder',
+    boardTag: 'RECOVERED',
+  },
 };
 
 export const DOCUMENT_LIST: GameDocument[] = Object.values(DOCUMENTS);

@@ -775,6 +775,168 @@ export class AudioEngine {
     oscB.stop(now + durationSec + 0.1);
   }
 
+  /** Capacitive flat-panel touch tone for X.E.A. Faithful OS keyboard & elevator touch keypad */
+  public playTouchKeyBeep(error = false): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = error ? 'sawtooth' : 'sine';
+    osc.frequency.setValueAtTime(error ? 210 : 880, now);
+    if (error) {
+      osc.frequency.linearRampToValueAtTime(140, now + 0.22);
+    }
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(error ? 0.22 : 0.10, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (error ? 0.28 : 0.08));
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + (error ? 0.3 : 0.09));
+  }
+
+  /** Vintage elevator brass arrival ding or eerie hollow shaft drag past missing floors 13 / 113 */
+  public playElevatorCue(kind: 'ding' | 'missing_floor_drag'): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (kind === 'ding') {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1046.5, now); // C6 brass bell
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'triangle';
+      osc2.frequency.setValueAtTime(2093.0, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.24, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.35);
+      const g2 = ctx.createGain();
+      g2.gain.setValueAtTime(0.08, now);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+      osc.connect(g);
+      osc2.connect(g2);
+      g.connect(this.sfxGain);
+      g2.connect(this.sfxGain);
+      osc.start(now);
+      osc2.start(now);
+      osc.stop(now + 1.4);
+      osc2.stop(now + 0.6);
+      return;
+    }
+    // Hollow metallic shaft resonance drag as elevator passes empty floor 13 / 113
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(78, now);
+    osc.frequency.linearRampToValueAtTime(52, now + 0.7);
+    osc.frequency.linearRampToValueAtTime(72, now + 1.45);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 180;
+    bp.Q.value = 3.2;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.26, now + 0.25);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 1.55);
+  }
+
+  /** C4 breaching charge detonation on Floor 74's key-coded security door */
+  public playC4Detonation(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const len = Math.floor(ctx.sampleRate * 1.65);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / ctx.sampleRate;
+      const env = Math.exp(-t * 6.5) + 0.35 * Math.exp(-t * 2.1);
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2200, now);
+    lp.frequency.exponentialRampToValueAtTime(180, now + 1.4);
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.getRadioDistortionCurve() as Float32Array<ArrayBuffer>;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.95, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
+    src.connect(lp);
+    lp.connect(shaper);
+    shaper.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+
+    // Chest-rattling shockwave boom
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(128, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.65);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.92, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    osc.connect(og);
+    og.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.75);
+  }
+
+  /** Terrifying skyward resonant bellow emitted by the colossal expressway Torso Unclean */
+  public playUncleanBellow(durationSec = 3.8): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc1.frequency.setValueAtTime(74, now);
+    osc1.frequency.linearRampToValueAtTime(118, now + 0.55);
+    osc1.frequency.linearRampToValueAtTime(92, now + durationSec * 0.68);
+    osc1.frequency.exponentialRampToValueAtTime(38, now + durationSec);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sawtooth';
+    osc2.frequency.setValueAtTime(77.5, now);
+    osc2.frequency.linearRampToValueAtTime(123.5, now + 0.55);
+    osc2.frequency.exponentialRampToValueAtTime(36, now + durationSec);
+
+    const formant = ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(310, now);
+    formant.frequency.linearRampToValueAtTime(520, now + 0.65);
+    formant.frequency.linearRampToValueAtTime(210, now + durationSec);
+    formant.Q.value = 2.6;
+
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.getRadioDistortionCurve() as Float32Array<ArrayBuffer>;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.76, now + 0.35);
+    g.gain.setValueAtTime(0.68, now + durationSec * 0.62);
+    g.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+
+    osc1.connect(formant);
+    osc2.connect(formant);
+    formant.connect(shaper);
+    shaper.connect(g);
+    g.connect(this.sfxGain);
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + durationSec + 0.1);
+    osc2.stop(now + durationSec + 0.1);
+  }
+
   public updateListener(camera: THREE.Camera): void {
     if (!this.ctx) return;
     const listener = this.ctx.listener;

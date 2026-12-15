@@ -1,6 +1,6 @@
 import { DiscColor } from '../content/intake';
 
-export type GameArea = 'hub' | 'blue' | 'green';
+export type GameArea = 'hub' | 'blue' | 'green' | 'violet';
 
 export interface LobbyPlayerInfo {
   id: string;
@@ -143,10 +143,75 @@ export interface GreenWorldSnapshot {
   tapeTimeSec: number;
 }
 
+export type VioletActionType =
+  | 'wipe_dirty_car'
+  | 'inspect_dirty_car'
+  | 'enter_clean_car'
+  | 'inspect_dashboard'
+  | 'escort_arrived'
+  | 'exit_clean_car_wireless'
+  | 'lobby_pc_lockout'
+  | 'elevator_go_114'
+  | 'inspect_f114_tv'
+  | 'view_f114_south'
+  | 'view_f114_north'
+  | 'elevator_go_74'
+  | 'inspect_signin'
+  | 'inspect_f74_pc'
+  | 'inspect_notepad'
+  | 'open_borisizki_door'
+  | 'inspect_med_cab'
+  | 'detonate_c4'
+  | 'inspect_chart_mczirka'
+  | 'inspect_chart_farafan'
+  | 'watchers_panic_start'
+  | 'watchers_rescued'
+  | 'take_lords_tears_binder'
+  | 'elevator_go_ground'
+  | 'expressway_bellow'
+  | 'pistol_shot'
+  | 'player_extracted';
+
+export interface VioletActionPayload {
+  action: VioletActionType;
+  actorId: string;
+  hitUnclean?: boolean;
+}
+
+export interface VioletWorldSnapshot {
+  dirtyCarWiped: boolean;
+  dirtyCarsChecked: number;
+  enteredCleanCar: boolean;
+  dashboardInspected: boolean;
+  escortDeployed: boolean;
+  wirelessActive: boolean;
+  lobbyPcLockedOut: boolean;
+  currentFloor: 1 | 114 | 74;
+  f114SouthViewed: boolean;
+  f114NorthViewed: boolean;
+  f114Btn74Lit: boolean;
+  borisizkiDoorOpened: boolean;
+  c4Blown: boolean;
+  chartMcZirkaRead: boolean;
+  chartFarafanRead: boolean;
+  watchersPanicDone: boolean;
+  binderTaken: boolean;
+  climaxActive: boolean;
+  uncleanShotsHit: number;
+  tapeTimeSec: number;
+}
+
 export type NetMessage =
   | { type: 'join_req'; peerId: string }
   | { type: 'join_reject'; reason: string }
-  | { type: 'welcome'; yourId: string; lobby: LobbySnapshot; blueState?: BlueWorldSnapshot; greenState?: GreenWorldSnapshot }
+  | {
+      type: 'welcome';
+      yourId: string;
+      lobby: LobbySnapshot;
+      blueState?: BlueWorldSnapshot;
+      greenState?: GreenWorldSnapshot;
+      violetState?: VioletWorldSnapshot;
+    }
   | { type: 'lobby_state'; lobby: LobbySnapshot }
   | { type: 'pose'; pose: PlayerPose }
   | { type: 'poses'; poses: PlayerPose[] }
@@ -156,11 +221,14 @@ export type NetMessage =
   | { type: 'hub_mirror_rejected'; requiredColor: DiscColor; stageNumber: number }
   | { type: 'enter_blue'; crossingColor: DiscColor }
   | { type: 'enter_green'; crossingColor: DiscColor }
+  | { type: 'enter_violet'; crossingColor: DiscColor }
   | { type: 'enter_hub'; lobby: LobbySnapshot }
   | { type: 'retry_return_sprint'; lobby: LobbySnapshot }
   | { type: 'blue_action'; payload: BlueActionPayload }
   | { type: 'blue_snapshot'; state: BlueWorldSnapshot }
   | { type: 'green_action'; payload: GreenActionPayload }
   | { type: 'green_snapshot'; state: GreenWorldSnapshot }
+  | { type: 'violet_action'; payload: VioletActionPayload }
+  | { type: 'violet_snapshot'; state: VioletWorldSnapshot }
   | { type: 'giant_event'; event: GiantSyncEvent }
   | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number };

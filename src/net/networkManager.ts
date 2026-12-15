@@ -17,6 +17,8 @@ import {
   LobbySnapshot,
   NetMessage,
   PlayerPose,
+  VioletActionPayload,
+  VioletWorldSnapshot,
 } from './protocol';
 import { VoiceAudioManager } from './voiceAudio';
 
@@ -32,18 +34,22 @@ export interface NetworkCallbacks {
   onHubMirrorRejected: (requiredColor: DiscColor, stageNumber: number) => void;
   onEnterBlue: (crossingColor: DiscColor) => void;
   onEnterGreen: (crossingColor: DiscColor) => void;
+  onEnterViolet: (crossingColor: DiscColor) => void;
   onEnterHub: (lobby: LobbySnapshot) => void;
   onRetryReturnSprint: (lobby: LobbySnapshot) => void;
   onBlueAction: (payload: BlueActionPayload) => void;
   onBlueSnapshot: (state: BlueWorldSnapshot) => void;
   onGreenAction: (payload: GreenActionPayload) => void;
   onGreenSnapshot: (state: GreenWorldSnapshot) => void;
+  onVioletAction: (payload: VioletActionPayload) => void;
+  onVioletSnapshot: (state: VioletWorldSnapshot) => void;
   onGiantEvent: (event: GiantSyncEvent) => void;
   onGiantPose: (pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number) => void;
   onPeerDisconnected: (peerId: string) => void;
   onHostDisconnected: (reason: string) => void;
   getBlueSnapshotForJoiner: () => BlueWorldSnapshot | undefined;
   getGreenSnapshotForJoiner: () => GreenWorldSnapshot | undefined;
+  getVioletSnapshotForJoiner: () => VioletWorldSnapshot | undefined;
 }
 
 export function generateRoomCode(): string {
@@ -235,6 +241,9 @@ export class NetworkManager {
             }
             if (msg.greenState) {
               this.cb.onGreenSnapshot(msg.greenState);
+            }
+            if (msg.violetState) {
+              this.cb.onVioletSnapshot(msg.violetState);
             }
             resolve(msg.lobby);
             return;
@@ -435,12 +444,14 @@ export class NetworkManager {
 
         const blueState = this.lobby.activeArea === 'blue' ? this.cb.getBlueSnapshotForJoiner() : undefined;
         const greenState = this.lobby.activeArea === 'green' ? this.cb.getGreenSnapshotForJoiner() : undefined;
+        const violetState = this.lobby.activeArea === 'violet' ? this.cb.getVioletSnapshotForJoiner() : undefined;
         conn.send({
           type: 'welcome',
           yourId: peerId,
           lobby: this.lobby,
           blueState,
           greenState,
+          violetState,
         } satisfies NetMessage);
 
         this.broadcastLobbyState();
@@ -477,6 +488,12 @@ export class NetworkManager {
       case 'green_action': {
         const payload: GreenActionPayload = { ...msg.payload, actorId: conn.peer };
         this.handleHostGreenAction(payload);
+        break;
+      }
+
+      case 'violet_action': {
+        const payload: VioletActionPayload = { ...msg.payload, actorId: conn.peer };
+        this.handleHostVioletAction(payload);
         break;
       }
 
@@ -534,6 +551,16 @@ export class NetworkManager {
         this.cb.onEnterGreen(msg.crossingColor);
         break;
 
+      case 'enter_violet':
+        if (this.lobby) {
+          this.lobby.activeArea = 'violet';
+          this.lobby.crossingColor = msg.crossingColor;
+          this.lobby.mirrorPlacerId = null;
+          this.lobby.mirrorPlaceColor = null;
+        }
+        this.cb.onEnterViolet(msg.crossingColor);
+        break;
+
       case 'enter_hub':
         this.lobby = msg.lobby;
         this.syncVoiceMesh();
@@ -559,6 +586,14 @@ export class NetworkManager {
 
       case 'green_snapshot':
         this.cb.onGreenSnapshot(msg.state);
+        break;
+
+      case 'violet_action':
+        this.cb.onVioletAction(msg.payload);
+        break;
+
+      case 'violet_snapshot':
+        this.cb.onVioletSnapshot(msg.state);
         break;
 
       case 'giant_event':
@@ -685,6 +720,22 @@ export class NetworkManager {
     this.cb.onEnterGreen(crossingColor);
   }
 
+  public hostCommitEnterViolet(crossingColor: DiscColor): void {
+    if (!this.isHost() || !this.lobby) return;
+    this.lobby.activeArea = 'violet';
+    this.lobby.crossingColor = crossingColor;
+    this.lobby.mirrorPlacerId = null;
+    this.lobby.mirrorPlaceColor = null;
+    for (const p of this.lobby.players) {
+      p.hasDisc = true;
+      p.alive = true;
+      p.extracted = false;
+    }
+    this.broadcastLobbyState();
+    this.broadcast({ type: 'enter_violet', crossingColor });
+    this.cb.onEnterViolet(crossingColor);
+  }
+
   public hostReturnToHub(advanceCanonStage: boolean): void {
     if (!this.isHost() || !this.lobby) return;
     if (advanceCanonStage) {
@@ -764,6 +815,29 @@ export class NetworkManager {
     }
     this.broadcast({ type: 'green_action', payload });
     this.cb.onGreenAction(payload);
+  }
+
+  public sendVioletAction(payload: Omit<VioletActionPayload, 'actorId'>): void {
+    if (!this.isOnline()) return;
+    const full: VioletActionPayload = { ...payload, actorId: this.myId };
+    if (this.isHost()) {
+      this.handleHostVioletAction(full);
+    } else {
+      this.sendToHost({ type: 'violet_action', payload: full });
+    }
+  }
+
+  private handleHostVioletAction(payload: VioletActionPayload): void {
+    if (!this.lobby) return;
+    if (payload.action === 'player_extracted') {
+      const p = this.lobby.players.find((pl) => pl.id === payload.actorId);
+      if (p && p.alive && !p.extracted) {
+        p.extracted = true;
+        this.broadcastLobbyState();
+      }
+    }
+    this.broadcast({ type: 'violet_action', payload });
+    this.cb.onVioletAction(payload);
   }
 
   public hostMarkPlayerKilled(peerId: string): void {
