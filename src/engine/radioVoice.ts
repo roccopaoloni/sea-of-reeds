@@ -1,25 +1,23 @@
+import { ANSWERS, SCRIPT } from '../content/script';
 import { AudioEngine } from './audio';
 import { settingsManager } from './settings';
 
-export interface RadioCall {
+interface ActiveLine {
   id: string;
-  speaker: 'CONTROL' | 'SUBJECT';
+  speaker: string;
   text: string;
-  urgent?: boolean;
-  durationSec?: number;
-  fallbackOnly?: boolean;
+  ghost: boolean;
+  remaining: number;
 }
 
 /**
- * 1974 Foundation / NASA Mission Control analog tether-radio voice player.
- * Plays exact spoken voice files (`public/audio/voice/lines/<id>.mp3|.ogg|.wav`)
- * routed through a real Web Audio 1969 analog radio DSP chain (carbon-mic bandpass,
- * warm saturation, recorded static floor, and NASA Quindar carrier tones).
+ * 1974 tether-radio voice player. Lines live in content/script.ts and their recordings in
+ * public/audio/voice/lines/<id>. Real transmissions are keyed with a carrier tone; ghost lines are not.
  */
 export class RadioVoiceEngine {
   private audio: AudioEngine;
-  private queue: RadioCall[] = [];
-  private active: { id: string; speaker: string; text: string; remaining: number } | null = null;
+  private queue: string[] = [];
+  private active: ActiveLine | null = null;
   private clipIndex = 0;
 
   private readonly radioSlices: Array<{ id: 'voice_nasa_1' | 'voice_nasa_2'; offset: number }> = [
@@ -33,16 +31,26 @@ export class RadioVoiceEngine {
     this.audio = audio;
   }
 
-  public say(call: RadioCall, interrupt = false): void {
+  /** Speak one line, or several in order. `interrupt` cuts off whatever is playing. */
+  public line(id: string | string[], interrupt = false): void {
     if (interrupt) this.clear();
-    this.queue.push(call);
+    for (const one of Array.isArray(id) ? id : [id]) {
+      let next: string | undefined = one;
+      while (next) {
+        this.queue.push(next);
+        next = Array.isArray(id) ? undefined : ANSWERS[next];
+      }
+    }
     if (!this.active) this.startNext();
   }
 
-  public saySequence(calls: RadioCall[], interrupt = false): void {
-    if (interrupt) this.clear();
-    for (const c of calls) this.queue.push(c);
-    if (!this.active) this.startNext();
+  public get busy(): boolean {
+    return this.active !== null || this.queue.length > 0;
+  }
+
+  /** The line on air, so others can react to what is being said. */
+  public get current(): string | null {
+    return this.active?.id ?? null;
   }
 
   public clear(): void {
@@ -52,61 +60,52 @@ export class RadioVoiceEngine {
   }
 
   private startNext(): void {
-    const next = this.queue.shift();
-    if (!next) {
+    const id = this.queue.shift();
+    if (!id) {
       this.active = null;
       return;
     }
-
-    const s = settingsManager.get();
-    const wordCount = next.text.split(/\s+/).length;
-    const estDur = next.durationSec ?? Math.max(2.6, Math.min(6.2, wordCount * 0.36 + 1.2));
-    this.active = {
-      id: next.id,
-      speaker: next.speaker,
-      text: next.text,
-      remaining: estDur,
-    };
-
-    if (!s.radioVoice) return;
-    void this.playLine(next, estDur);
+    const entry = SCRIPT[id];
+    if (!entry) {
+      console.error(`No script line "${id}"`);
+      this.startNext();
+      return;
+    }
+    const words = entry.text.split(/\s+/).length;
+    const est = Math.max(1.9, Math.min(9, words * 0.34 + 1.0));
+    this.active = { id, speaker: entry.who, text: entry.text, ghost: !!entry.ghost, remaining: est };
+    if (settingsManager.get().radioVoice) void this.playLine(id, est);
   }
 
-  private async playLine(call: RadioCall, fallbackDur: number): Promise<void> {
-    const isControl = call.speaker === 'CONTROL';
-    if (!call.fallbackOnly) {
-      // Allow custom drop-in .wav/.ogg (e.g. Chatterbox or live mic) to override built-in .mp3 fallbacks
-      for (const ext of ['wav', 'ogg', 'mp3']) {
-        const dur = await this.audio.playUrlRadioVoice(`./audio/voice/lines/${call.id}.${ext}`, {
-          volume: isControl ? 0.72 : 0.76,
-          urgent: call.urgent,
-          isControl,
-        });
-        if (dur !== null) {
-          if (this.active && this.active.id === call.id) {
-            this.active.remaining = dur + 0.55;
-          }
-          return;
-        }
-      }
+  private async playLine(id: string, est: number): Promise<void> {
+    const entry = SCRIPT[id];
+    const isControl = entry.who === 'CONTROL' && !entry.ghost;
+    const still = (): boolean => this.active?.id === id;
+    const dur = await this.audio.playUrlRadioVoice(`./audio/voice/lines/${id}.mp3`, {
+      volume: entry.ghost ? 0.82 : isControl ? 0.72 : 0.76,
+      urgent: entry.urgent,
+      isControl,
+      ghost: entry.ghost,
+      stillWanted: still,
+    });
+    if (dur !== null) {
+      if (this.active && still()) this.active.remaining = dur + (entry.ghost ? 1.1 : 0.45);
+      return;
     }
-
-    // Fallback to muffled NASA Mission Control radio clip if line file missing
+    if (!still()) return;
     const slice = this.radioSlices[this.clipIndex % this.radioSlices.length];
     this.clipIndex++;
     await this.audio.playRadioFallback(slice.id, {
-      volume: call.urgent ? 0.34 : 0.24,
+      volume: entry.urgent ? 0.34 : 0.24,
       offset: slice.offset,
-      maxDuration: Math.min(2.6, fallbackDur * 0.55),
+      maxDuration: Math.min(2.6, est * 0.55),
     });
   }
 
-  public update(dt: number): { speaker: string; text: string } | null {
+  public update(dt: number): { speaker: string; text: string; ghost: boolean } | null {
     if (!this.active) return null;
     this.active.remaining -= dt;
-    if (this.active.remaining <= 0) {
-      this.startNext();
-    }
-    return this.active ? { speaker: this.active.speaker, text: this.active.text } : null;
+    if (this.active.remaining <= 0) this.startNext();
+    return this.active ? { speaker: this.active.speaker, text: this.active.text, ghost: this.active.ghost } : null;
   }
 }

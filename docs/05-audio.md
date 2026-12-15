@@ -1,12 +1,12 @@
 # 05 - Audio
 
-Status: **Implemented** for Hub + Blue Test (`src/engine/audio.ts`, `src/engine/radioVoice.ts`, `AUDIO_CREDITS.md`, `public/audio/voice/CHATTERBOX_BATCH_SHEET.md`); memory-mix ducking planned for later acts.
+Status: **Implemented** (updated 2026-12-15).
 
 ## Direction
 
 Horror lives in the quiet. Default state: room tone, plains wind, bunker pressure hum, and sparse positional sounds. Silence is used deliberately—e.g. cutting the corridor fluorescent hum dead right before Door 07's three slow knocks.
 
-All shipped ambient beds and SFX are non-AI CC0 / Public Domain / CC BY recordings (credited in `AUDIO_CREDITS.md`), paired with procedural Web Audio synthesis for specific tactile impacts (gunshot transient, dry revolver click, analog sub-bass drops, wet drag).
+Ambient beds and SFX are CC0 / Public Domain / CC BY / CC BY-SA recordings (credited in `AUDIO_CREDITS.md`). Voices are synthesised (D-063). Both are paired with procedural Web Audio synthesis for specific tactile impacts (gunshot transient, dry revolver click, analog sub-bass drops, wet drag).
 
 ## Implemented Audio Architecture (`src/engine/audio.ts`)
 
@@ -32,12 +32,15 @@ Four independently controllable mixer buses (`Master`, `SFX`, `Ambience`, `Drone
   - Warm `tanh` WaveShaper saturation + subtle concrete control-booth slapback delay (`34 ms`).
   - Authentic NASA Quindar carrier tones (`2525 Hz` key-in, `2475 Hz` key-out) for Control.
   - Keyed narrowband radio static bed active *only* while transmitting.
-- **Fallback:** Any line ID without a dedicated file falls back cleanly to heavily muffled 1969 Public Domain NASA Mission Control recordings (`nasa_quindar_1.mp3`, `nasa_quindar_2.mp3`) + live captions.
-- **Voice Production Tracker:** All **21 active lines** (9 currently recorded in repo, 12 remaining) with acting cues and Chatterbox parameters are maintained in `public/audio/voice/CHATTERBOX_BATCH_SHEET.md`.
+- **Ghost lines:** the same voice, slightly slow, with no tone and no radio between you and it.
+- **Lines:** all 194 are in `src/content/script.ts`, with one file per id. See `public/audio/voice/README.md`.
 
-## Planned for Later Acts (Memory Mix — Decided Direction)
+## The half that is not a recording (`src/engine/horrorAudio.ts`)
 
-When interactive memory overlays are added in Acts 1–Finale:
-- Present ambience ducks sharply (leaving a faint room pulse).
-- Memory audio plays intimate and centered while Unclean movement remains faintly audible underneath.
-- Releasing the memory snaps present room audio back to full volume.
+Room reverb per space, a bed of dread below 60 Hz, breathing, knocks, reeds moving behind you, a child humming, and the hymn. The hymn is synthesised live so it can slow down, detune and stop.
+
+## Mix rules
+
+- Ambience around -25 dB RMS, the radio around -20, the worst moments around -12. If Control is the loudest thing in a scene, the scene is broken.
+- The master bus has a limiter. The Violet bellow peaks about 3 dB over full scale without it.
+- Recordings longer than two minutes are trimmed of their fades and folded into a seamless loop by `startLoop`.

@@ -1,11 +1,10 @@
 import * as THREE from 'three';
 import { DISC_COLORS, DiscColor } from '../content/intake';
+import { loadGLBModel } from '../engine/assetLoader';
 
 /**
- * First-person 1974 Foundation Field Explorer Rig:
- * - Chunky 1960s waxed-canvas sleeve + leather glove + battery field lantern (toggle F)
- * - Canon 1960s .38 Service Revolver (5 rounds — readied for the Blue Test return climax!)
- * - Left-hand carved SCP-093 stone disc that dynamically shifts to the player's personal resonance color!
+ * What the subject carries: battery lamp, revolver, disc, each in a gloved hand. One at a time, because the
+ * dark and the gun are meant to be a choice.
  */
 export class FirstPersonRig {
   public readonly root = new THREE.Group();
@@ -18,6 +17,12 @@ export class FirstPersonRig {
   private discPlaceReach = 0;
   private discHandRetract = 0;
   private handDiscMeshVisible = true;
+  private serviceGun = new THREE.Group();
+  private strangeGun = new THREE.Group();
+  public strange = false;
+  public maxAmmo = 5;
+  private lowered = 0;
+  private hideHands = false;
   private lanternSpot: THREE.SpotLight;
   private lanternTarget = new THREE.Object3D();
   private lanternFill: THREE.PointLight;
@@ -42,65 +47,9 @@ export class FirstPersonRig {
   constructor(camera: THREE.Camera) {
     camera.add(this.root);
 
-    const sleeveMat = new THREE.MeshStandardMaterial({
-      color: 0x4b4735,
-      roughness: 0.94,
-      flatShading: true,
-    });
-    const gloveMat = new THREE.MeshStandardMaterial({
-      color: 0x321f13,
-      roughness: 0.78,
-      flatShading: true,
-    });
-    const metalMat = new THREE.MeshStandardMaterial({
-      color: 0x2f352b,
-      roughness: 0.68,
-      metalness: 0.4,
-      flatShading: true,
-    });
-    const gunSteelMat = new THREE.MeshStandardMaterial({
-      color: 0x626c78,
-      emissive: 0x161e28,
-      emissiveIntensity: 0.5,
-      roughness: 0.52,
-      metalness: 0.22,
-      flatShading: true,
-    });
-    const walnutMat = new THREE.MeshStandardMaterial({
-      color: 0x734426,
-      emissive: 0x1a0e06,
-      emissiveIntensity: 0.35,
-      roughness: 0.78,
-      flatShading: true,
-    });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0x82622a,
-      roughness: 0.45,
-      metalness: 0.7,
-      flatShading: true,
-    });
-
     // --- RIGHT HAND: CHUNKY 1960s FIELD LANTERN ---
     this.lanternGroup.position.set(0.27, -0.26, -0.44);
     this.root.add(this.lanternGroup);
-
-    const rSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.34), sleeveMat);
-    rSleeve.position.set(0.06, -0.09, 0.24);
-    rSleeve.rotation.set(0.22, -0.18, 0.1);
-    this.lanternGroup.add(rSleeve);
-
-    const rGlove = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.075, 0.11), gloveMat);
-    rGlove.position.set(0.01, -0.01, 0.05);
-    this.lanternGroup.add(rGlove);
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.125, 0.155), metalMat);
-    body.position.set(0, -0.04, -0.03);
-    this.lanternGroup.add(body);
-
-    const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.032, 8), brassMat);
-    bezel.rotation.x = Math.PI / 2;
-    bezel.position.set(0, -0.02, -0.112);
-    this.lanternGroup.add(bezel);
 
     this.lanternBulbMat = new THREE.MeshStandardMaterial({
       color: 0xffd796,
@@ -108,9 +57,9 @@ export class FirstPersonRig {
       emissiveIntensity: 0,
       roughness: 0.2,
     });
-    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.018, 8), this.lanternBulbMat);
+    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.053, 0.053, 0.006, 12), this.lanternBulbMat);
     bulb.rotation.x = Math.PI / 2;
-    bulb.position.set(0, -0.02, -0.124);
+    bulb.position.set(0, 0, -0.1);
     this.lanternGroup.add(bulb);
 
     // Focused narrow claustrophobic beam
@@ -122,43 +71,12 @@ export class FirstPersonRig {
     this.lanternSpot.target = this.lanternTarget;
 
     this.lanternFill = new THREE.PointLight(0xffb866, 0, 4.6, 2.0);
-    this.lanternFill.position.set(0, 0.02, -0.18);
+    this.lanternFill.position.set(-0.16, 0.24, -0.62);
     this.lanternGroup.add(this.lanternFill);
 
     // --- CANON 1960s .38 SERVICE REVOLVER (5 ROUNDS) ---
     this.pistolGroup.position.set(0.22, -0.22, -0.44);
     this.root.add(this.pistolGroup);
-
-    const pSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.095, 0.34), sleeveMat);
-    pSleeve.position.set(0.05, -0.11, 0.26);
-    pSleeve.rotation.set(0.24, -0.14, 0.08);
-    this.pistolGroup.add(pSleeve);
-
-    const pGlove = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.082, 0.095), gloveMat);
-    pGlove.position.set(0.0, -0.05, 0.05);
-    this.pistolGroup.add(pGlove);
-
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.098, 0.05), walnutMat);
-    grip.position.set(0, -0.065, 0.055);
-    grip.rotation.x = 0.28;
-    this.pistolGroup.add(grip);
-
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.058, 0.13), gunSteelMat);
-    frame.position.set(0, 0.0, -0.015);
-    this.pistolGroup.add(frame);
-
-    const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.052, 8), gunSteelMat);
-    cylinder.rotation.x = Math.PI / 2;
-    cylinder.position.set(0, 0.004, -0.02);
-    this.pistolGroup.add(cylinder);
-
-    const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.028, 0.16), gunSteelMat);
-    barrel.position.set(0, 0.016, -0.145);
-    this.pistolGroup.add(barrel);
-
-    const sight = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.014, 0.014), gunSteelMat);
-    sight.position.set(0, 0.034, -0.215);
-    this.pistolGroup.add(sight);
 
     // Starburst muzzle flash
     const flashMat = new THREE.MeshBasicMaterial({
@@ -171,7 +89,7 @@ export class FirstPersonRig {
     });
     const fGeo = new THREE.PlaneGeometry(0.24, 0.24);
     this.muzzleFlashMesh = new THREE.Mesh(fGeo, flashMat);
-    this.muzzleFlashMesh.position.set(0, 0.018, -0.26);
+    this.muzzleFlashMesh.position.set(0, 0.026, -0.25);
     this.muzzleFlashMesh.visible = false;
     this.pistolGroup.add(this.muzzleFlashMesh);
 
@@ -183,15 +101,6 @@ export class FirstPersonRig {
     this.discGroup.position.set(-0.24, -0.22, -0.38);
     this.root.add(this.discGroup);
 
-    const lSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.095, 0.3), sleeveMat);
-    lSleeve.position.set(-0.06, -0.1, 0.22);
-    lSleeve.rotation.set(0.24, 0.22, -0.1);
-    this.discGroup.add(lSleeve);
-
-    const lGlove = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.068, 0.098), gloveMat);
-    lGlove.position.set(-0.01, -0.025, 0.04);
-    this.discGroup.add(lGlove);
-
     this.discMat = new THREE.MeshStandardMaterial({
       color: DISC_COLORS.blue.hex,
       emissive: DISC_COLORS.blue.hex,
@@ -200,8 +109,7 @@ export class FirstPersonRig {
       metalness: 0.12,
     });
     this.discMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.016, 20), this.discMat);
-    this.discMesh.rotation.set(Math.PI / 2 - 0.42, 0.18, 0.22);
-    this.discMesh.position.set(0.025, 0.025, -0.025);
+    this.discMesh.rotation.set(Math.PI / 2, 0, 0);
     this.discGroup.add(this.discMesh);
 
     this.discGlowLight = new THREE.PointLight(DISC_COLORS.blue.hex, 0, 2.8, 2.0);
@@ -209,6 +117,48 @@ export class FirstPersonRig {
     this.discGroup.add(this.discGlowLight);
 
     this.setEquipped(false);
+    void this.loadModels();
+  }
+
+  /** Hands, sleeves and tools come from models/scripts/build_props.py. */
+  private async loadModels(): Promise<void> {
+    const src = await loadGLBModel('./models/fp_rig.glb', true);
+    const take = (prefix: string, into: THREE.Object3D): void => {
+      for (const o of [...src.children]) {
+        if (o.name !== prefix && !o.name.startsWith(prefix + '_')) continue;
+        o.traverse((c) => {
+          c.frustumCulled = false;
+          const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+          if (m) {
+            // The snap grid would make anything this close to the lens swim
+            m.defines = { ...m.defines, PS1_NO_SNAP: '' };
+            // A trace of fill so the hands never vanish into an unlit level
+            m.emissive = new THREE.Color(0x0b0d10);
+            m.emissiveIntensity = 1;
+            // Bare metal this close to a lamp is nothing but sparkle at this resolution
+            m.metalness = Math.min(m.metalness, 0.25);
+            m.roughness = Math.max(m.roughness, 0.72);
+            m.needsUpdate = true;
+          }
+        });
+        into.add(o);
+      }
+    };
+    take('FP_Lantern', this.lanternGroup);
+    take('FP_Revolver', this.serviceGun);
+    take('FP_Strange', this.strangeGun);
+    take('FP_Disc', this.discGroup);
+    this.strangeGun.visible = false;
+    this.pistolGroup.add(this.serviceGun, this.strangeGun);
+  }
+
+  /** Swap the service revolver for the one from the safe on fifty-four. */
+  public setStrangeGun(on: boolean, rounds = 6): void {
+    this.strange = on;
+    this.serviceGun.visible = !on;
+    this.strangeGun.visible = on;
+    this.maxAmmo = on ? rounds : 5;
+    this.ammo = this.maxAmmo;
   }
 
   public setEquipped(equipped: boolean): void {
@@ -265,7 +215,7 @@ export class FirstPersonRig {
   }
 
   public resetAmmo(): void {
-    this.ammo = 5;
+    this.ammo = this.maxAmmo;
   }
 
   public firePistol(): boolean {
@@ -277,6 +227,16 @@ export class FirstPersonRig {
     this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
     this.muzzleLight.intensity = 28.0;
     return true;
+  }
+
+  /** 0..1 strength of the lantern beam, for shaders that light themselves. */
+  public get lampStrength(): number {
+    return this.equipped && this.lanternOn && !this.pistolDrawn ? this.flickerMul : 0;
+  }
+
+  /** Drop the hands out of frame while the land camera is raised. */
+  public setHandsHidden(hidden: boolean): void {
+    this.hideHands = hidden;
   }
 
   public setAnomalyFlicker(multiplier: number): void {
@@ -307,6 +267,8 @@ export class FirstPersonRig {
     nervousTremor = 0
   ): void {
     if (!this.equipped) return;
+    this.lowered = THREE.MathUtils.lerp(this.lowered, this.hideHands ? 1 : 0, Math.min(1, dt * 11));
+    this.root.position.y = -0.42 * this.lowered;
 
     this.swayX = THREE.MathUtils.lerp(this.swayX, THREE.MathUtils.clamp(-mouseDX * 0.00045, -0.03, 0.03), dt * 8);
     this.swayY = THREE.MathUtils.lerp(this.swayY, THREE.MathUtils.clamp(mouseDY * 0.00038, -0.025, 0.025), dt * 8);
@@ -324,7 +286,8 @@ export class FirstPersonRig {
     const tremX = nervousTremor > 0.01 ? (Math.random() - 0.5) * tremScale * nervousTremor : 0;
     const tremY = nervousTremor > 0.01 ? (Math.random() - 0.5) * tremScale * nervousTremor : 0;
 
-    this.lanternGroup.position.set(0.27 + this.swayX + bx + tremX, -0.26 + this.swayY - by + tremY, -0.44);
+    this.lanternGroup.position.set(0.25 + this.swayX + bx + tremX, -0.275 + this.swayY - by + tremY, -0.5);
+    this.lanternGroup.rotation.set(0.04 - by * 1.5, 0.1 + this.swayX * 1.4, -bx * 2.2);
 
     if (this.discPlaceReach > 0.001 || this.discHandRetract > 0.001) {
       const r = this.discPlaceReach;
@@ -368,12 +331,11 @@ export class FirstPersonRig {
 
     const recZ = this.recoilAmt * 0.085;
     const recPitch = this.recoilAmt * 0.42;
-    this.pistolGroup.scale.setScalar(1.18);
     this.pistolGroup.position.set(
-      0.165 + this.swayX * 0.85 + bx * 0.7 + tremX,
+      0.125 + this.swayX * 0.85 + bx * 0.7 + tremX,
       -0.138 + this.swayY * 0.85 - by * 0.7 + tremY + this.recoilAmt * 0.025,
-      -0.37 + recZ
+      -0.46 + recZ
     );
-    this.pistolGroup.rotation.set(recPitch, 0, -this.recoilAmt * 0.08);
+    this.pistolGroup.rotation.set(recPitch, 0.035, -this.recoilAmt * 0.08);
   }
 }

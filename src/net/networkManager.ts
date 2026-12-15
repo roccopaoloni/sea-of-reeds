@@ -17,6 +17,8 @@ import {
   LobbySnapshot,
   NetMessage,
   PlayerPose,
+  LevelActionPayload,
+  SharedLevelArea,
   VioletActionPayload,
   VioletWorldSnapshot,
 } from './protocol';
@@ -35,6 +37,8 @@ export interface NetworkCallbacks {
   onEnterBlue: (crossingColor: DiscColor) => void;
   onEnterGreen: (crossingColor: DiscColor) => void;
   onEnterViolet: (crossingColor: DiscColor) => void;
+  onEnterLevel: (area: SharedLevelArea, crossingColor: DiscColor) => void;
+  onLevelAction: (payload: LevelActionPayload) => void;
   onEnterHub: (lobby: LobbySnapshot) => void;
   onRetryReturnSprint: (lobby: LobbySnapshot) => void;
   onBlueAction: (payload: BlueActionPayload) => void;
@@ -245,6 +249,7 @@ export class NetworkManager {
             if (msg.violetState) {
               this.cb.onVioletSnapshot(msg.violetState);
             }
+            this.levelLog = msg.levelActions ?? [];
             resolve(msg.lobby);
             return;
           }
@@ -452,6 +457,7 @@ export class NetworkManager {
           blueState,
           greenState,
           violetState,
+          levelActions: this.levelLog,
         } satisfies NetMessage);
 
         this.broadcastLobbyState();
@@ -490,6 +496,10 @@ export class NetworkManager {
         this.handleHostGreenAction(payload);
         break;
       }
+
+      case 'level_action':
+        this.handleHostLevelAction({ ...msg.payload, actorId: conn.peer });
+        break;
 
       case 'violet_action': {
         const payload: VioletActionPayload = { ...msg.payload, actorId: conn.peer };
@@ -594,6 +604,21 @@ export class NetworkManager {
 
       case 'violet_snapshot':
         this.cb.onVioletSnapshot(msg.state);
+        break;
+
+      case 'enter_level':
+        if (this.lobby) {
+          this.lobby.activeArea = msg.area;
+          this.lobby.crossingColor = msg.crossingColor;
+          this.lobby.mirrorPlacerId = null;
+          this.lobby.mirrorPlaceColor = null;
+        }
+        this.levelLog = [];
+        this.cb.onEnterLevel(msg.area, msg.crossingColor);
+        break;
+
+      case 'level_action':
+        this.cb.onLevelAction(msg.payload);
         break;
 
       case 'giant_event':
@@ -734,6 +759,49 @@ export class NetworkManager {
     this.broadcastLobbyState();
     this.broadcast({ type: 'enter_violet', crossingColor });
     this.cb.onEnterViolet(crossingColor);
+  }
+
+  /** Actions already taken in the current Yellow or Red, so a late joiner can catch up. */
+  public levelLog: string[] = [];
+
+  public hostCommitEnterLevel(area: SharedLevelArea, crossingColor: DiscColor): void {
+    if (!this.isHost() || !this.lobby) return;
+    this.lobby.activeArea = area;
+    this.lobby.crossingColor = crossingColor;
+    this.lobby.mirrorPlacerId = null;
+    this.lobby.mirrorPlaceColor = null;
+    for (const p of this.lobby.players) {
+      p.hasDisc = true;
+      p.alive = true;
+      p.extracted = false;
+    }
+    this.levelLog = [];
+    this.broadcastLobbyState();
+    this.broadcast({ type: 'enter_level', area, crossingColor });
+    this.cb.onEnterLevel(area, crossingColor);
+  }
+
+  public sendLevelAction(action: string): void {
+    if (!this.isOnline()) return;
+    const payload: LevelActionPayload = { action, actorId: this.myId };
+    if (this.isHost()) this.handleHostLevelAction(payload);
+    else this.sendToHost({ type: 'level_action', payload });
+  }
+
+  private handleHostLevelAction(payload: LevelActionPayload): void {
+    if (!this.lobby) return;
+    const p = this.lobby.players.find((pl) => pl.id === payload.actorId);
+    if (payload.action === 'player_extracted' || payload.action === 'player_killed') {
+      if (p && p.alive && !p.extracted) {
+        if (payload.action === 'player_extracted') p.extracted = true;
+        else p.alive = false;
+        this.broadcastLobbyState();
+      }
+    } else {
+      this.levelLog.push(payload.action);
+    }
+    this.broadcast({ type: 'level_action', payload });
+    this.cb.onLevelAction(payload);
   }
 
   public hostReturnToHub(advanceCanonStage: boolean): void {

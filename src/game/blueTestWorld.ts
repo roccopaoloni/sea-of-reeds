@@ -1,16 +1,21 @@
 import * as THREE from 'three';
+import { ReedField } from './reedField';
+import { ps1ifyStatic } from '../engine/ps1Materials';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { BlueActionType, BlueWorldSnapshot, GiantSyncEvent } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures, createDoorStencilTexture } from './ps1Textures';
 import {
+  UncleanGiantRig,
   computeUncannyTwitch,
   createHorrorUncleanMistMaterial,
   createNightmareWatcherMaterial,
+  instantiateUncleanGiant,
   instantiateWatcherHorror,
-  loadBlueColossusProto,
-  loadWatcherHorrorProto,
+  loadUncleanGiantProto,
+  loadAllWatcherProtos,
+  watcherKindFor,
 } from './horrorModels';
 
 export const BLUE_HOLE_Z = -105.0;
@@ -67,6 +72,7 @@ export interface BlueTestCallbacks {
   onGiantUnseenAdvance: (distToPlayer: number) => void;
   onGiantStareDropout: (distToPlayer: number) => void;
   onGiantLoomClose: () => void;
+  onGiantShotHit?: () => void;
   onGiantSnapKill: (targetId?: string) => void;
   onReturnThroughRift: () => void;
   /** Optional multiplayer hook: when set, interactions/triggers route through the network layer */
@@ -106,6 +112,8 @@ interface FlickerFixture {
   isEndFixture: boolean;
   z: number;
   blown: boolean;
+  /** A dead lamp that has been turned back on, 0..1. */
+  relit?: number;
 }
 
 /**
@@ -127,13 +135,15 @@ export class BlueTestWorld {
   public readonly spawnYaw = 0;
 
   private tex: BluePS1Textures;
-  private surfaceFogColor = new THREE.Color(0x3a6499);
+  private surfaceFogColor = new THREE.Color(0x1d3a58);
   private bunkerFogColor = new THREE.Color(0x020304);
   private fog: THREE.FogExp2;
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
   private skyDome: THREE.Mesh;
   private grassMat: THREE.ShaderMaterial | null = null;
+  private reeds!: ReedField;
+  private reedFlatten = 0;
 
   // Fine underground dust motes
   private dustPoints: THREE.Points | null = null;
@@ -151,12 +161,14 @@ export class BlueTestWorld {
   private entryRiftMesh: THREE.Mesh | null = null;
   private entryRiftGlow: THREE.PointLight | null = null;
 
-  // Colossal Smooth Mist-Shrouded Watching Giant (NO clunky looping crawl!)
+  // Unified Colossal Dark Fog-Shrouded Unclean Giant (shared unclean_giant.glb!)
   private giantGroup = new THREE.Group();
+  private giantRig: UncleanGiantRig | null = null;
   private giantHeadPivot = new THREE.Group();
   private giantHitMeshes: THREE.Object3D[] = [];
   private giantBulletMarksGroup = new THREE.Group();
   private giantShaderMat: THREE.ShaderMaterial | null = null;
+  private giantIchorDrops: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
   public giantShotsHit = 0;
   public giantKilledPlayer = false;
   private giantActive = false;
@@ -167,6 +179,7 @@ export class BlueTestWorld {
   private giantStareTimer = 0;
   private giantUnseenTimer = 0;
   private giantStaggerTimer = 0;
+  private giantStaggerDir = 1;
   private giantCloseWarned = false;
   private giantAdvanceStep = 0;
 
@@ -236,13 +249,13 @@ export class BlueTestWorld {
     this.tex = createBluePS1Textures();
     this.spawnPos = new THREE.Vector3(0, blueCanonTerrainHeight(0, 0), 0);
 
-    this.fog = new THREE.FogExp2(0x3a6499, 0.0138);
+    this.fog = new THREE.FogExp2(0x1d3a58, 0.0138);
     this.scene.fog = this.fog;
     this.scene.background = this.surfaceFogColor.clone();
 
-    this.hemi = new THREE.HemisphereLight(0x74a8eb, 0x264266, 1.25);
+    this.hemi = new THREE.HemisphereLight(0x5d86b4, 0x14202e, 0.8);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight(0x96c4ff, 1.75);
+    this.sun = new THREE.DirectionalLight(0x86aed6, 0.7);
     this.sun.position.set(-40, 32, -25);
     this.scene.add(this.sun);
 
@@ -258,6 +271,7 @@ export class BlueTestWorld {
     this.buildWatchingColossus();
     this.buildAtmosphericDust();
     this.setupInteractables();
+    ps1ifyStatic(this.scene);
   }
 
   public isCorridorLightsDeadOrSilenced(): boolean {
@@ -286,30 +300,10 @@ export class BlueTestWorld {
   }
 
   public getCurrentObjectiveHint(underground: boolean): string {
-    if (!this.returnPhaseActive) {
-      if (!underground) {
-        return 'FOLLOW STEEL CABLE ACROSS THE PLAINS';
-      }
-      if (this.l1Unlocked && !this.clippingTaken) {
-        return 'ROOM L-1 · RECOVER WALL CLIPPING';
-      }
-      if (this.clippingTaken && !this.screechTriggered) {
-        return 'ROOM L-1 · INSPECT UNMARKED BOOK';
-      }
-      if (this.screechTriggered && !this.door7Seen) {
-        return 'EXIT L-1 · LOOK DOWN CORRIDOR (DOOR 07)';
-      }
-      const missing = this.getMissingBunkerDoorLabels();
-      if (missing.length > 0) {
-        const done = 7 - missing.length;
-        return `EXPLORE ALL DOORS (${done}/7) · CHECK: ${missing.join(', ')}`;
-      }
-      return 'RETURN DOWN DIRT TUNNEL TO SHAFT CABLE';
-    }
-    if (!this.watchersRevealed) {
-      return 'FOLLOW CABLE BACK TO ENTRY POINT';
-    }
-    return 'RUN ALONG WIRE TO FLOATING RIFT · LMB FIREARM';
+    if (this.returnPhaseActive) return this.watchersRevealed ? 'RUN' : 'BACK ALONG THE CABLE';
+    if (!underground) return 'FOLLOW THE CABLE';
+    const missing = this.getMissingBunkerDoorLabels();
+    return missing.length > 0 ? `${7 - missing.length}/7 DOORS` : 'BACK TO THE CABLE';
   }
 
   public getGiantWorldPosition(): THREE.Vector3 {
@@ -369,9 +363,9 @@ export class BlueTestWorld {
       const it = this.interactables.find((i) => i.id === id);
       if (it) it.label = label;
     };
-    if (this.checkedDoors.has('R1')) setLabel('door_r1', 'R-1 · LOCKED');
-    if (this.checkedDoors.has('R3')) setLabel('door_r3', 'R-3 · LOCKED');
-    if (this.checkedDoors.has('L2')) setLabel('door_l2', 'L-2 · NO HANDLE (PLUGGED)');
+    if (this.checkedDoors.has('R1')) setLabel('door_r1', 'LOCKED');
+    if (this.checkedDoors.has('R3')) setLabel('door_r3', 'LOCKED');
+    if (this.checkedDoors.has('L2')) setLabel('door_l2', 'NO HANDLE');
 
     if (snap.l3Opened && !this.l3Opened) {
       this.l3Opened = true;
@@ -396,7 +390,7 @@ export class BlueTestWorld {
 
     if (snap.screechTriggered && !this.screechTriggered) {
       this.screechTriggered = true;
-      setLabel('door_r2', 'E · BASH DOOR R-2');
+      setLabel('door_r2', 'E · HIT IT');
     }
 
     if (snap.l1SlammedBehind) {
@@ -412,7 +406,7 @@ export class BlueTestWorld {
     if (snap.door7ScareStarted || snap.corridorBlackout) {
       this.door7ScarePhase = 'done';
       this.corridorBlackout = true;
-      setLabel('door_07', 'DOOR 07 · SEALED FROM INSIDE');
+      setLabel('door_07', 'SEALED FROM INSIDE');
       this.doors['D7'].currentAngle = 0;
       this.doors['D7'].targetAngle = 0;
       this.doors['D7'].pivot.rotation.y = 0;
@@ -453,21 +447,56 @@ export class BlueTestWorld {
   public addGiantBulletMarksUpTo(targetCount: number): void {
     while (this.giantShotsHit < targetCount) {
       this.giantShotsHit++;
-      const markMat = new THREE.MeshBasicMaterial({ color: 0x0b0a0c });
+      const markMat = new THREE.MeshBasicMaterial({ color: 0x0b0504 });
       const mark = new THREE.Mesh(new THREE.SphereGeometry(0.46, 10, 10), markMat);
       const angle = (this.giantShotsHit - 1) * 1.38;
-      mark.position.set(Math.cos(angle) * 1.15, 3.3 + Math.sin(angle) * 1.35, 3.65);
-      this.giantBulletMarksGroup.add(mark);
+      if (this.giantRig?.head) {
+        mark.position.set(Math.cos(angle) * 0.9, 2.0 + Math.sin(angle) * 1.1, -2.25);
+        this.giantRig.woundMarks.add(mark);
+      } else {
+        mark.position.set(Math.cos(angle) * 1.15, 3.3 + Math.sin(angle) * 1.35, 3.65);
+        this.giantBulletMarksGroup.add(mark);
+      }
+    }
+  }
+
+  private spawnGiantIchorSpray(): void {
+    const origin = new THREE.Vector3();
+    if (this.giantRig?.head) {
+      this.giantRig.head.getWorldPosition(origin);
+      origin.y += 3.2;
+    } else {
+      origin.copy(this.giantGroup.position).add(new THREE.Vector3(0, 26, 0));
+    }
+    const dropMat = new THREE.MeshBasicMaterial({ color: 0x2a1408 });
+    for (let i = 0; i < 14; i++) {
+      const drop = new THREE.Mesh(new THREE.SphereGeometry(0.38 + Math.random() * 0.28, 6, 6), dropMat);
+      drop.position.copy(origin).add(
+        new THREE.Vector3((Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 3.5, (Math.random() - 0.5) * 4.5)
+      );
+      this.scene.add(drop);
+      this.giantIchorDrops.push({
+        mesh: drop,
+        vel: new THREE.Vector3(
+          (Math.random() - 0.5) * 14.0,
+          4.0 + Math.random() * 7.5,
+          (Math.random() - 0.5) * 14.0
+        ),
+        life: 1.35 + Math.random() * 0.4,
+      });
     }
   }
 
   public recordGiantShotHit(): void {
     if (!this.giantActive) return;
     this.addGiantBulletMarksUpTo(this.giantShotsHit + 1);
-    this.giantHeadTiltTarget = (this.giantShotsHit % 2 === 1 ? 1 : -1) * 0.26;
-    this.giantStareTimer = Math.max(0, this.giantStareTimer - 3.4);
+    this.giantStaggerDir = this.giantShotsHit % 2 === 1 ? 1 : -1;
+    this.giantHeadTiltTarget = this.giantStaggerDir * 0.42;
+    this.giantStareTimer = Math.max(0, this.giantStareTimer - 3.8);
     this.giantUnseenTimer = 0;
-    this.giantStaggerTimer = 2.4;
+    this.giantStaggerTimer = 2.6;
+    this.spawnGiantIchorSpray();
+    this.cb.onGiantShotHit?.();
   }
 
   public setRemoteGiantPose(
@@ -507,7 +536,11 @@ export class BlueTestWorld {
     }
     if (ev.kind === 'shot_hit') {
       this.addGiantBulletMarksUpTo(ev.shotsHit);
-      this.giantHeadTiltTarget = (this.giantShotsHit % 2 === 1 ? 1 : -1) * 0.26;
+      this.giantStaggerDir = this.giantShotsHit % 2 === 1 ? 1 : -1;
+      this.giantHeadTiltTarget = this.giantStaggerDir * 0.42;
+      this.giantStaggerTimer = 2.6;
+      this.spawnGiantIchorSpray();
+      this.cb.onGiantShotHit?.();
       return;
     }
     if (ev.kind === 'unseen_advance') {
@@ -533,6 +566,12 @@ export class BlueTestWorld {
         this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
       }
     }
+  }
+
+  /** Turn one of the blown hall lamps back on. 0 puts it out again. */
+  public relight(z: number, on: number): void {
+    const f = this.fixtures.find((x) => Math.abs(x.z - z) < 0.2);
+    if (f) f.relit = on;
   }
 
   public resetCloseKillVisual(): void {
@@ -569,15 +608,15 @@ export class BlueTestWorld {
         uniform float uThreat;
         void main() {
           float h = clamp(vDir.y, 0.0, 1.0);
-          vec3 horizon = uFogColor;
-          vec3 mid = uFogColor * mix(vec3(0.54, 0.62, 0.80), vec3(0.36, 0.44, 0.58), uThreat);
-          vec3 zenith = uFogColor * mix(vec3(0.16, 0.24, 0.40), vec3(0.08, 0.12, 0.22), uThreat);
-          vec3 col = mix(horizon, mid, smoothstep(0.0, 0.26, h));
-          col = mix(col, zenith, smoothstep(0.22, 0.86, h));
-          float c1 = sin(vDir.x * 5.2 + uTime * 0.018) * cos(vDir.z * 6.4 - uTime * 0.014);
-          float c2 = sin(vDir.x * 13.0 - vDir.z * 11.0 + uTime * 0.03);
-          float cloud = c1 * 0.65 + c2 * 0.35;
-          col *= 1.0 + cloud * 0.11 * smoothstep(0.05, 0.52, h);
+          vec3 deck = uFogColor * vec3(0.16, 0.17, 0.20);
+          vec3 col = mix(uFogColor, uFogColor * 1.55, smoothstep(0.0, 0.045, h) * (1.0 - smoothstep(0.05, 0.13, h)));
+          col = mix(col, deck, smoothstep(0.05, 0.42, h));
+          // Cloud deck projected flat overhead so it slides the way real weather does
+          vec2 cp = vDir.xz / max(h, 0.06) * 1.3 + uTime * vec2(0.012, 0.007);
+          float c1 = sin(cp.x * 1.3 + sin(cp.y * 0.9) * 1.4) * sin(cp.y * 1.1 + sin(cp.x * 0.6) * 1.2);
+          float c2 = sin(cp.x * 3.7 - cp.y * 2.9 + c1 * 2.0);
+          col *= 1.0 + (c1 * 0.34 + c2 * 0.16) * smoothstep(0.06, 0.30, h);
+          col = mix(col, col * vec3(0.75, 0.72, 0.80), uThreat);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -745,13 +784,37 @@ export class BlueTestWorld {
           vec4 texel = texture2D(uMap, vUv);
           if (texel.a < 0.45) discard;
           vec3 linTex = pow(texel.rgb, vec3(2.2));
-          vec3 grassCol = linTex * vec3(0.42, 0.72, 1.18) * (0.48 + 0.58 * vShade);
+          vec3 grassCol = linTex * vec3(0.17, 0.29, 0.44) * (0.48 + 0.58 * vShade);
           float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
           vec3 col = mix(grassCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
           gl_FragColor = vec4(col, 1.0);
         }
       `,
     });
+
+    // The sea of reeds itself: head-high on both sides of the cable from the mirror to the dead ground at the hole
+    this.reeds = new ReedField({
+      count: 15000,
+      minX: -46,
+      maxX: 46,
+      minZ: BLUE_HOLE_Z + 10,
+      maxZ: 24,
+      heightAt: blueCanonTerrainHeight,
+      tint: new THREE.Color(0.30, 0.46, 0.66),
+      fogColor: this.surfaceFogColor,
+      fogDensity: 0.026,
+      density: (x, z) => {
+        const start = THREE.MathUtils.smoothstep(-z, 5, 17) ;
+        const end = 1 - THREE.MathUtils.smoothstep(-z, 80, 93);
+        // The track breathes: it pinches to shoulder width in two places
+        const pinch = Math.exp(-((z + 34) ** 2) / 90) + Math.exp(-((z + 68) ** 2) / 70);
+        const half = 1.55 - pinch * 0.55 + Math.sin(z * 0.21) * 0.18;
+        const side = THREE.MathUtils.smoothstep(Math.abs(x), half, half + 0.9);
+        const thin = 1 - THREE.MathUtils.smoothstep(Math.abs(x), 12, 46) * 0.82;
+        return start * end * side * thin;
+      },
+    });
+    this.scene.add(this.reeds.mesh);
 
     const count = 32000;
     const inst = new THREE.InstancedMesh(tuftGeo, this.grassMat, count);
@@ -1666,46 +1729,8 @@ export class BlueTestWorld {
     this.scene.add(ws);
   }
 
-  /**
-   * 37 smooth, organic, uncanny achromatic human silhouettes (high-segment sculpted Lathe profiles
-   * + curved hanging limbs + film-dissolve shader — ZERO low-poly peg cylinders!).
-   * Immune to the blue tinge, emerging silently out of the tall blue grass behind you.
-   */
+  /** Thirty-seven people who were not there on the way out. */
   private build37Watchers(): void {
-    // Organic sculpted human coat/body profile (24 smooth radial segments!)
-    const bodyPoints = [
-      new THREE.Vector2(0.01, 0.0),
-      new THREE.Vector2(0.16, 0.02),
-      new THREE.Vector2(0.175, 0.38),
-      new THREE.Vector2(0.165, 0.78),
-      new THREE.Vector2(0.155, 1.02),
-      new THREE.Vector2(0.215, 1.32),
-      new THREE.Vector2(0.205, 1.44),
-      new THREE.Vector2(0.115, 1.50),
-      new THREE.Vector2(0.068, 1.54),
-      new THREE.Vector2(0.062, 1.60),
-      new THREE.Vector2(0.01, 1.62),
-    ];
-    const bodyGeo = new THREE.LatheGeometry(bodyPoints, 24);
-    bodyGeo.scale(1.0, 1.0, 0.62); // natural human chest depth vs shoulder width!
-    bodyGeo.computeVertexNormals();
-
-    // Smooth gaunt human cranium (24x18 segments)
-    const headGeo = new THREE.SphereGeometry(0.118, 24, 18);
-    headGeo.scale(0.84, 1.24, 0.92);
-
-    // Smooth curved hanging arms
-    const makeArmGeo = (side: -1 | 1) => {
-      const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 0.195, 1.42, 0.0),
-        new THREE.Vector3(side * 0.225, 1.16, 0.02),
-        new THREE.Vector3(side * 0.205, 0.88, 0.045),
-      ]);
-      return new THREE.TubeGeometry(curve, 12, 0.044, 12, false);
-    };
-    const armGeoL = makeArmGeo(-1);
-    const armGeoR = makeArmGeo(1);
-
     const watcherMat = createNightmareWatcherMaterial({
       instanced: false,
       rimStrength: 0.28,
@@ -1733,16 +1758,9 @@ export class BlueTestWorld {
       fig.rotation.y = Math.atan2(-wx, -48 - wz);
       fig.scale.set(sc * (0.94 + rnd() * 0.14), sc, sc);
 
-      fig.add(new THREE.Mesh(bodyGeo, watcherMat));
-      fig.add(new THREE.Mesh(armGeoL, watcherMat));
-      fig.add(new THREE.Mesh(armGeoR, watcherMat));
-
       const baseHeadPitch = 0.06 + (rnd() - 0.5) * 0.08;
       const baseHeadRoll = (rnd() - 0.5) * 0.24;
-      const head = new THREE.Mesh(headGeo, watcherMat);
-      head.position.set(0, 1.71, 0.02);
-      head.rotation.set(baseHeadPitch, 0, baseHeadRoll);
-      fig.add(head);
+      const head: THREE.Object3D = new THREE.Object3D();
 
       this.watchersGroup.add(fig);
       this.watcherFigures.push({
@@ -1757,20 +1775,18 @@ export class BlueTestWorld {
     this.watchersGroup.visible = false;
     this.scene.add(this.watchersGroup);
 
-    // Upgrade all 37 Watchers + Door 07 Silhouette seamlessly to Blender-sculpted `watcher_horror.glb`!
-    void loadWatcherHorrorProto()
-      .then((proto) => {
-        for (const w of this.watcherFigures) {
-          w.group.clear();
-          const rig = instantiateWatcherHorror(proto, watcherMat);
+    void loadAllWatcherProtos()
+      .then((protos) => {
+        this.watcherFigures.forEach((w, i) => {
+          const rig = instantiateWatcherHorror(protos[watcherKindFor(i)], watcherMat);
           w.group.add(rig.group);
           w.head = rig.head;
           w.armL = rig.armL;
           w.armR = rig.armR;
           w.head.rotation.set(w.baseHeadPitch, 0, w.baseHeadRoll);
-        }
+        });
         this.door7Silhouette.clear();
-        const d7Rig = instantiateWatcherHorror(proto, watcherMat);
+        const d7Rig = instantiateWatcherHorror(protos.man, watcherMat);
         d7Rig.head.rotation.z = 0.14;
         this.door7Silhouette.add(d7Rig.group);
       })
@@ -1787,132 +1803,52 @@ export class BlueTestWorld {
    *   advances closer ONLY when unseen or during a 0.28s VHS tape dropout!
    */
   private buildWatchingColossus(): void {
+    // Dark bruised-charcoal mist-shroud material (NEVER looks bright/white in cerulean haze!)
     this.giantShaderMat = createHorrorUncleanMistMaterial(
       this.surfaceFogColor,
       0.0,
-      new THREE.Color(0.09, 0.11, 0.14)
+      new THREE.Color(0.015, 0.017, 0.022)
     );
-    this.giantShaderMat.uniforms.uMistScale.value = 0.0122;
+    this.giantShaderMat.uniforms.uMistScale.value = 0.0155;
 
-    // Smooth organic hunched upper torso (32 radial segments!)
-    const torsoPts = [
-      new THREE.Vector2(0.1, 0.0),
-      new THREE.Vector2(11.5, 0.8),
-      new THREE.Vector2(10.6, 5.5),
-      new THREE.Vector2(9.6, 11.5),
-      new THREE.Vector2(10.8, 17.0),
-      new THREE.Vector2(11.6, 21.5),
-      new THREE.Vector2(9.2, 24.8),
-      new THREE.Vector2(4.6, 26.8),
-      new THREE.Vector2(3.6, 28.4),
-      new THREE.Vector2(0.1, 29.0),
-    ];
-    const torsoGeo = new THREE.LatheGeometry(torsoPts, 32);
-    torsoGeo.scale(1.0, 1.0, 0.74);
-    torsoGeo.computeVertexNormals();
-    const torsoMesh = new THREE.Mesh(torsoGeo, this.giantShaderMat);
-    torsoMesh.rotation.x = 0.26; // hunched slightly forward
-    this.giantGroup.add(torsoMesh);
-    this.giantHitMeshes.push(torsoMesh);
-
-    // Massive hunched dorsal upper back / shoulders
-    const hunchGeo = new THREE.SphereGeometry(9.2, 32, 24);
-    hunchGeo.scale(1.22, 0.86, 0.92);
-    const hunchMesh = new THREE.Mesh(hunchGeo, this.giantShaderMat);
-    hunchMesh.position.set(0, 21.2, -1.8);
-    this.giantGroup.add(hunchMesh);
-    this.giantHitMeshes.push(hunchMesh);
-
-    // Unsettlingly short, stubby arms planted forward into the earth ("very short arm reach")
-    for (const side of [-1, 1]) {
-      const armCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 9.8, 20.5, 2.2),
-        new THREE.Vector3(side * 10.6, 12.2, 7.6),
-        new THREE.Vector3(side * 9.0, 3.2, 10.8),
-      ]);
-      const armMesh = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 20, 2.35, 20, false), this.giantShaderMat);
-      this.giantGroup.add(armMesh);
-      this.giantHitMeshes.push(armMesh);
-    }
-
-    // Colossal SMOOTH FEATURELESS HEAD on its own tracking pivot (silently turns to watch you!)
-    this.giantHeadPivot.position.set(0, 26.8, 5.2);
-
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 4.1, 4.5, 24), this.giantShaderMat);
-    neck.position.set(0, -1.0, -0.5);
-    neck.rotation.x = 0.25;
-    this.giantHeadPivot.add(neck);
-
-    const headGeo = new THREE.SphereGeometry(4.45, 36, 28);
-    const hp = headGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < hp.count; i++) {
-      let x = hp.getX(i);
-      let y = hp.getY(i);
-      let z = hp.getZ(i);
-      // Elongated gaunt oval cranium with an uncannily flat, blank featureless face plane!
-      x *= 0.82;
-      y *= 1.32;
-      if (z > 2.2) {
-        z = 2.2 + (z - 2.2) * 0.42; // eerie smooth flattened faceless front!
-      }
-      if (y < -1.5) {
-        x *= THREE.MathUtils.lerp(1.0, 0.72, (-1.5 - y) / 4.5); // subtle tapering jaw
-      }
-      hp.setXYZ(i, x, y, z);
-    }
-    headGeo.computeVertexNormals();
-    const headMesh = new THREE.Mesh(headGeo, this.giantShaderMat);
-    headMesh.position.set(0, 3.2, 0.6);
-    this.giantHeadPivot.add(headMesh);
-    this.giantHitMeshes.push(headMesh);
-
-    this.giantHeadPivot.add(this.giantBulletMarksGroup);
-    this.giantGroup.add(this.giantHeadPivot);
+    const viscMat = new THREE.MeshStandardMaterial({
+      color: 0x160a06,
+      roughness: 0.22,
+      metalness: 0.06,
+    });
 
     this.giantGroup.visible = false;
     this.scene.add(this.giantGroup);
 
-    // Swap procedural placeholder onto Blender-sculpted `blue_unclean_colossus.glb`!
-    void loadBlueColossusProto()
+    // Load the SINGLE UNIFIED `unclean_giant.glb` reused across Blue, Green, and Violet!
+    void loadUncleanGiantProto()
       .then((proto) => {
-        const clone = proto.clone(true);
-        const body = clone.getObjectByName('Colossus_Body');
-        const head = clone.getObjectByName('Colossus_Head');
-        if (!body || !head || !this.giantShaderMat) return;
+        if (!this.giantShaderMat) return;
         this.giantGroup.clear();
-        this.giantHeadPivot.clear();
         this.giantHitMeshes = [];
 
-        const bodyWrap = new THREE.Group();
-        bodyWrap.rotation.y = Math.PI;
-        body.traverse((o) => {
-          if ((o as THREE.Mesh).isMesh) {
-            (o as THREE.Mesh).material = this.giantShaderMat!;
-            this.giantHitMeshes.push(o as THREE.Mesh);
-          }
+        const rig = instantiateUncleanGiant(proto, this.giantShaderMat, viscMat, this.surfaceFogColor, {
+          facePlusZ: true,
         });
-        bodyWrap.add(body);
-        this.giantGroup.add(bodyWrap);
+        // Monumental ~34m towering scale across the blue plains
+        rig.root.scale.setScalar(1.92);
+        // Pose arms hanging/hunched forward menacingly down into the rolling fog
+        if (rig.armLU) rig.armLU.rotation.set(-0.55, 0.14, 0.08);
+        if (rig.armLF) rig.armLF.rotation.set(-0.32, 0, 0);
+        if (rig.armRU) rig.armRU.rotation.set(-0.52, -0.14, -0.08);
+        if (rig.armRF) rig.armRF.rotation.set(-0.30, 0, 0);
 
-        this.giantHeadPivot.position.set(0, 27.0, 2.6);
-        head.position.set(0, 0, 0);
-        head.rotation.y = Math.PI;
-        head.traverse((o) => {
-          if ((o as THREE.Mesh).isMesh) {
-            (o as THREE.Mesh).material = this.giantShaderMat!;
-            this.giantHitMeshes.push(o as THREE.Mesh);
-          }
-        });
-        this.giantHeadPivot.add(head);
-        this.giantHeadPivot.add(this.giantBulletMarksGroup);
-        this.giantGroup.add(this.giantHeadPivot);
+        this.giantRig = rig;
+        this.giantHitMeshes = rig.hitMeshes;
+        this.giantGroup.add(rig.root);
       })
       .catch(() => {});
   }
 
   /**
    * Player fires the canon 5-shot .38 revolver at the watching Giant:
-   * Leaves dark scarred craters right across its smooth featureless face & triggers an eerie slow head tilt!
+   * Leaves dark scarred craters across its featureless face, sprays dark ichor,
+   * and triggers a violent, unmistakable recoil stagger animation!
    */
   public fireAtGiant(camera: THREE.Camera, applyLocally = true): boolean {
     if (!this.giantActive) return false;
@@ -1921,17 +1857,21 @@ export class BlueTestWorld {
     camera.getWorldPosition(camPos);
     camera.getWorldDirection(camDir);
 
-    const raycaster = new THREE.Raycaster(camPos, camDir, 1.0, 180.0);
+    const raycaster = new THREE.Raycaster(camPos, camDir, 1.0, 200.0);
     const hits = raycaster.intersectObjects(this.giantHitMeshes, false);
 
     const headWorld = new THREE.Vector3();
-    this.giantHeadPivot.getWorldPosition(headWorld);
-    headWorld.y += 3.0;
+    if (this.giantRig?.head) {
+      this.giantRig.head.getWorldPosition(headWorld);
+      headWorld.y += 3.5;
+    } else {
+      headWorld.copy(this.giantGroup.position).add(new THREE.Vector3(0, 27, 0));
+    }
     const toHead = headWorld.clone().sub(camPos);
     const dist = toHead.length();
     const dot = toHead.normalize().dot(camDir);
 
-    if (hits.length === 0 && (dot < 0.86 || dist > 155)) {
+    if (hits.length === 0 && (dot < 0.86 || dist > 165)) {
       return false;
     }
 
@@ -1942,8 +1882,8 @@ export class BlueTestWorld {
   }
 
   /**
-   * Relocates the Giant closer in eerie motionless steps — with NO 34m stop wall!
-   * Returns -1 if it was already looming close (<= 20m) and triggers the VHS Dropout Snap-Kill.
+   * Relocates the Giant closer in eerie motionless steps — strictly kept on the northern plains
+   * so it NEVER shows up inside or over the mirror exit portal at (0, 2.6)!
    */
   private relocateGiantCloser(
     targetPos: THREE.Vector3,
@@ -1951,10 +1891,16 @@ export class BlueTestWorld {
     snapLocalFace: boolean
   ): number {
     this.giantAdvanceStep++;
+    // Never snap-kill or step onto the player if they are already at the mirror portal threshold!
+    const distToPortal = Math.hypot(targetPos.x, targetPos.z - 2.6);
+    if (distToPortal < 9.5) {
+      return Math.hypot(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
+    }
+
     const toPlayer = new THREE.Vector3(targetPos.x - this.giantPos.x, 0, targetPos.z - this.giantPos.z);
     const dist = toPlayer.length();
 
-    // Final stage: already towering overhead (<= 20m) -> VHS Dropout Snap-Kill!
+    // Final stage: already towering overhead (<= 20.5m) -> VHS Dropout Snap-Kill!
     if (dist <= 20.5) {
       if (snapLocalFace) {
         this.snapGiantInFrontOfFaceDir(targetPos, targetDir);
@@ -1967,8 +1913,23 @@ export class BlueTestWorld {
     const step = Math.max(0, dist - targetDist);
     if (step > 1.5) {
       toPlayer.normalize();
-      this.giantPos.x += toPlayer.x * step;
-      this.giantPos.z += toPlayer.z * step;
+      let nextX = this.giantPos.x + toPlayer.x * step;
+      let nextZ = this.giantPos.z + toPlayer.z * step;
+
+      // Hard portal exclusion zone: Giant MUST remain north of the mirror portal (z <= -26) & >= 28m from (0, 2.6)
+      // and never jump ahead of a fleeing player onto the portal!
+      nextZ = Math.min(nextZ, -26.0, targetPos.z - 14.0);
+      const portalDx = nextX;
+      const portalDz = nextZ - 2.6;
+      const portalDist = Math.hypot(portalDx, portalDz);
+      if (portalDist < 28.0) {
+        const pushScale = 28.0 / Math.max(0.1, portalDist);
+        nextX = portalDx * pushScale;
+        nextZ = Math.min(-26.0, 2.6 + portalDz * pushScale);
+      }
+
+      this.giantPos.x = nextX;
+      this.giantPos.z = nextZ;
       const gy = blueCanonTerrainHeight(this.giantPos.x, this.giantPos.z);
       this.giantGroup.position.set(this.giantPos.x, gy - 1.4, this.giantPos.z);
       if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
@@ -2000,13 +1961,14 @@ export class BlueTestWorld {
     if (fwd.lengthSq() < 0.001) fwd.set(0, 0, -1);
     fwd.normalize();
 
-    // Place Giant 11.4m ahead along camera forward; head front sits ~9m forward from group origin -> ~2.4m from lens!
-    const gx = playerPos.x + fwd.x * 11.4;
-    const gz = playerPos.z + fwd.z * 11.4;
+    const gx = playerPos.x + fwd.x * 13.5;
+    const gz = playerPos.z + fwd.z * 13.5;
     const eyeY = playerPos.y + 1.56;
-    this.giantGroup.position.set(gx, eyeY - 30.0, gz);
+    this.giantGroup.position.set(gx, eyeY - 28.5, gz);
     this.giantGroup.rotation.y = Math.atan2(-fwd.x, -fwd.z);
-    this.giantHeadPivot.rotation.set(0.08, 0, 0.07);
+    if (this.giantRig?.head) {
+      this.giantRig.head.rotation.set(0.10, 0, 0.07);
+    }
     if (this.giantShaderMat) {
       this.giantShaderMat.uniforms.uGroundY.value = eyeY - 40.0;
       this.giantShaderMat.uniforms.uCloseKill.value = 1.0;
@@ -2037,7 +1999,7 @@ export class BlueTestWorld {
   public execDoorR1(): void {
     this.checkedDoors.add('R1');
     const item = this.interactables.find((i) => i.id === 'door_r1');
-    if (item) item.label = 'R-1 · LOCKED';
+    if (item) item.label = 'LOCKED';
     this.cb.onLockedDoor('R1');
   }
 
@@ -2055,7 +2017,7 @@ export class BlueTestWorld {
       this.doors['R2'].speed = 2.6;
       this.doors['R2'].targetAngle = -0.10;
       if (item) {
-        item.label = this.screechTriggered ? 'E · BASH DOOR R-2 HARDER' : 'R-2 · BLOCKED INSIDE';
+        item.label = this.screechTriggered ? 'E · AGAIN' : 'IT IS HELD SHUT';
       }
     }
     this.cb.onDoorR2Push(this.r2BashCount);
@@ -2064,7 +2026,7 @@ export class BlueTestWorld {
   public execDoorR3(): void {
     this.checkedDoors.add('R3');
     const item = this.interactables.find((i) => i.id === 'door_r3');
-    if (item) item.label = 'R-3 · LOCKED';
+    if (item) item.label = 'LOCKED';
     this.cb.onLockedDoor('R3');
   }
 
@@ -2080,7 +2042,7 @@ export class BlueTestWorld {
   public execDoorL2(): void {
     this.checkedDoors.add('L2');
     const item = this.interactables.find((i) => i.id === 'door_l2');
-    if (item) item.label = 'L-2 · NO HANDLE (PLUGGED)';
+    if (item) item.label = 'NO HANDLE';
     this.cb.onDoorL2Plugged();
   }
 
@@ -2104,14 +2066,14 @@ export class BlueTestWorld {
     if (this.l1ForceAttempts === 1 && !this.l1SlamPlayed) {
       this.doors['L1'].speed = 2.4;
       this.doors['L1'].targetAngle = 0.42;
-      if (l1ForceItem) l1ForceItem.label = 'E · SHOVE HARDER!';
+      if (l1ForceItem) l1ForceItem.label = 'E · PUSH';
       this.cb.onDoorL1Resist(1);
     } else {
       // Allow re-forcing Door L-1 open even after it has slammed shut (prevents multiplayer trap!)
       this.l1SlammedBehind = false;
       this.doors['L1'].speed = 3.4;
       this.doors['L1'].targetAngle = 1.42;
-      if (l1ForceItem) l1ForceItem.label = 'E · FORCE DOOR OPEN';
+      if (l1ForceItem) l1ForceItem.label = 'E · PUSH';
       this.cb.onDoorL1Resist(2);
       this.l1AutoCloseTimer = window.setTimeout(() => {
         this.l1AutoCloseTimer = null;
@@ -2159,7 +2121,7 @@ export class BlueTestWorld {
     this.checkedDoors.add('D7');
     const d7Item = this.interactables.find((i) => i.id === 'door_07');
     if (this.door7ScarePhase === 'idle') {
-      if (d7Item) d7Item.label = 'DOOR 07 · SEALED FROM INSIDE';
+      if (d7Item) d7Item.label = 'SEALED FROM INSIDE';
       this.startDoor7ScareSequence();
     } else {
       this.cb.onLockedDoor('D7');
@@ -2180,7 +2142,7 @@ export class BlueTestWorld {
 
     this.interactables.push({
       id: 'hole_descend',
-      label: 'E · DESCEND ON PULLEY',
+      label: 'E · GO DOWN',
       position: new THREE.Vector3(0, holeY + 0.5, BLUE_HOLE_Z + 1.9),
       radius: 3.4,
       enabled: () => !this.returnPhaseActive,
@@ -2189,7 +2151,7 @@ export class BlueTestWorld {
 
     this.interactables.push({
       id: 'entry_rift',
-      label: 'E · CROSS BACK THROUGH MIRROR',
+      label: 'E · GO HOME',
       position: new THREE.Vector3(0, blueCanonTerrainHeight(0, 2.6) + 1.38, 2.6),
       radius: 4.2,
       enabled: () => this.returnPhaseActive,
@@ -2198,7 +2160,7 @@ export class BlueTestWorld {
 
     const r1Item: Interactable = {
       id: 'door_r1',
-      label: 'E · TRY DOOR R-1',
+      label: 'E · TRY IT',
       position: new THREE.Vector3(1.5, y0 + 1.2, -142),
       radius: 2.3,
       onInteract: () => this.dispatchOrExec('door_r1', () => this.execDoorR1()),
@@ -2207,7 +2169,7 @@ export class BlueTestWorld {
 
     const r2Item: Interactable = {
       id: 'door_r2',
-      label: 'E · PUSH DOOR R-2',
+      label: 'E · PUSH',
       position: new THREE.Vector3(1.5, y0 + 1.2, -152),
       radius: 2.3,
       enabled: () => this.r2HandState === 'idle',
@@ -2217,7 +2179,7 @@ export class BlueTestWorld {
 
     const r3Item: Interactable = {
       id: 'door_r3',
-      label: 'E · TRY DOOR R-3',
+      label: 'E · TRY IT',
       position: new THREE.Vector3(1.5, y0 + 1.2, -162),
       radius: 2.3,
       onInteract: () => this.dispatchOrExec('door_r3', () => this.execDoorR3()),
@@ -2226,7 +2188,7 @@ export class BlueTestWorld {
 
     this.interactables.push({
       id: 'door_l3',
-      label: 'E · OPEN DOOR L-3',
+      label: 'E · OPEN',
       position: new THREE.Vector3(-1.5, y0 + 1.2, -162),
       radius: 2.3,
       enabled: () => !this.l3Opened,
@@ -2235,7 +2197,7 @@ export class BlueTestWorld {
 
     const l2Item: Interactable = {
       id: 'door_l2',
-      label: 'E · EXAMINE DOOR L-2',
+      label: 'E · LOOK',
       position: new THREE.Vector3(-1.5, y0 + 1.2, -152),
       radius: 2.3,
       onInteract: () => this.dispatchOrExec('door_l2', () => this.execDoorL2()),
@@ -2244,7 +2206,7 @@ export class BlueTestWorld {
 
     this.interactables.push({
       id: 'door_l1',
-      label: 'E · TURN BROKEN KEY (L-1)',
+      label: 'E · TURN THE KEY',
       position: new THREE.Vector3(-1.5, y0 + 1.2, -142),
       radius: 2.35,
       enabled: () => !this.l1Unlocked,
@@ -2253,7 +2215,7 @@ export class BlueTestWorld {
 
     const l1ForceItem: Interactable = {
       id: 'door_l1_force',
-      label: 'E · FORCE DOOR OPEN',
+      label: 'E · PUSH',
       // Centered on the doorway threshold so both trapped players inside L-1 AND teammates in the corridor can force it open
       position: new THREE.Vector3(-1.62, y0 + 1.2, -142),
       radius: 2.65,
@@ -2275,7 +2237,7 @@ export class BlueTestWorld {
 
     this.interactables.push({
       id: 'l1_book',
-      label: 'E · INVESTIGATE BOOK',
+      label: 'E · READ',
       position: new THREE.Vector3(-4.18, y0 + 0.3, -142.65),
       radius: 2.45,
       enabled: () => this.l1Unlocked && !this.screechTriggered,
@@ -2284,7 +2246,7 @@ export class BlueTestWorld {
 
     const d7Item: Interactable = {
       id: 'door_07',
-      label: 'E · INSPECT DOOR 07',
+      label: 'E · LISTEN',
       position: new THREE.Vector3(0, y0 + 1.25, BLUE_CORRIDOR_END_Z + 0.9),
       radius: 2.85,
       enabled: () => this.door7ScarePhase === 'idle' || this.door7ScarePhase === 'done',
@@ -2294,7 +2256,7 @@ export class BlueTestWorld {
 
     this.interactables.push({
       id: 'shaft_cable_blocked',
-      label: 'E · PULL TETHER CABLE',
+      label: 'E · PULL THE CABLE',
       position: new THREE.Vector3(0, y0 + 1.2, BLUE_HOLE_Z - 1.2),
       radius: 3.4,
       enabled: () => !this.returnPhaseActive && !this.areAllBunkerDoorsExplored(),
@@ -2308,7 +2270,7 @@ export class BlueTestWorld {
     this.l1ScreechTimer = 3.6;
 
     const r2 = this.interactables.find((i) => i.id === 'door_r2');
-    if (r2) r2.label = 'E · BASH DOOR R-2';
+    if (r2) r2.label = 'E · HIT IT';
     this.r2BashCount = 0;
 
     this.doors['L1'].speed = 0.28;
@@ -2411,6 +2373,20 @@ export class BlueTestWorld {
     if (this.giantShaderMat) {
       this.giantShaderMat.uniforms.uTime.value = elapsed;
     }
+    if (this.giantRig) {
+      this.giantRig.fogShroudMat.uniforms.uTime.value = elapsed;
+    }
+    // Update dark ichor splatter droplets when giant is shot
+    for (let i = this.giantIchorDrops.length - 1; i >= 0; i--) {
+      const d = this.giantIchorDrops[i];
+      d.life -= dt;
+      d.vel.y -= 13.5 * dt;
+      d.mesh.position.addScaledVector(d.vel, dt);
+      if (d.life <= 0) {
+        this.scene.remove(d.mesh);
+        this.giantIchorDrops.splice(i, 1);
+      }
+    }
     if (this.dustPoints && this.dustBasePositions) {
       const isUnder = playerPos.y < -15;
       this.dustPoints.visible = isUnder;
@@ -2450,9 +2426,16 @@ export class BlueTestWorld {
     const bg = this.surfaceFogColor.clone().lerp(this.bunkerFogColor, depthT);
     (this.scene.background as THREE.Color).copy(bg);
     this.fog.color.copy(bg);
-    this.fog.density = THREE.MathUtils.lerp(this.returnPhaseActive ? 0.0155 : 0.0138, 0.056, depthT);
-    this.hemi.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 1.02 : 1.25, 0.04, depthT);
-    this.sun.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 1.38 : 1.75, 0.0, depthT);
+    // Way out: you cannot see past the reeds. Way back: you can see everything.
+    const surfaceFog = this.returnPhaseActive ? 0.0112 : 0.024;
+    this.fog.density = THREE.MathUtils.lerp(surfaceFog, 0.056, depthT);
+    this.reedFlatten = THREE.MathUtils.lerp(this.reedFlatten, this.returnPhaseActive ? 1 : 0, this.returnPhaseActive && playerPos.y < -20 ? 1 : dt * 0.8);
+    this.reeds.flatten = this.reedFlatten;
+    this.reeds.update(elapsed, this.surfaceFogColor, surfaceFog);
+    this.reeds.mesh.visible = depthT < 0.95;
+    if (this.grassMat) this.grassMat.uniforms.uFogDensity.value = surfaceFog;
+    this.hemi.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 0.95 : 0.8, 0.04, depthT);
+    this.sun.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 0.95 : 0.7, 0.0, depthT);
     this.skyDome.visible = depthT < 0.85;
 
     if (this.entryRiftMesh) {
@@ -2468,9 +2451,10 @@ export class BlueTestWorld {
       this.door7ScarePhase === 'silence' || this.door7ScarePhase === 'knocks' || this.door7ScarePhase === 'reveal';
     for (const f of this.fixtures) {
       if (f.blown) {
-        f.light.intensity = 0;
-        f.tubeMat.color.setHex(0x0a0d0c);
-        f.coneMat.uniforms.uOpacity.value = 0;
+        const on = f.relit ?? 0;
+        f.light.intensity = f.baseIntensity * on;
+        f.tubeMat.color.setHex(on > 0.35 ? 0xdaf0e6 : 0x0a0d0c);
+        f.coneMat.uniforms.uOpacity.value = 0.045 * on;
         continue;
       }
       let mul = 1.0;
@@ -2788,7 +2772,10 @@ export class BlueTestWorld {
 
       const horizDist = Math.hypot(this.giantPos.x - playerPos.x, this.giantPos.z - playerPos.z);
       const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.52);
-      this.giantHeadPivot.rotation.set(pitchDown, this.giantCurrentHeadYaw, this.giantHeadTilt);
+      if (this.giantStaggerTimer > 0) {
+        this.giantStaggerTimer = Math.max(0, this.giantStaggerTimer - dt);
+      }
+      this.applyGiantPoseAndStagger(elapsed, pitchDown);
     } else if (this.giantActive && !this.giantKilledPlayer && activeSurfaceTargets.length > 0) {
       // Pick closest living surface player as Giant's primary target
       let target = activeSurfaceTargets[0];
@@ -2818,11 +2805,10 @@ export class BlueTestWorld {
       this.giantCurrentHeadYaw = THREE.MathUtils.lerp(this.giantCurrentHeadYaw, relYaw, dt * 1.4);
 
       const subtleTilt = lookDot > 0.55 ? Math.sin(elapsed * 0.45) * 0.075 : 0;
-      this.giantHeadTilt = THREE.MathUtils.lerp(this.giantHeadTilt, this.giantHeadTiltTarget + subtleTilt, dt * 1.6);
-      this.giantHeadTiltTarget = THREE.MathUtils.lerp(this.giantHeadTiltTarget, 0, dt * 0.35);
+      this.giantHeadTilt = THREE.MathUtils.lerp(this.giantHeadTilt, this.giantHeadTiltTarget + subtleTilt, dt * 2.2);
+      this.giantHeadTiltTarget = THREE.MathUtils.lerp(this.giantHeadTiltTarget, 0, dt * 0.45);
 
       const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.52);
-      this.giantHeadPivot.rotation.set(pitchDown, this.giantCurrentHeadYaw, this.giantHeadTilt);
 
       const snapLocalFace = target.id === localPlayerId;
       if (this.giantStaggerTimer > 0) {
@@ -2857,6 +2843,7 @@ export class BlueTestWorld {
           }
         }
       }
+      this.applyGiantPoseAndStagger(elapsed, pitchDown);
     }
 
     // Continuous ambient dread level (0..1)
@@ -2885,5 +2872,66 @@ export class BlueTestWorld {
       }
     }
     this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, targetDread, dt * 2.5);
+  }
+
+  /**
+   * Drives the unified Giant's eerie head-tracking AND unmistakable violent hit-stagger recoil
+   * (head snaps violently back, torso convulses & recoils backward, arms flail defensively, dark shudder!).
+   */
+  private applyGiantPoseAndStagger(elapsed: number, pitchDown: number): void {
+    const staggerT = THREE.MathUtils.clamp(this.giantStaggerTimer / 2.6, 0, 1);
+    const recoilWave = staggerT > 0 ? Math.sin(Math.pow(staggerT, 0.55) * Math.PI) : 0;
+    const convulse = staggerT > 0 ? Math.sin(elapsed * 28.0) * staggerT : 0;
+
+    if (this.giantShaderMat) {
+      this.giantShaderMat.uniforms.uStagger.value = staggerT;
+    }
+
+    const rig = this.giantRig;
+    if (!rig) return;
+
+    // Torso recoils sharply backward & shudders when shot!
+    rig.bodyPivot.rotation.set(
+      -recoilWave * 0.36,
+      Math.PI + convulse * 0.08,
+      this.giantStaggerDir * recoilWave * 0.16
+    );
+    rig.bodyPivot.position.set(
+      convulse * 0.45,
+      -recoilWave * 1.1,
+      -recoilWave * 2.4
+    );
+
+    // Head snaps sharply backward & whips side-to-side on hit; otherwise silently tracks player!
+    if (rig.head) {
+      if (staggerT > 0.01) {
+        rig.head.rotation.set(
+          -pitchDown - recoilWave * 0.72,
+          this.giantCurrentHeadYaw + convulse * 0.28,
+          this.giantStaggerDir * recoilWave * 0.45 + Math.cos(elapsed * 22.0) * 0.16 * staggerT
+        );
+      } else {
+        rig.head.rotation.set(
+          -pitchDown,
+          this.giantCurrentHeadYaw,
+          this.giantHeadTilt
+        );
+      }
+    }
+
+    // Arms hang heavily into the fog at rest, then flail upward/outward in visceral pain when shot!
+    const armSway = Math.sin(elapsed * 0.7) * 0.05;
+    if (rig.armLU) {
+      rig.armLU.rotation.set(-0.55 + recoilWave * 0.65 + armSway, 0.14 + recoilWave * 0.35, 0.08 + recoilWave * 0.28);
+    }
+    if (rig.armLF) {
+      rig.armLF.rotation.set(-0.32 - recoilWave * 0.45, 0, 0);
+    }
+    if (rig.armRU) {
+      rig.armRU.rotation.set(-0.52 + recoilWave * 0.62 - armSway, -0.14 - recoilWave * 0.35, -0.08 - recoilWave * 0.28);
+    }
+    if (rig.armRF) {
+      rig.armRF.rotation.set(-0.30 - recoilWave * 0.42, 0, 0);
+    }
   }
 }

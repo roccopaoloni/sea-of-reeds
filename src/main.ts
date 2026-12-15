@@ -1,3 +1,4 @@
+import './engine/ps1Materials';
 import './style.css';
 import { GameApp } from './game/gameApp';
 

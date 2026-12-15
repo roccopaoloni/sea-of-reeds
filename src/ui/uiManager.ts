@@ -30,6 +30,10 @@ export interface UIActions {
   onStartBlueDirect: () => void;
   onStartGreenDirect: () => void;
   onStartVioletDirect: () => void;
+  onStartYellowDirect: () => void;
+  onStartRedDirect: () => void;
+  onNewSubject: () => void;
+  getProgress: () => { stage: number; endings: string[]; started: boolean };
   onHostLobby: () => Promise<void>;
   onJoinLobby: (code: string) => Promise<void>;
   onCopyInviteLink: () => void;
@@ -71,8 +75,8 @@ export class UIManager {
   private toastEl: HTMLDivElement;
   private ammoEl: HTMLDivElement;
   private captionEl: HTMLDivElement;
-  private lockEl: HTMLDivElement;
   private modalEl: HTMLDivElement;
+  private cardEl: HTMLDivElement;
   private toastTimer = 0;
 
   constructor(root: HTMLElement, actions: UIActions) {
@@ -102,15 +106,15 @@ export class UIManager {
       <div class="mp-voice-strip hidden" id="u-mp-voice"></div>
       <div class="ammo-strip hidden" id="u-ammo"></div>
       <div class="caption-line hidden" id="u-caption"></div>
-      <div class="lock-overlay hidden interactive" id="u-lock">
-        <span>CLICK TO RESUME FEED</span>
-        <button class="btn" id="u-lock-menu">MENU / SETTINGS</button>
-      </div>
     `;
     this.root.appendChild(this.hudEl);
 
     this.modalEl = document.createElement('div');
     this.root.appendChild(this.modalEl);
+
+    this.cardEl = document.createElement('div');
+    this.cardEl.className = 'card hidden';
+    this.root.appendChild(this.cardEl);
 
     this.reticleEl = this.hudEl.querySelector('#u-reticle')!;
     this.promptEl = this.hudEl.querySelector('#u-prompt')!;
@@ -124,24 +128,18 @@ export class UIManager {
     this.toastEl = this.hudEl.querySelector('#u-toast')!;
     this.ammoEl = this.hudEl.querySelector('#u-ammo')!;
     this.captionEl = this.hudEl.querySelector('#u-caption')!;
-    this.lockEl = this.hudEl.querySelector('#u-lock')!;
-
-    this.lockEl.addEventListener('click', () => {
-      this.actions.onRequestLock();
-    });
-    this.lockEl.querySelector('#u-lock-menu')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.actions.onClickSound();
-      this.actions.onOpenPause();
-    });
   }
 
   public getMode(): ScreenMode {
     return this.mode;
   }
 
-  public setPointerLockVisible(visible: boolean): void {
-    this.lockEl.classList.toggle('hidden', !visible || this.mode !== 'playing');
+  public getSettingsReturnTo(): ScreenMode {
+    return this.returnTo;
+  }
+
+  public setPointerLockVisible(_visible: boolean): void {
+    // Unified single-Escape pause: no secondary pointer-lock pause overlay
   }
 
   public setPrompt(label: string | null): void {
@@ -221,32 +219,37 @@ export class UIManager {
     }
 
     const { lobby, myId, micState, micTransmitting, micMuted, voiceMode, speakingPeers, inHub } = state;
-    const reqColor = getRequiredCanonColor(lobby.canonStageIndex);
-    const reqMeta = DISC_COLORS[reqColor];
 
-    const speakingSlots = new Set(speakingPeers.map((s) => s.slot));
+    // Only show lobby code & squad roster pips in the Annex Hub — keep top-left clean during active levels!
+    if (inHub) {
+      const reqColor = getRequiredCanonColor(lobby.canonStageIndex);
+      const reqMeta = DISC_COLORS[reqColor];
+      const speakingSlots = new Set(speakingPeers.map((s) => s.slot));
 
-    const pipsHtml = lobby.players
-      .map((p) => {
-        const meta = DISC_COLORS[p.color];
-        const isMe = p.id === myId;
-        const isTalk = speakingSlots.has(p.slot) || (isMe && micTransmitting);
-        const statusSuffix = !p.alive ? ' · LOST' : p.extracted ? ' · SAFE' : '';
-        return `<span class="mp-pip ${isTalk ? 'speaking' : ''} ${!p.alive ? 'down' : ''}">
-          <span class="mp-pip-dot" style="background:${meta.css}; box-shadow:0 0 6px ${meta.glowCss};"></span>
-          U-${String(p.slot).padStart(2, '0')}${isMe ? '*' : ''}${statusSuffix}
-        </span>`;
-      })
-      .join('');
+      const pipsHtml = lobby.players
+        .map((p) => {
+          const meta = DISC_COLORS[p.color];
+          const isMe = p.id === myId;
+          const isTalk = speakingSlots.has(p.slot) || (isMe && micTransmitting);
+          const statusSuffix = !p.alive ? ' · LOST' : p.extracted ? ' · SAFE' : '';
+          return `<span class="mp-pip ${isTalk ? 'speaking' : ''} ${!p.alive ? 'down' : ''}">
+            <span class="mp-pip-dot" style="background:${meta.css}; box-shadow:0 0 6px ${meta.glowCss};"></span>
+            U-${String(p.slot).padStart(2, '0')}${isMe ? '*' : ''}${statusSuffix}
+          </span>`;
+        })
+        .join('');
 
-    this.mpLobbyEl.innerHTML = `
-      <div class="mp-code-line">
-        LOBBY <strong>${this.esc(lobby.roomCode)}</strong> · ${lobby.players.length}/${MAX_LOBBY_PLAYERS}
-        ${inHub ? ` · ORDER ${lobby.canonStageIndex + 1}/5: <span style="color:${reqMeta.css};">${reqMeta.shortLabel}</span>` : ''}
-      </div>
-      <div class="mp-squad-pips">${pipsHtml}</div>
-    `;
-    this.mpLobbyEl.classList.remove('hidden');
+      this.mpLobbyEl.innerHTML = `
+        <div class="mp-code-line">
+          <strong>${this.esc(lobby.roomCode)}</strong> · <span style="color:${reqMeta.css};">${reqMeta.shortLabel}</span>
+        </div>
+        <div class="mp-squad-pips">${pipsHtml}</div>
+      `;
+      this.mpLobbyEl.classList.remove('hidden');
+    } else {
+      this.mpLobbyEl.innerHTML = '';
+      this.mpLobbyEl.classList.add('hidden');
+    }
 
     let micLabel = '[V] PUSH-TO-TALK';
     let micCls = '';
@@ -293,12 +296,15 @@ export class UIManager {
     this.ammoEl.classList.remove('hidden');
   }
 
-  public setCaption(speaker: string | null, text: string | null, enabled: boolean): void {
+  /** Control's transmissions carry a tone, and the caption carries a mark for it. Anything else has neither. */
+  public setCaption(speaker: string | null, text: string | null, enabled: boolean, ghost = false): void {
     if (!enabled || !text) {
       this.captionEl.classList.add('hidden');
       return;
     }
-    this.captionEl.innerHTML = `${speaker ? `<span class="spk">${this.esc(speaker)}</span>` : ''}${this.esc(text)}`;
+    const tone = speaker === 'CONTROL' && !ghost ? '<i class="tone" title="carrier tone"></i>' : '';
+    const html = `${tone}${speaker ? `<span class="spk">${this.esc(speaker)}</span>` : ''}${this.esc(text)}`;
+    if (this.captionEl.innerHTML !== html) this.captionEl.innerHTML = html;
     this.captionEl.classList.remove('hidden');
   }
 
@@ -307,52 +313,134 @@ export class UIManager {
     this.hudEl.classList.add('hidden');
     this.setMultiplayerHUD(null);
     this.setSpectatorBanner(null);
+    const p = this.actions.getProgress();
+    const going = p.started || p.stage > 0;
+    const next = DISC_COLORS[getRequiredCanonColor(p.stage)];
+    const tapes = (['blue', 'green', 'violet', 'yellow', 'red'] as const)
+      .map((c) => `<button class="tape" id="t-${c}" style="--tape:${DISC_COLORS[c].css}">${DISC_COLORS[c].shortLabel}</button>`)
+      .join('');
+    const ends = [['unclean', 'CLEAN'], ['lost', 'THIRTY-EIGHT'], ['clean', 'LOST']]
+      .map(([id, label]) => `<span class="${p.endings.includes(id) ? 'seen' : ''}">${p.endings.includes(id) ? label : '— — —'}</span>`)
+      .join('');
     this.modalEl.innerHTML = `
       <div class="title-screen interactive">
         <div>
           <h1 class="title-wordmark">SEA OF REEDS</h1>
-          <div class="title-sub">SCP-093 · RECOVERED TEST TAPES (BLUE · GREEN · VIOLET · 1974)</div>
+          <div class="title-sub">SITE-19 · ANNEX 093 · 1974</div>
           <nav class="title-nav">
-            <button class="nav-link primary" id="t-blue">ENTER BLUE TEST</button>
-            <button class="nav-link" id="t-green" style="color:#78d993;">ENTER GREEN TEST</button>
-            <button class="nav-link" id="t-violet" style="color:#b788f5;">ENTER VIOLET TEST</button>
-            <button class="nav-link" id="t-hub">ANNEX 093 HUB</button>
-            <button class="nav-link" id="t-mp">MULTIPLAYER LOBBY (1–5)</button>
+            <button class="nav-link primary" id="t-hub">${going ? `CONTINUE <em style="color:${next.css}">${next.shortLabel}</em>` : 'BEGIN'}</button>
+            ${going ? '<button class="nav-link" id="t-new">NEW SUBJECT</button>' : ''}
+            <button class="nav-link" id="t-mp">GO IN TOGETHER · 2–5</button>
             <button class="nav-link" id="t-settings">SETTINGS</button>
             <button class="nav-link" id="t-credits">CREDITS</button>
           </nav>
+          <div class="tapes"><label>TAPES</label>${tapes}</div>
+          ${p.endings.length ? `<div class="ends">${ends}</div>` : ''}
         </div>
-        <div class="title-foot">WASD MOVE · SHIFT SPRINT · C CROUCH · E INTERACT · F LANTERN · R FIREARM · V VOICE · ESC MENU</div>
+        <div class="title-foot">WASD MOVE · SHIFT RUN · C CROUCH · E USE · F LANTERN · R REVOLVER · HOLD RIGHT MOUSE FOR CAMERA<br>HEADPHONES. LIGHTS OFF.</div>
       </div>
     `;
-    this.modalEl.querySelector('#t-blue')?.addEventListener('click', () => {
+    const on = (id: string, fn: () => void): void => {
+      this.modalEl.querySelector(`#${id}`)?.addEventListener('click', () => {
+        this.actions.onClickSound();
+        fn();
+      });
+    };
+    on('t-hub', this.actions.onStartHub);
+    on('t-new', this.actions.onNewSubject);
+    on('t-blue', this.actions.onStartBlueDirect);
+    on('t-green', this.actions.onStartGreenDirect);
+    on('t-violet', this.actions.onStartVioletDirect);
+    on('t-yellow', this.actions.onStartYellowDirect);
+    on('t-red', this.actions.onStartRedDirect);
+    on('t-mp', () => this.showLobbyModal());
+    on('t-settings', () => this.showSettings('title'));
+    on('t-credits', () => this.showCredits());
+  }
+
+  private modalClose: (() => void) | null = null;
+
+  /** Whatever was waiting for the document or terminal to be put down. */
+  public runModalClose(): void {
+    const fn = this.modalClose;
+    this.modalClose = null;
+    fn?.();
+  }
+
+  /** A green-screen machine with a handful of files on it. */
+  public showTerminal(title: string, files: Array<{ name: string; body: string }>, onClose?: () => void): void {
+    this.mode = 'clipping';
+    this.modalClose = onClose ?? null;
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive">
+        <div class="crt">
+          <div class="crt-head"><span>${this.esc(title)}</span><span class="crt-cursor">READY</span></div>
+          <div class="crt-body">
+            <ul>${files.map((f, i) => `<li><button data-i="${i}">${this.esc(f.name)}</button></li>`).join('')}</ul>
+            <pre></pre>
+          </div>
+          <button class="crt-exit" id="crt-exit">STEP AWAY [E]</button>
+        </div>
+      </div>
+    `;
+    const pre = this.modalEl.querySelector('pre')!;
+    const buttons = [...this.modalEl.querySelectorAll<HTMLButtonElement>('li button')];
+    let timer = 0;
+    const open = (i: number): void => {
+      window.clearInterval(timer);
+      buttons.forEach((b, k) => b.classList.toggle('on', k === i));
+      const body = files[i].body;
+      let n = 0;
+      pre.textContent = '';
+      timer = window.setInterval(() => {
+        n += 3;
+        pre.textContent = body.slice(0, n);
+        if (n >= body.length || !pre.isConnected) window.clearInterval(timer);
+      }, 16);
+    };
+    buttons.forEach((b, i) =>
+      b.addEventListener('click', () => {
+        this.actions.onClickSound();
+        open(i);
+      })
+    );
+    open(0);
+    this.modalEl.querySelector('#crt-exit')?.addEventListener('click', () => {
       this.actions.onClickSound();
-      this.actions.onStartBlueDirect();
+      this.actions.onCloseModal();
     });
-    this.modalEl.querySelector('#t-green')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onStartGreenDirect();
-    });
-    this.modalEl.querySelector('#t-violet')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onStartVioletDirect();
-    });
-    this.modalEl.querySelector('#t-hub')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onStartHub();
-    });
-    this.modalEl.querySelector('#t-mp')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.showLobbyModal();
-    });
-    this.modalEl.querySelector('#t-settings')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.showSettings('title');
-    });
-    this.modalEl.querySelector('#t-credits')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.showCredits();
-    });
+  }
+
+  private cardTimer = 0;
+
+  /** One word and one line on black, while the game carries on underneath. */
+  public showCard(title: string, line: string, color: string, sec: number): void {
+    this.cardEl.innerHTML = `<b style="color:${color}">${this.esc(title)}</b><span>${this.esc(line)}</span>`;
+    this.cardEl.classList.remove('hidden');
+    this.cardEl.style.animation = 'none';
+    void this.cardEl.offsetWidth;
+    this.cardEl.style.animation = `card ${sec}s linear both`;
+    window.clearTimeout(this.cardTimer);
+    this.cardTimer = window.setTimeout(() => this.cardEl.classList.add('hidden'), sec * 1000);
+  }
+
+  public showLevelReport(title: string, o: { isHost: boolean; survivors: number; total: number }): void {
+    this.mode = 'complete';
+    const buttons = o.isHost
+      ? `${o.survivors === 0 ? '<button class="btn primary" id="r-retry">AGAIN</button>' : ''}<button class="btn ${o.survivors ? 'primary' : ''}" id="r-hub">BACK TO THE ANNEX</button><button class="btn" id="r-leave">LEAVE LOBBY</button>`
+      : '<span class="dim">WAITING FOR HOST</span><button class="btn" id="r-leave">LEAVE LOBBY</button>';
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:420px;">
+        <div class="modal-title">${this.esc(title)}</div>
+        <p style="margin-bottom:18px;">${o.survivors ? `${o.total} went in. ${o.survivors} came out.` : 'No feed.'}</p>
+        <div class="modal-actions">${buttons}</div>
+      </div></div>`;
+    for (const [id, fn] of [['r-retry', this.actions.onRetryReturnSprint], ['r-hub', this.actions.onReturnToHub], ['r-leave', this.actions.onLeaveLobby]] as const) {
+      this.modalEl.querySelector(`#${id}`)?.addEventListener('click', () => {
+        this.actions.onClickSound();
+        fn();
+      });
+    }
   }
 
   public showLobbyModal(prefillCode = '', initialError = ''): void {
@@ -361,15 +449,15 @@ export class UIManager {
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="modal-box" style="max-width: 480px;">
-          <div class="modal-title">ANNEX 093 · MULTIPLAYER LOBBY</div>
+          <div class="modal-title">GO IN TOGETHER</div>
 
           <div class="lobby-section">
-            <div class="lobby-label">CREATE EXPEDITION (HOST IN ANNEX 093 HUB)</div>
-            <button class="btn primary" id="mp-host">HOST NEW LOBBY</button>
+            <div class="lobby-label">OPEN THE ROOM</div>
+            <button class="btn primary" id="mp-host">HOST</button>
           </div>
 
           <div class="lobby-section">
-            <div class="lobby-label">JOIN EXISTING LOBBY CODE</div>
+            <div class="lobby-label">OR JOIN ONE</div>
             <div class="lobby-join-row">
               <input class="lobby-input" id="mp-code" maxlength="8" placeholder="6-CHAR CODE" value="${this.esc(prefillCode)}" />
               <button class="btn primary" id="mp-join">JOIN</button>
@@ -378,8 +466,8 @@ export class UIManager {
           </div>
 
           <div class="lobby-note">
-            Up to 5 field units (one per canon SCP-093 color: Blue → Green → Violet → Yellow → Red).
-            Uses direct WebRTC peer connections + 3D proximity &amp; 1974 tether-radio voice chat (hold <strong>V</strong> to talk, <strong>M</strong> to mute).
+            Two to five of you. Hold <strong>V</strong> to talk: close by it is your voice, far off it is only the cable. <strong>M</strong> mutes.
+            Count heads now and then.
           </div>
 
           <div class="modal-actions">
@@ -404,7 +492,7 @@ export class UIManager {
 
     hostBtn.addEventListener('click', async () => {
       this.actions.onClickSound();
-      setBusy(true, 'OPENING ANNEX 093 TETHER RELAY...');
+      setBusy(true, 'OPENING THE ROOM...');
       try {
         await this.actions.onHostLobby();
       } catch (err) {
@@ -452,7 +540,6 @@ export class UIManager {
     this.mode = 'paused';
     let rosterHtml = '';
     if (lobby) {
-      const req = DISC_COLORS[getRequiredCanonColor(lobby.canonStageIndex)];
       const rows = lobby.players
         .map((p) => {
           const meta = DISC_COLORS[p.color];
@@ -469,11 +556,8 @@ export class UIManager {
       rosterHtml = `
         <div class="lobby-roster-box">
           <div class="lobby-roster-head">
-            <span>LOBBY: <strong>${this.esc(lobby.roomCode)}</strong> (${lobby.players.length}/${MAX_LOBBY_PLAYERS})</span>
-            <button class="btn" id="p-copy-link" style="padding:4px 9px; font-size:10px;">COPY INVITE LINK</button>
-          </div>
-          <div style="font-size:10px; letter-spacing:0.16em; color:var(--dim); margin-bottom:6px;">
-            NEXT MIRROR COLOR (${lobby.canonStageIndex + 1}/5): <span style="color:${req.css};">${req.label}</span>
+            <span><strong>${this.esc(lobby.roomCode)}</strong> (${lobby.players.length}/${MAX_LOBBY_PLAYERS})</span>
+            <button class="btn" id="p-copy-link" style="padding:4px 9px; font-size:10px;">COPY LINK</button>
           </div>
           ${rows}
         </div>
@@ -484,12 +568,12 @@ export class UIManager {
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="modal-box" style="max-width: ${lobby ? '440px' : '360px'};">
-          <div class="modal-title">${lobby ? 'EXPEDITION MENU (LIVE FEED)' : 'TAPE PAUSED'}</div>
+          <div class="modal-title">${lobby ? 'STILL RUNNING' : 'PAUSED'}</div>
           ${rosterHtml}
           <div style="display:flex; flex-direction:column; gap:10px;">
             <button class="btn primary" id="p-resume">RESUME</button>
-            <button class="btn" id="p-settings">SETTINGS / VOICE</button>
-            ${canReturnHub ? `<button class="btn" id="p-hub">${lobby ? 'RETURN SQUAD TO ANNEX HUB' : 'RETURN TO ANNEX HUB'}</button>` : ''}
+            <button class="btn" id="p-settings">SETTINGS</button>
+            ${canReturnHub ? `<button class="btn" id="p-hub">BACK TO THE ANNEX</button>` : ''}
             ${lobby ? `<button class="btn" id="p-leave">LEAVE LOBBY</button>` : `<button class="btn" id="p-title">TITLE SCREEN</button>`}
           </div>
         </div>
@@ -648,392 +732,83 @@ export class UIManager {
 
   public showDocument(doc: GameDocument): void {
     this.mode = 'clipping';
-    const bodyHtml = doc.body.map((p) => `<p>${this.esc(p)}</p>`).join('');
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 560px;">
-          <div class="clipping-paper">
-            <div style="font-size:10px; letter-spacing:0.16em; opacity:0.68; margin-bottom:6px;">${this.esc(doc.code)} · ${this.esc(doc.date)}</div>
-            <h3>${this.esc(doc.title)}</h3>
-            ${bodyHtml}
-            <p style="margin-top:10px; padding-top:8px; border-top:1px dashed rgba(40,40,35,0.35); font-style:italic; font-size:11.5px;">
-              <strong>${this.esc(doc.discLayerTitle)}:</strong> ${this.esc(doc.discLayerText)}
-            </p>
-          </div>
-          <div class="modal-actions">
-            <button class="btn primary" id="clip-close">STOW IN FIELD KIT [E]</button>
-          </div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#clip-close')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onCloseModal();
-    });
-  }
-
-  public showGreenTestComplete(
-    diaryTaken: boolean,
-    clippingsTaken: boolean,
-    mpOpts?: { online: boolean; isHost: boolean; survivors: number; total: number }
-  ): void {
-    this.mode = 'complete';
-    const recoveredList = [
-      diaryTaken ? 'Bound Diary of Herverf Jakulsiv (DOC-E093-G1)' : null,
-      clippingsTaken ? 'Silver Feathers / Glorious Song Clippings (DOC-E093-G2)' : null,
-    ].filter(Boolean);
-    const recoveredText =
-      recoveredList.length > 0
-        ? `Field Kit containers recovered: ${recoveredList.join('; ')}.`
-        : 'Field Kit returned empty; video telemetry archived for analysis.';
-
-    const squadLine =
-      mpOpts?.online
-        ? `<p style="color: var(--text); font-size: 12px; margin-bottom: 12px;">Expedition extraction logged: ${mpOpts.survivors}/${mpOpts.total} field units returned through the glass.</p>`
-        : '';
-
-    const actionsHtml = mpOpts?.online
-      ? mpOpts.isHost
-        ? `<button class="btn primary" id="end-hub">RETURN SQUAD TO ANNEX HUB</button>
-           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
-        : `<span style="font-size:11px; color:var(--dim); letter-spacing:0.12em;">WAITING FOR HOST TO RETURN TO HUB...</span>
-           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
-      : `<button class="btn primary" id="end-hub">ANNEX 093 HUB</button>
-         <button class="btn" id="end-title">TITLE SCREEN</button>`;
-
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 540px; border-color: rgba(94, 201, 126, 0.45);">
-          <div class="modal-title" style="color: #78d993;">GREEN TEST · FEED TERMINATED</div>
-          <p style="color: var(--text); margin-bottom: 12px;">
-            Egress from the farmhouse was uneventful; the pulley return system showed no erratic behavior. Near the tether point of origin, a loud groaning vibration reverberated through the camera feed and was physically felt by technicians in the Control Room.
-          </p>
-          ${squadLine}
-          <p style="color: var(--text); font-size: 12px; margin-bottom: 12px; opacity: 0.9;">
-            ${this.esc(recoveredText)}
-          </p>
-          <p style="color: var(--dim); font-size: 11.5px; margin-bottom: 18px;">
-            Post-review confirms ~300 achromatic figures standing around the farmhouse staring upward while the subject reported seeing nothing. Mirror returned to a reflective surface; SCP-093 relinquished. Returned newspaper fragments filed as █████.
-          </p>
-          <div class="modal-actions">${actionsHtml}</div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#end-hub')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToHub();
-    });
-    this.modalEl.querySelector('#end-leave')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onLeaveLobby();
-    });
-    this.modalEl.querySelector('#end-title')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToTitle();
-    });
-  }
-
-  public showRecoveredClipping(): void {
-    this.mode = 'clipping';
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 520px;">
-          <div class="clipping-paper">
-            <h3>MOST HOLY FATHER ANNOUNCES PROGRESS, UNCLEAN BEING CLEANSED!</h3>
-            <p>NEW ROME — The Blessed Militia reports new holy implements deployed across the plains against the roaming Unclean.</p>
-            <p>A permanent barrier around the Unfertile Lands is underway. Citizens are instructed to keep shelters stocked, tithe faithfully, and report any blasphemy against the Militia.</p>
-          </div>
-          <div class="modal-actions">
-            <button class="btn primary" id="clip-close">STOW SAMPLE [E]</button>
-          </div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#clip-close')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onCloseModal();
-    });
-  }
-
-  public showBlueTestComplete(giantShotsHit = 0, mpOpts?: { online: boolean; isHost: boolean; survivors: number; total: number }): void {
-    this.mode = 'complete';
-    const shotNote =
-      giantShotsHit > 0
-        ? `Control observers monitoring the mirror noted ${giantShotsHit} bullet mark${giantShotsHit === 1 ? '' : 's'} in the otherwise smooth featureless face of the massive crawling being before the glass returned to a reflection.`
-        : `Control observers monitoring the mirror state having seen a massive humanoid being, fifty times the size of a normal person with no facial features and very short arms, pulling itself toward the glass before it returned to a reflection.`;
-
-    const squadLine =
-      mpOpts?.online
-        ? `<p style="color: var(--text); font-size: 12px; margin-bottom: 12px;">Expedition extraction logged: ${mpOpts.survivors}/${mpOpts.total} field units returned through the glass.</p>`
-        : '';
-
-    const actionsHtml = mpOpts?.online
-      ? mpOpts.isHost
-        ? `<button class="btn primary" id="end-hub">RETURN SQUAD TO ANNEX HUB</button>
-           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
-        : `<span style="font-size:11px; color:var(--dim); letter-spacing:0.12em;">WAITING FOR HOST TO RETURN TO HUB...</span>
-           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
-      : `<button class="btn" id="end-hub">ANNEX 093 HUB</button>
-         <button class="btn primary" id="end-title">TITLE SCREEN</button>`;
-
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 520px;">
-          <div class="modal-title">BLUE TEST · FEED TERMINATED</div>
-          <p style="color: var(--text); margin-bottom: 12px;">
-            The mirror took approximately five seconds to return to a reflection. SCP-093 remained colored until one hour after recovery.
-          </p>
-          ${squadLine}
-          <p style="color: var(--text); font-size: 12px; margin-bottom: 12px; opacity: 0.88;">
-            ${this.esc(shotNote)}
-          </p>
-          <p style="color: var(--dim); font-size: 11.5px; margin-bottom: 18px;">
-            A vile-smelling brown fluid was present on the subject's hands and dried rapidly. Field Test Kit recovered one intact newspaper clipping: [DATA EXPUNGED].
-          </p>
-          <div class="modal-actions">${actionsHtml}</div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#end-hub')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToHub();
-    });
-    this.modalEl.querySelector('#end-leave')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onLeaveLobby();
-    });
-    this.modalEl.querySelector('#end-title')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToTitle();
-    });
-  }
-
-  public showBlueTestKilled(giantShotsHit = 0, mpOpts?: { online: boolean; isHost: boolean }): void {
-    this.mode = 'complete';
-    const shotNote =
-      giantShotsHit > 0
-        ? `Audio telemetry logged ${giantShotsHit} .38 round${giantShotsHit === 1 ? '' : 's'} discharged into the entity's featureless face moments before magnetic overload severed the camera feed.`
-        : `Expedition remained within visual range of the colossal entity until magnetic interference overwhelmed the tether recorder.`;
-
-    const actionsHtml = mpOpts?.online
-      ? mpOpts.isHost
-        ? `<button class="btn primary" id="kill-retry">RETRY RETURN SPRINT (SQUAD)</button>
-           <button class="btn" id="kill-hub">RETURN SQUAD TO HUB</button>
-           <button class="btn" id="kill-leave">LEAVE LOBBY</button>`
-        : `<span style="font-size:11px; color:var(--dim); letter-spacing:0.12em;">ALL FEEDS LOST · WAITING FOR HOST...</span>
-           <button class="btn" id="kill-leave">LEAVE LOBBY</button>`
-      : `<button class="btn primary" id="kill-retry">RETRY RETURN SPRINT</button>
-         <button class="btn" id="kill-hub">ANNEX 093 HUB</button>
-         <button class="btn" id="kill-title">TITLE SCREEN</button>`;
-
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 520px; border-color: rgba(184, 41, 29, 0.55);">
-          <div class="modal-title" style="color: #e05246;">BLUE TEST · SIGNAL LOST</div>
-          <p style="color: var(--text); margin-bottom: 12px;">
-            Video feed terminated abruptly during extreme VHS tape dropout. The final recovered frame shows a massive featureless form directly obstructing the camera lens.
-          </p>
-          <p style="color: var(--text); font-size: 12px; margin-bottom: 12px; opacity: 0.88;">
-            ${this.esc(shotNote)}
-          </p>
-          <p style="color: var(--dim); font-size: 11.5px; margin-bottom: 18px;">
-            Tether winch retrieved 42 meters of clean-sheared steel cable. Mirror returned to an ordinary reflection four seconds later.
-          </p>
-          <div class="modal-actions">${actionsHtml}</div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#kill-retry')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onRetryReturnSprint();
-    });
-    this.modalEl.querySelector('#kill-hub')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToHub();
-    });
-    this.modalEl.querySelector('#kill-leave')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onLeaveLobby();
-    });
-    this.modalEl.querySelector('#kill-title')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToTitle();
-    });
-  }
-
-  public showFaithfulOSLoginModal(onLockout: () => void, onTouchBeep: (error?: boolean) => void): void {
-    this.mode = 'clipping';
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 460px; border-color: rgba(169, 116, 235, 0.5); background: #141220;">
-          <div class="modal-title" style="color: #c7a6f7; display:flex; justify-content:space-between; align-items:center;">
-            <span>FAITHFUL OS · X.E.A. LOBBY TERMINAL</span>
-            <span style="font-size:10px; opacity:0.7;">TOUCH-KEY SLAB</span>
-          </div>
-          <div style="background:#1c192b; border:1px solid rgba(169,116,235,0.28); padding:14px; margin-bottom:14px; font-family:monospace;">
-            <div style="font-size:11px; color:#b8b0cc; margin-bottom:10px; letter-spacing:0.08em;">
-              X.E.A. RESEARCH PARTNERS INC. — AUTHORIZED FAITHFUL ONLY.<br/>
-              <span style="opacity:0.72;">(NO TOWER OR POWER SWITCH DETECTED · TOUCH-SENSITIVE INPUT)</span>
+        <div class="paper-wrap">
+          <div class="paper ${doc.style}">
+            <div class="paper-front">
+              <small>${this.esc(doc.date)}</small>
+              <h3>${this.esc(doc.title)}</h3>
+              ${doc.front.map((p) => `<p>${this.esc(p)}</p>`).join('')}
             </div>
-            <label style="display:block; font-size:10.5px; color:#c7a6f7; margin-bottom:4px;">CITIZEN LOGIN</label>
-            <input id="fos-login" class="lobby-input" style="width:100%; margin-bottom:10px; box-sizing:border-box;" placeholder="RECEPTION_01" autocomplete="off" />
-            <label style="display:block; font-size:10.5px; color:#c7a6f7; margin-bottom:4px;">BLESSED PASSKEY</label>
-            <input id="fos-pass" type="password" class="lobby-input" style="width:100%; box-sizing:border-box;" placeholder="••••••••" autocomplete="off" />
-            <div id="fos-status" style="margin-top:10px; min-height:18px; font-size:11.5px; color:#a974eb;"></div>
+            <div class="paper-back" hidden>${this.esc(doc.back)}</div>
           </div>
           <div class="modal-actions">
-            <button class="btn primary" id="fos-submit">SUBMIT LOGIN</button>
-            <button class="btn" id="fos-cancel">STEP BACK</button>
+            <button class="btn" id="doc-turn">TURN IT OVER</button>
+            <button class="btn primary" id="doc-close">KEEP IT [E]</button>
           </div>
         </div>
       </div>
     `;
-
-    const loginInp = this.modalEl.querySelector('#fos-login') as HTMLInputElement;
-    const passInp = this.modalEl.querySelector('#fos-pass') as HTMLInputElement;
-    const statusEl = this.modalEl.querySelector('#fos-status') as HTMLElement;
-    const submitBtn = this.modalEl.querySelector('#fos-submit') as HTMLButtonElement;
-    let locked = false;
-
-    const beepInput = () => {
-      if (!locked) onTouchBeep(false);
-    };
-    loginInp.addEventListener('input', beepInput);
-    passInp.addEventListener('input', beepInput);
-
-    const triggerFail = () => {
-      if (locked) return;
-      locked = true;
-      submitBtn.disabled = true;
-      loginInp.disabled = true;
-      passInp.disabled = true;
-      onTouchBeep(true);
-      statusEl.style.color = '#f05c54';
-      statusEl.textContent = 'MAXIMUM LOGIN ATTEMPTS EXCEEDED — TERMINAL POWERING DOWN...';
+    const paper = this.modalEl.querySelector('.paper') as HTMLElement;
+    const front = this.modalEl.querySelector('.paper-front') as HTMLElement;
+    const back = this.modalEl.querySelector('.paper-back') as HTMLElement;
+    this.modalEl.querySelector('#doc-turn')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      paper.classList.add('turning');
       window.setTimeout(() => {
+        front.hidden = !front.hidden;
+        back.hidden = !back.hidden;
+        paper.classList.remove('turning');
+      }, 170);
+    });
+    this.modalEl.querySelector('#doc-close')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onCloseModal();
+    });
+  }
+
+  /** The lobby slab. It has no plug, and it already knows who is asking. */
+  public showLobbyTerminal(onLockout: () => void, onTouchBeep: (error?: boolean) => void): void {
+    this.mode = 'clipping';
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive">
+        <div class="crt crt-login">
+          <div class="crt-head"><span>FAITHFUL OS</span><span class="crt-cursor">READY</span></div>
+          <label>WHO ARE YOU<input id="fos-login" autocomplete="off" spellcheck="false" maxlength="24" /></label>
+          <div id="fos-status"></div>
+          <button class="crt-exit" id="crt-exit">STEP AWAY</button>
+        </div>
+      </div>
+    `;
+    const input = this.modalEl.querySelector('#fos-login') as HTMLInputElement;
+    const status = this.modalEl.querySelector('#fos-status') as HTMLElement;
+    let answered = false;
+    input.addEventListener('input', () => onTouchBeep(false));
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || answered || !input.value.trim()) return;
+      answered = true;
+      input.disabled = true;
+      status.textContent = '...';
+      window.setTimeout(() => {
+        onTouchBeep(true);
+        status.textContent = 'NO.';
+      }, 900);
+      window.setTimeout(() => {
+        if (!status.isConnected) return;
+        status.textContent = 'WE KNOW HIM. WHO ARE YOU';
+      }, 2100);
+      window.setTimeout(() => {
+        if (!status.isConnected) return;
         onLockout();
         this.actions.onCloseModal();
-      }, 1350);
-    };
-
-    submitBtn.addEventListener('click', triggerFail);
-    passInp.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') triggerFail();
+      }, 4200);
     });
-    loginInp.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') triggerFail();
-    });
-    this.modalEl.querySelector('#fos-cancel')?.addEventListener('click', () => {
+    this.modalEl.querySelector('#crt-exit')?.addEventListener('click', () => {
       this.actions.onClickSound();
       this.actions.onCloseModal();
     });
-    window.setTimeout(() => loginInp.focus(), 40);
-  }
-
-  public showFaithfulOSDesktopModal(onTouchBeep: (error?: boolean) => void): void {
-    this.mode = 'clipping';
-    const yearFiles: Record<string, { title: string; lines: string[] }> = {
-      '1950': {
-        title: '1950 APPOINTMENTS · BLESSED PURIFICATIONIST ARCHIVE',
-        lines: [
-          '1950-03-14 · CITIZEN M. HARRILL — DOUBT DURING SERMON · 12-HOUR TEARS MIST (CLEARED)',
-          '1950-07-02 · CITIZEN E. TALVON — UNCLEAN DREAM REPORTS · PRAYER & DIET ADJUSTMENT',
-          '1950-11-19 · DR. BORISIZKI NOTE: CAPSULES 01-06 INSTALLED BEHIND FLOOR 74 LOCK.',
-        ],
-      },
-      '1951': {
-        title: '1951 APPOINTMENTS · BLESSED PURIFICATIONIST ARCHIVE',
-        lines: [
-          '1951-02-08 · CITIZEN R. OLVEN — SPEAKING AGAINST TITHE · 48-HOUR IMMERSION (CLEARED)',
-          '1951-08-21 · BLESSED MILITIA DETACHMENT (3) — FIELD WOUNDS · 75% NUTRIENT / 25% BLESSING',
-          '1951-12-04 · FLOOR 13 & 113 SEALED PER HIGH FATHER DIRECTIVE. DO NOT STOP.',
-        ],
-      },
-      '1952': {
-        title: '1952 APPOINTMENTS · BLESSED PURIFICATIONIST ARCHIVE',
-        lines: [
-          '1952-04-17 · CITIZEN D. PERKIS — UNCLEAN SIGHTING NEAR EXPRESSWAY · DETAINED',
-          '1952-09-29 · HIGH FATHER UWALAKIN AUDIT — PURE TEARS STOCK DIVERTED TO FLOOR 74',
-          '1952-11-11 · CAPSULE 01 SEAL LEAK REPORTED — RESIDUE HARDENING ON DRAIN GRATE.',
-        ],
-      },
-      '1953': {
-        title: '1953 APPOINTMENTS · ACTIVE LEDGER (SIGN-IN MATCH)',
-        lines: [
-          '1953-04-06 · CITIZEN JENNIFER MCZIRKA — "LAPSE OF THE HEART" · 3-DAY TEARS BATH (CAPSULE 04)',
-          '1953-05-12 · CITIZEN ALBERIOUS FARAFAN — STRUCK HIGH FATHER · 7-DAY 80% TEARS (CAPSULE 05)',
-          '1953-06-03 · ALL FURTHER APPOINTMENTS SUSPENDED — EVACUATION SIGNAL FROM CITY EDGE.',
-        ],
-      },
-    };
-
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 580px; border-color: rgba(235, 185, 77, 0.45); background: #191624;">
-          <div class="modal-title" style="color: #f0d79a; display:flex; justify-content:space-between;">
-            <span>FAITHFUL OS · FLOOR 74 RECEPTION DESKTOP</span>
-            <span style="font-size:10px; opacity:0.75;">CENTER-CLICK OR CLICK FOLDERS</span>
-          </div>
-          <div style="display:grid; grid-template-columns: 112px 1fr; gap:12px; margin-bottom:14px;">
-            <div style="display:flex; flex-direction:column; gap:8px;">
-              ${['1950', '1951', '1952', '1953']
-                .map(
-                  (yr) => `<button class="btn fos-folder" data-yr="${yr}" style="text-align:left; font-size:11px; padding:8px 10px; border-color:rgba(235,185,77,0.4); display:flex; align-items:center; gap:7px;"><svg width="13" height="11" viewBox="0 0 14 12" fill="none" stroke="#f0d79a" stroke-width="1.3"><path d="M1 2.5h4.2l1.3 1.5H13v6.5H1z"/></svg><span>${yr}</span></button>`
-                )
-                .join('')}
-            </div>
-            <div style="background: radial-gradient(circle at 50% 35%, rgba(235,195,120,0.18), rgba(20,18,32,0.95)); border:1px solid rgba(235,185,77,0.25); padding:14px; min-height:190px; display:flex; flex-direction:column; justify-content:space-between;">
-              <div id="fos-viewer" style="font-family:monospace; font-size:11.5px; line-height:1.65; color:#ebe6dc;">
-                <div style="text-align:center; padding:12px 0;">
-                  <svg width="46" height="46" viewBox="0 0 48 48" fill="none" stroke="#f0d79a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="display:block; margin:0 auto;">
-                    <path d="M24 8 L18 24 L16 36 L22 39 L24 30" />
-                    <path d="M24 8 L30 24 L32 36 L26 39 L24 30" />
-                    <path d="M24 6 L24 30" />
-                    <path d="M13 38 L21 41 M35 38 L27 41" />
-                    <circle cx="24" cy="24" r="20" stroke-opacity="0.28" stroke-dasharray="2 3" />
-                  </svg>
-                  <div style="font-size:13px; letter-spacing:0.22em; color:#f0d79a; margin-top:8px;">FAITHFUL OS</div>
-                  <div style="font-size:10.5px; opacity:0.7; margin-top:6px;">SELECT A YEAR FOLDER (LEFT OR MIDDLE MOUSE BUTTON) TO OPEN APPOINTMENT RECORDS</div>
-                </div>
-              </div>
-              <div style="font-size:10px; opacity:0.55; border-top:1px solid rgba(255,255,255,0.1); padding-top:6px;">
-                DR. BORISIZKI, BLESSED PURIFICATIONIST · WORD VIEWER v2.4
-              </div>
-            </div>
-          </div>
-          <div class="modal-actions">
-            <button class="btn primary" id="fos-desk-close">STEP BACK FROM TERMINAL [E]</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const viewerEl = this.modalEl.querySelector('#fos-viewer') as HTMLElement;
-    const openYear = (yr: string) => {
-      onTouchBeep(false);
-      const entry = yearFiles[yr];
-      if (!entry) return;
-      viewerEl.innerHTML = `
-        <div style="color:#f0d79a; font-size:11px; letter-spacing:0.12em; margin-bottom:8px; border-bottom:1px solid rgba(235,185,77,0.28); padding-bottom:4px;">
-          ${this.esc(entry.title)}
-        </div>
-        ${entry.lines.map((l) => `<p style="margin:0 0 8px 0; font-size:11px;">${this.esc(l)}</p>`).join('')}
-      `;
-    };
-
-    this.modalEl.querySelectorAll('.fos-folder').forEach((btn) => {
-      const yr = (btn as HTMLElement).dataset.yr ?? '1953';
-      btn.addEventListener('click', () => openYear(yr));
-      btn.addEventListener('auxclick', (e) => {
-        e.preventDefault();
-        openYear(yr);
-      });
-    });
-
-    this.modalEl.querySelector('#fos-desk-close')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onCloseModal();
-    });
+    window.setTimeout(() => input.focus(), 40);
   }
 
   public showElevatorKeypadModal(opts: {
@@ -1044,54 +819,25 @@ export class UIManager {
     onTouchBeep: (error?: boolean) => void;
   }): void {
     this.mode = 'clipping';
-    const sampleButtons: Array<{ num: number | null; label?: string; active?: boolean; lit?: boolean; target?: 1 | 114 | 74 }> = [
-      { num: 114, label: '114 · TOP', active: opts.currentFloor !== 114, target: 114 },
-      { num: null, label: '--- (113 OMITTED)' },
-      { num: 112 },
-      { num: 98 },
-      { num: 74, label: opts.floor74Lit ? '74 · ACTIVATED' : '74', active: opts.floor74Lit && opts.currentFloor !== 74, lit: opts.floor74Lit, target: 74 },
-      { num: 54 },
-      { num: 34 },
-      { num: 14 },
-      { num: null, label: '--- (13 OMITTED)' },
-      { num: 12 },
-      { num: 2 },
-      { num: 1, label: '1 · LOBBY', active: opts.canReturnGround && opts.currentFloor !== 1, target: 1 },
+    const sampleButtons: Array<{ num: number; active?: boolean; lit?: boolean; target?: 1 | 114 | 74 }> = [
+      { num: 114, active: opts.currentFloor !== 114, target: 114 },
+      { num: 112 }, { num: 98 }, { num: 87 },
+      { num: 74, active: opts.floor74Lit && opts.currentFloor !== 74, lit: opts.floor74Lit, target: 74 },
+      { num: 54 }, { num: 34 }, { num: 14 }, { num: 12 }, { num: 7 }, { num: 2 },
+      { num: 1, active: opts.canReturnGround && opts.currentFloor !== 1, target: 1 },
     ];
 
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 440px; border-color: rgba(169, 116, 235, 0.5); background: #14121d;">
-          <div class="modal-title" style="color: #c7a6f7; display:flex; justify-content:space-between;">
-            <span>X.E.A. ELEVATOR · TOUCH KEYPAD</span>
-            <span>FL ${String(opts.currentFloor).padStart(3, '0')}</span>
-          </div>
-          <div style="font-size:11px; color:var(--dim); margin-bottom:10px;">
-            112 physical stops (Floors <strong>13</strong> and <strong>113</strong> are missing from the panel).
-            ${opts.floor74Lit && opts.currentFloor === 114 ? '<br/><span style="color:#f0b84c;">▸ NOTICE: Floor 74 is already illuminated. Nobody pressed it.</span>' : ''}
-          </div>
-          <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; margin-bottom:12px;">
+        <div class="lift">
+          <div class="lift-floor">${opts.currentFloor}</div>
+          <div class="lift-keys">
             ${sampleButtons
-              .map((b, i) => {
-                if (b.num === null) {
-                  return `<div style="border:1px dashed rgba(255,255,255,0.12); padding:9px 6px; text-align:center; font-size:9.5px; color:rgba(255,255,255,0.28); font-family:monospace;">${this.esc(b.label ?? '---')}</div>`;
-                }
-                const isHere = b.num === opts.currentFloor;
-                const border = b.lit
-                  ? 'border-color:#f0b84c; color:#ffd782; box-shadow:0 0 12px rgba(240,184,76,0.35);'
-                  : b.active
-                    ? 'border-color:rgba(169,116,235,0.75); color:#e4d2ff;'
-                    : 'opacity:0.55;';
-                return `<button class="btn elev-key" data-idx="${i}" data-num="${b.num}" style="padding:9px 6px; font-size:11px; ${border}">
-                  ${this.esc(b.label ?? String(b.num))}${isHere ? ' ●' : ''}
-                </button>`;
-              })
+              .map((b, i) => `<button class="elev-key ${b.lit ? 'lit' : ''} ${b.num === opts.currentFloor ? 'here' : ''}" data-idx="${i}" data-num="${b.num}">${b.num}</button>`)
               .join('')}
           </div>
-          <div id="elev-status" style="min-height:18px; font-size:11px; color:#c7a6f7; margin-bottom:10px; font-family:monospace;"></div>
-          <div class="modal-actions">
-            <button class="btn" id="elev-cancel">STEP OUT OF CAB</button>
-          </div>
+          <div id="elev-status" class="lift-status"></div>
+          <button id="elev-cancel" class="lift-out">STEP OUT</button>
         </div>
       </div>
     `;
@@ -1101,10 +847,9 @@ export class UIManager {
       btn.addEventListener('click', () => {
         const idx = Number((btn as HTMLElement).dataset.idx);
         const spec = sampleButtons[idx];
-        if (!spec || spec.num === null) return;
+        if (!spec) return;
         if (spec.num === opts.currentFloor) {
           opts.onTouchBeep(false);
-          statusEl.textContent = `CAB ALREADY AT FLOOR ${spec.num}.`;
           return;
         }
         if (spec.active && spec.target) {
@@ -1115,147 +860,13 @@ export class UIManager {
           return;
         }
         opts.onTouchBeep(true);
-        statusEl.textContent =
-          spec.num === 1
-            ? 'CONTROL: COMPLETE FLOOR 74 RECONNAISSANCE BEFORE RETURNING TO GROUND.'
-            : `FLOOR ${spec.num} · NO DESTINATION AUTHORIZED BY CONTROL.`;
+        statusEl.textContent = spec.num === 1 ? 'NOT YET' : '';
       });
     });
 
     this.modalEl.querySelector('#elev-cancel')?.addEventListener('click', () => {
       this.actions.onClickSound();
       this.actions.onCloseModal();
-    });
-  }
-
-  public showVioletTestComplete(
-    binderTaken: boolean,
-    chartsRead: number,
-    uncleanShotsHit: number,
-    mpOpts?: { online: boolean; isHost: boolean; survivors: number; total: number }
-  ): void {
-    this.mode = 'complete';
-    const squadLine = mpOpts?.online
-      ? `<p style="color: var(--text); font-size: 12px; margin-bottom: 12px;">Expedition extraction logged: ${mpOpts.survivors}/${mpOpts.total} field units returned through the glass.</p>`
-      : '';
-
-    const actionsHtml = mpOpts?.online
-      ? mpOpts.isHost
-        ? `<button class="btn primary" id="end-hub">RETURN SQUAD TO ANNEX HUB</button>
-           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
-        : `<span style="font-size:11px; color:var(--dim); letter-spacing:0.12em;">WAITING FOR HOST TO RETURN TO HUB...</span>
-           <button class="btn" id="end-leave">LEAVE LOBBY</button>`
-      : `<button class="btn primary" id="end-hub">ANNEX 093 HUB</button>
-         <button class="btn" id="end-title">TITLE SCREEN</button>`;
-
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 560px; border-color: rgba(169, 116, 235, 0.52);">
-          <div class="modal-title" style="color: #c7a6f7;">VIOLET TEST · FEED TERMINATED</div>
-          <p style="color: var(--text); margin-bottom: 10px;">
-            Mirror returned to a reflective surface immediately after extraction. Upon reopening with a matching violet hue, a horrific stench filled the chamber. Escort Member ██████'s uniform, wireless camera, and receiver were recovered on the asphalt—the agent himself was nowhere to be seen and is presumed K.I.A.
-          </p>
-          ${squadLine}
-          <p style="color: var(--text); font-size: 12px; margin-bottom: 10px; opacity: 0.92;">
-            Recovered telemetry: ${chartsRead}/2 Floor 74 purification charts logged; ${uncleanShotsHit} rifle/sidearm impact${uncleanShotsHit === 1 ? '' : 's'} registered on the expressway entity's face (spraying less-viscous brown fluid). ${binderTaken ? 'Binder "The Lord\'s Tears" (DOC-E093-V3) stowed and filed as ██████.' : 'Binder "The Lord\'s Tears" left behind on Floor 74.'}
-          </p>
-          <p style="color: var(--dim); font-size: 11.5px; margin-bottom: 18px;">
-            Post-test camera review confirms 65 seconds of darkness as the creature descended over Escort Member ██████, believed absorbed by direct contact, before crawling back onto the raised expressway. Further study of absorption is strongly discouraged.
-          </p>
-          <div class="modal-actions">${actionsHtml}</div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#end-hub')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToHub();
-    });
-    this.modalEl.querySelector('#end-leave')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onLeaveLobby();
-    });
-    this.modalEl.querySelector('#end-title')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToTitle();
-    });
-  }
-
-  public showGreenTestKilled(uncleanShotsHit = 0): void {
-    this.mode = 'complete';
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 530px; border-color: rgba(184, 41, 29, 0.58);">
-          <div class="modal-title" style="color: #e05246;">GREEN TEST · SIGNAL LOST</div>
-          <p style="color: var(--text); margin-bottom: 12px;">
-            You broke cover during the Unclean crossing. The colossal torso whipped toward the farmhouse, lunged across the dead field, and slammed its massive grasping hand down over the camera harness.
-          </p>
-          <p style="color: var(--text); font-size: 12px; margin-bottom: 14px; opacity: 0.88;">
-            ${uncleanShotsHit > 0 ? `Telemetry logged ${uncleanShotsHit} .38 round${uncleanShotsHit === 1 ? '' : 's'} into its featureless face—staggering it briefly before it overwhelmed you.` : 'Stay crouched in the cellar shadows with your lantern OFF—or retreat deep into the dark cellar if you draw its attention.'}
-          </p>
-          <div class="modal-actions">
-            <button class="btn primary" id="gkill-retry">RETRY FROM CELLAR STEPS</button>
-            <button class="btn" id="gkill-hub">ANNEX 093 HUB</button>
-            <button class="btn" id="gkill-title">TITLE SCREEN</button>
-          </div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#gkill-retry')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onRetryReturnSprint();
-    });
-    this.modalEl.querySelector('#gkill-hub')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToHub();
-    });
-    this.modalEl.querySelector('#gkill-title')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToTitle();
-    });
-  }
-
-  public showVioletTestKilled(uncleanShotsHit = 0, mpOpts?: { online: boolean; isHost: boolean }): void {
-    this.mode = 'complete';
-    const actionsHtml = mpOpts?.online
-      ? mpOpts.isHost
-        ? `<button class="btn primary" id="kill-retry">RETRY EXPRESSWAY SPRINT (SQUAD)</button>
-           <button class="btn" id="kill-hub">RETURN SQUAD TO HUB</button>
-           <button class="btn" id="kill-leave">LEAVE LOBBY</button>`
-        : `<span style="font-size:11px; color:var(--dim); letter-spacing:0.12em;">ALL FEEDS LOST · WAITING FOR HOST...</span>
-           <button class="btn" id="kill-leave">LEAVE LOBBY</button>`
-      : `<button class="btn primary" id="kill-retry">RETRY EXPRESSWAY SPRINT</button>
-         <button class="btn" id="kill-hub">ANNEX 093 HUB</button>
-         <button class="btn" id="kill-title">TITLE SCREEN</button>`;
-
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-box" style="max-width: 530px; border-color: rgba(184, 41, 29, 0.58);">
-          <div class="modal-title" style="color: #e05246;">VIOLET TEST · WIRELESS SIGNAL LOST</div>
-          <p style="color: var(--text); margin-bottom: 12px;">
-            The expressway torso's elastic reach closed across the avenue as brown gel rained onto the camera housing. Feed went dark for 65 seconds before the wireless unit recorded only empty concrete beneath the overpass.
-          </p>
-          <p style="color: var(--text); font-size: 12px; margin-bottom: 12px; opacity: 0.88;">
-            ${uncleanShotsHit > 0 ? `Telemetry logged ${uncleanShotsHit} round${uncleanShotsHit === 1 ? '' : 's'} into the entity's featureless face before contact.` : 'Fire at its featureless face during the sprint to stagger its reach and clear the avenue.'}
-          </p>
-          <div class="modal-actions">${actionsHtml}</div>
-        </div>
-      </div>
-    `;
-    this.modalEl.querySelector('#kill-retry')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onRetryReturnSprint();
-    });
-    this.modalEl.querySelector('#kill-hub')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToHub();
-    });
-    this.modalEl.querySelector('#kill-leave')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onLeaveLobby();
-    });
-    this.modalEl.querySelector('#kill-title')?.addEventListener('click', () => {
-      this.actions.onClickSound();
-      this.actions.onReturnToTitle();
     });
   }
 
@@ -1266,8 +877,10 @@ export class UIManager {
         <div class="modal-box">
           <div class="modal-title">CREDITS</div>
           <p style="color:var(--dim); font-size:12px; line-height:1.7;">
-            Adapted from <strong style="color:var(--text);">SCP-093</strong> by NekoChris (SCP Wiki, CC BY-SA 3.0).<br/><br/>
-            All sound effects and ambient recordings are non-AI CC0 / Public Domain / CC BY / CC BY-SA recordings from Wikimedia Commons (see <strong style="color:var(--text);">AUDIO_CREDITS.md</strong>).
+            Based on <strong style="color:var(--text);">SCP-093</strong> by NekoChris, SCP Wiki. CC BY-SA 3.0.<br/><br/>
+            Recorded sounds: Wikimedia Commons. Authors and licences are in AUDIO_CREDITS.md.<br/>
+            Voices: synthesised with Kokoro-82M (Apache 2.0). No actor was recorded.<br/>
+            Hymn and drones: generated by the game.
           </p>
           <div class="modal-actions">
             <button class="btn primary" id="cr-back">BACK</button>

@@ -8,6 +8,7 @@ import {
   pickRandomDiscColor,
 } from '../content/intake';
 import { AudioEngine } from '../engine/audio';
+import { AcousticSpace, HorrorAudio } from '../engine/horrorAudio';
 import { InputManager } from '../engine/input';
 import { PS1Pipeline } from '../engine/ps1Pipeline';
 import { RadioVoiceEngine } from '../engine/radioVoice';
@@ -19,13 +20,16 @@ import {
   GiantSyncEvent,
   GreenActionPayload,
   GreenWorldSnapshot,
+  LevelActionPayload,
   LobbySnapshot,
   PlayerPose,
+  SharedLevelArea,
   VioletActionPayload,
   VioletActionType,
   VioletWorldSnapshot,
 } from '../net/protocol';
 import { VoiceAudioManager } from '../net/voiceAudio';
+import { updateWorldFx } from '../engine/worldFx';
 import { UIManager } from '../ui/uiManager';
 import {
   BLUE_CORRIDOR_START_Z,
@@ -35,7 +39,9 @@ import {
   SurfacePlayerTarget,
   blueCanonTerrainHeight,
 } from './blueTestWorld';
-import { resolveHorizontalCollisions } from './collision';
+import { BoxCollider, resolveHorizontalCollisions } from './collision';
+import { HorrorDirector } from './director';
+import { EndingId, EndingWorld } from './endingWorld';
 import { FirstPersonRig } from './firstPersonRig';
 import {
   GREEN_BUNKER_Y,
@@ -48,28 +54,61 @@ import {
   greenTerrainHeight,
 } from './greenTestWorld';
 import { HubScene } from './hubScene';
+import { InsideWorld } from './insideWorld';
 import { findFocusedInteractable } from './interactable';
+import { LevelHost, LevelWorld } from './level';
+import { PhotoSystem } from './photoSystem';
+import { RedTestWorld } from './redTestWorld';
 import { RemotePlayerAvatar } from './remotePlayerAvatar';
+import { BlueHall, THIRTEEN_RIDE, ThirteenthFloor, WetFeet } from './setPieces';
 import { GameStateStore } from './state';
 import {
   VIOLET_F114_Y,
   VIOLET_F74_Y,
   VIOLET_LOBBY_Y,
   VIOLET_SPAWN_POS,
+  VioletPlayerRef,
   VioletTestWorld,
   VioletZone,
 } from './violetTestWorld';
+import { YellowTestWorld } from './yellowTestWorld';
 
-type Area = 'hub' | 'blue' | 'green' | 'violet';
+type Area = 'hub' | 'blue' | 'green' | 'violet' | 'yellow' | 'red' | 'inside' | 'ending';
+
+/** What the ambient systems need to know about wherever the player is standing. */
+interface Place {
+  area: string;
+  space: AcousticSpace;
+  outdoors: boolean;
+  reeds: boolean;
+  hush: boolean;
+  camera: boolean;
+  ground: (x: number, z: number) => number | null;
+  photo: () => string | null;
+}
+
+/** One line on black between a test and the Annex. */
+const HOMECOMING: Record<DiscColor, string> = {
+  blue: 'Subject returned. Thirty-seven handprints on the glass. All of them on the far side.',
+  green: 'Subject returned. Cable paid out: 53 m. Cable recovered: 61 m.',
+  violet: 'Four escorts sent. Three returned. All three remember five.',
+  yellow: 'Subject returned humming. Asked to stop. Did not appear to know.',
+  red: '',
+};
 
 interface VioletElevatorSequence {
+  phase: 'boarding' | 'closing' | 'transit' | 'opening';
   fromFloor: 1 | 114 | 74;
   toFloor: 1 | 114 | 74;
   elapsed: number;
+  phaseElapsed: number;
+  allPlayersInElapsed: number;
   duration: number;
   currentDisplayFloor: number;
   passed13: boolean;
   passed113: boolean;
+  cabOffsetX: number;
+  cabOffsetZ: number;
 }
 
 interface VioletEpilogueSequence {
@@ -104,7 +143,9 @@ interface GreenShaftScareSequence {
   startPos: THREE.Vector3;
   footPos: THREE.Vector3;
   startYaw: number;
+  targetYaw: number;
   startPitch: number;
+  targetPitch: number;
 }
 
 interface ShaftSequence {
@@ -138,6 +179,17 @@ interface RemoteMirrorSequence {
   discPlacedOnGlass: boolean;
   committed: boolean;
 }
+
+/** Between the tanks, where the wet footprints start. */
+const WET_FEET_FROM = new THREE.Vector3(0.4, VIOLET_F74_Y, -55);
+
+/** The reception machine on Floor 74. The last entry is for a man who has not walked in yet. */
+const F74_LEDGER = [
+  { name: '1950', body: '14 MAR  HARRILL ......... DOUBT. 12 HRS.\n02 JUL  TALVON .......... DREAMS.\n19 NOV  TANKS 01-06 DELIVERED.' },
+  { name: '1951', body: '08 FEB  OLVEN ........... SPOKE. 48 HRS.\n21 AUG  THREE MILITIA ... NO NAMES GIVEN.\n04 DEC  FLOORS 13 AND 113 ARE CLOSED.\n        DO NOT LET THE LIFT STOP.' },
+  { name: '1952', body: '17 APR  PERKIS .......... SAW ONE.\n29 SEP  STOCK LOW. WHERE IS IT COMING FROM?\n11 NOV  TANK 01 LEAKING.\n        IT GOES TOWARD PEOPLE.' },
+  { name: '1953', body: '06 APR  McZIRKA ......... TANK 04\n12 MAY  FARAFAN ......... TANK 05\n03 JUN  ALL APPOINTMENTS CANCELLED.\n\nTODAY   ONE GENTLEMAN, WORKS NIGHTS.\n        TANK 06 IS WARM.\n        HE IS AT THE DESK.' },
+];
 
 export class GameApp {
   private pipeline: PS1Pipeline;
@@ -173,7 +225,28 @@ export class GameApp {
   private greenStealthDragAccum = 0;
   private inTitle = true;
   private hasDisc = false;
-  private soloCanonStageIndex = 0;
+  private horror: HorrorAudio;
+  private photos: PhotoSystem;
+  private director: HorrorDirector;
+  private blueHall: BlueHall;
+  private wetFeet: WetFeet;
+  private thirteenth: ThirteenthFloor;
+  private level: LevelWorld | null = null;
+  private levelHost: LevelHost;
+  /** Where the player goes when they have crawled back out. */
+  private outside: { area: Area; level: LevelWorld | null } | null = null;
+  private timesTaken = 0;
+  /** Runs at the top of the next frame, so a level can end itself without pulling the floor out from under update(). */
+  private pending: (() => void) | null = null;
+  private blueCues = new Set<string>();
+
+  private get soloCanonStageIndex(): number {
+    return this.store.data.stage;
+  }
+
+  private get seenDread(): number {
+    return Math.min(1, this.dreadLevel + this.director.dread);
+  }
 
   // Multiplayer avatars, spectator mode & sync timers
   private remoteAvatars: Map<string, RemotePlayerAvatar> = new Map();
@@ -206,6 +279,7 @@ export class GameApp {
   private sawHoleCue = false;
   private enteredConcreteCue = false;
   private allDoorsDoneCue = false;
+  private greenHush = 0;
   private earlyReturnWarnCooldown = 0;
   private autoPullTriggered = false;
   private sawBendCue = false;
@@ -231,6 +305,7 @@ export class GameApp {
   private fadeTarget = 0;
   private fadeDone: (() => void) | null = null;
   private shakeIntensity = 0;
+  private pauseOpenedAt = 0;
 
   private clock = new THREE.Clock();
   private running = false;
@@ -241,6 +316,7 @@ export class GameApp {
     this.audio = new AudioEngine(settings);
     this.voice = new RadioVoiceEngine(this.audio);
     this.voiceAudio = new VoiceAudioManager(this.audio, settings);
+    this.horror = new HorrorAudio(this.audio);
     this.input = new InputManager(this.pipeline.renderer.domElement);
 
     this.net = new NetworkManager(this.voiceAudio, {
@@ -251,6 +327,8 @@ export class GameApp {
       onEnterBlue: (crossingColor) => this.handleNetEnterBlue(crossingColor),
       onEnterGreen: (crossingColor) => this.handleNetEnterGreen(crossingColor),
       onEnterViolet: (crossingColor) => this.handleNetEnterViolet(crossingColor),
+      onEnterLevel: (area) => this.handleNetEnterLevel(area),
+      onLevelAction: (payload) => this.handleNetLevelAction(payload),
       onEnterHub: (lobby) => this.handleNetEnterHub(lobby),
       onRetryReturnSprint: (lobby) => this.handleNetRetryReturnSprint(lobby),
       onBlueAction: (payload) => this.handleNetBlueAction(payload),
@@ -295,6 +373,21 @@ export class GameApp {
         this.leaveLobbySilent();
         this.enterVioletTest();
       },
+      onStartYellowDirect: () => {
+        this.leaveLobbySilent();
+        this.enterLevel('yellow');
+      },
+      onStartRedDirect: () => {
+        this.leaveLobbySilent();
+        this.enterLevel('red');
+      },
+      onNewSubject: () => {
+        this.leaveLobbySilent();
+        this.store.beginAgain();
+        this.photos.forget();
+        this.enterHub();
+      },
+      getProgress: () => ({ stage: this.store.data.stage, endings: this.store.data.endings, started: this.store.data.started }),
       onHostLobby: () => this.hostMultiplayerLobby(),
       onJoinLobby: (code) => this.joinMultiplayerLobby(code),
       onCopyInviteLink: () => this.copyInviteLink(),
@@ -332,6 +425,27 @@ export class GameApp {
       },
     });
 
+    this.photos = new PhotoSystem(this.pipeline.renderer, this.horror, this.voice, uiRoot);
+    this.director = new HorrorDirector(this.audio, this.horror, this.voice, {
+      glitch: (n) => (this.glitchLevel = Math.max(this.glitchLevel, n)),
+      shake: (n) => (this.shakeIntensity = Math.max(this.shakeIntensity, n)),
+      blackout: (sec) => (this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, sec)),
+      setLantern: (on) => this.fpRig.setLanternOn(on),
+    });
+    const kit = {
+      audio: this.audio,
+      horror: this.horror,
+      voice: this.voice,
+      glitch: (n: number) => (this.glitchLevel = Math.max(this.glitchLevel, n)),
+      shake: (n: number) => (this.shakeIntensity = Math.max(this.shakeIntensity, n)),
+      dark: (sec: number) => (this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, sec)),
+      lantern: (on: boolean) => this.fpRig.setLanternOn(on),
+    };
+    this.blueHall = new BlueHall(kit);
+    this.wetFeet = new WetFeet(kit);
+    this.thirteenth = new ThirteenthFloor(kit);
+    this.levelHost = this.createLevelHost();
+
     this.hubScene = new HubScene({
       onTakeDisc: () => {
         this.equipHubDisc();
@@ -339,7 +453,7 @@ export class GameApp {
       onCrossMirror: () => {
         if (this.mirrorPlaceSeq || this.remoteMirrorSeq) return;
         if (!this.hasDisc) {
-          this.voice.say({ id: 'hub_take_disc', speaker: 'CONTROL', text: 'Take the disc from the pedestal first.' }, true);
+          this.voice.line('hub_take_disc', true);
           return;
         }
         if (this.net.isOnline()) {
@@ -355,6 +469,17 @@ export class GameApp {
       },
       hasDisc: () => this.hasDisc,
       getDiscColor: () => this.store.data.discColor,
+      voices: {
+        say: (id, interrupt) => this.voice.line(id, interrupt),
+        ring: (at) => void this.audio.playOneShot('sfx_phone', { volume: 0.75, position: at, refDistance: 1.6, maxDistance: 12, maxDuration: 2 }),
+        pickUp: () => void this.audio.playOneShot('sfx_clasp', { volume: 0.4, rate: 1.3, maxDuration: 0.3 }),
+        sting: (p) => {
+          this.horror.stinger(p, 1.6);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.32);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.03);
+        },
+        blink: (sec) => (this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, sec)),
+      },
     });
 
     this.blueWorld = this.createBlueWorld();
@@ -362,9 +487,17 @@ export class GameApp {
     this.violetWorld = this.createVioletWorld();
 
     settingsManager.subscribe((s) => this.applySettings(s));
+    // Single-Escape pause flow: exiting pointer lock while playing opens Pause directly (no second lock screen!)
     this.input.onPointerLockChange((locked) => {
-      if (this.ui.getMode() === 'playing') {
-        this.ui.setPointerLockVisible(!locked);
+      if (!locked && this.ui.getMode() === 'playing' && !this.inTitle) {
+        this.openPause();
+      }
+    });
+    // Clicking the canvas while playing (e.g. if browser rejected an automatic lock request) re-acquires pointer lock
+    this.pipeline.renderer.domElement.addEventListener('click', () => {
+      if (this.ui.getMode() === 'playing' && !this.inTitle && !this.input.isPointerLocked) {
+        this.audio.unlock();
+        this.input.requestPointerLock();
       }
     });
 
@@ -387,10 +520,29 @@ export class GameApp {
 
     // Expose debug/playtest helpers
     (window as unknown as Record<string, unknown>).__SEA_DEBUG__ = {
+      app: () => this,
       enterBlue: () => this.enterBlueTest(),
       enterGreen: () => this.enterGreenTest(),
       enterViolet: () => this.enterVioletTest(),
       enterHub: () => this.enterHub(),
+      enterYellow: () => this.enterLevel('yellow'),
+      enterRed: () => this.enterLevel('red'),
+      enterInside: () => this.enterInside(),
+      enterEnding: (id: EndingId) => this.enterEnding(id),
+      setStage: (n: number) => {
+        this.store.data.stage = n;
+        this.store.save();
+      },
+      level: () => this.level,
+      act: (a: string) => this.level?.apply(a),
+      director: () => this.director,
+      look: (yaw: number, pitch = 0) => { this.yaw = yaw; this.pitch = pitch; },
+      tp: (x: number, y: number, z: number) => this.playerPos.set(x, y, z),
+      shoot: () => { this.photos.raised = 1; this.takePhoto(); },
+      hub: () => this.hubScene,
+      store: () => this.store.data,
+      photos: () => this.photos,
+      voice: () => this.voice,
       gotoVioletLobby: () => {
         this.enterVioletTest();
         this.violetWorld.applyAction('wipe_dirty_car');
@@ -566,8 +718,11 @@ export class GameApp {
         greenZone: this.greenZone,
         violetZone: this.violetZone,
         violetFloor: this.violetWorld.currentFloor,
-        objective:
-          this.activeArea === 'violet'
+        dead: this.localDead,
+        line: this.voice.current,
+        objective: this.level
+          ? this.level.objective
+          : this.activeArea === 'violet'
             ? this.violetWorld.getCurrentObjectiveHint()
             : this.activeArea === 'green'
               ? this.greenWorld.getCurrentObjectiveHint(this.greenZone)
@@ -583,96 +738,41 @@ export class GameApp {
         this.audio.playOneShot('sfx_cough', { volume: 0.62, rate: 1.0 });
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.018);
         this.glitchLevel = Math.max(this.glitchLevel, 0.28);
-        this.voice.say(
-          {
-            id: 'green_hatch_open',
-            speaker: 'CONTROL',
-            text: 'White concrete tunnel below—clean condition. Descend the ladder, and leave the hatch open so we do not sever your tether.',
-          },
-          true
-        );
+        this.voice.line('green_hatch_open', true);
       },
       onDescendBunker: () => this.startGreenLadder('bunker'),
       onTakeDiary: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.45, maxDuration: 0.5 });
         this.store.discoverDoc('green_jakulsiv_diary');
         if (!this.spectating && this.activeArea === 'green') {
+          this.ui.showDocument(DOCUMENTS.green_jakulsiv_diary);
           this.input.exitPointerLock();
           this.input.clearMouseDelta();
-          this.ui.showDocument(DOCUMENTS.green_jakulsiv_diary);
         }
-        this.voice.say(
-          {
-            id: 'green_diary_taken',
-            speaker: 'CONTROL',
-            text: 'Bound book logged into Field Kit. Leave the revolver on the floor—check the desk for anything else.',
-          },
-          true
-        );
+        this.voice.line('green_diary_taken', true);
       },
       onTakeClippings: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.45, maxDuration: 0.5 });
         this.store.discoverDoc('green_silver_feathers_clippings');
         if (!this.spectating && this.activeArea === 'green') {
+          this.ui.showDocument(DOCUMENTS.green_silver_feathers_clippings);
           this.input.exitPointerLock();
           this.input.clearMouseDelta();
-          this.ui.showDocument(DOCUMENTS.green_silver_feathers_clippings);
         }
-        this.voice.say(
-          {
-            id: 'green_clippings_taken',
-            speaker: 'CONTROL',
-            text: 'Clipped newspaper articles secured in Field Kit. Nothing else of value—head back to the hatch ladder.',
-          },
-          true
-        );
+        this.voice.line('green_clippings_taken', true);
       },
       onInspectRevolver: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 1.15, maxDuration: 0.35 });
-        this.voice.say(
-          {
-            id: 'green_revolver_leave',
-            speaker: 'CONTROL',
-            text: 'Empty six-shooter, three spent casings. Leave the gun where it lies.',
-          },
-          true
-        );
+        this.voice.line('green_revolver_leave', true);
       },
       onNeedEthernetFirst: () => {
-        this.voice.say(
-          {
-            id: 'green_wait_ethernet',
-            speaker: 'CONTROL',
-            text: 'Wait—stop! Pan right beside the exiting doorway. Something is pushing a wall jack off the concrete.',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('green_wait_ethernet', true);
       },
       onInspectEthernet: () => {
         this.audio.playWetDrag(0.38, 0.7);
         this.audio.playOneShot('sfx_cough', { volume: 0.58, rate: 0.96 });
         this.glitchLevel = Math.max(this.glitchLevel, 0.25);
-        this.voice.saySequence(
-          [
-            {
-              id: 'green_ethernet_control',
-              speaker: 'CONTROL',
-              text: 'Looks like an Ethernet jack forced out by an amber substance. Can you collect a sample?',
-            },
-            {
-              id: 'green_ethernet_subject',
-              speaker: 'SUBJECT',
-              text: 'No way—it stinks so bad I can barely breathe. If you want it, come get it yourself.',
-            },
-            {
-              id: 'green_ethernet_ok',
-              speaker: 'CONTROL',
-              text: 'Copy. Leave it alone and climb back up the ladder.',
-            },
-          ],
-          true
-        );
+        this.voice.line(['green_ethernet_control', 'green_ethernet_subject', 'green_ethernet_ok'], true);
       },
       onTunnelFigureScare: () => {
         this.audio.playSubDrop(0.95, 2.0);
@@ -680,37 +780,44 @@ export class GameApp {
         this.audio.playOneShot('sfx_whisper', { volume: 0.62, rate: 0.72, maxDuration: 2.8 });
         this.glitchLevel = 0.88;
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.032);
-        // Lock player into a forced 3.4s terrifying look-up animation straight up the illuminated concrete shaft!
-        this.greenShaftScareSeq = {
-          elapsed: 0,
-          duration: 3.4,
-          startPos: this.playerPos.clone(),
-          footPos: new THREE.Vector3(20.5, GREEN_BUNKER_Y, -14.52),
-          startYaw: this.yaw,
-          startPitch: this.pitch,
-        };
-        this.ui.setPrompt(null);
+        // Only run the forced look-up camera sequence for players actually down in the bunker,
+        // spreading each player onto a distinct semicircle spot so teammates never stack or block the view!
+        if (this.greenZone === 'bunker' && !this.spectating) {
+          const slot = this.net.getMyPlayerInfo()?.slot ?? 1;
+          const total = Math.max(1, this.net.lobby?.players.length ?? 1);
+          const spreadAngle = total > 1 ? ((slot - 1) / (total - 1) - 0.5) * 1.15 : 0;
+          const standRadius = total > 1 ? 0.82 : 0.0;
+          const footPos = new THREE.Vector3(
+            20.5 + Math.sin(spreadAngle) * standRadius,
+            GREEN_BUNKER_Y,
+            -14.52 + Math.cos(spreadAngle) * standRadius * 0.65
+          );
+          // Aim directly up at the gripping horror at the top rim of the shaft (20.5, -3.55, -14.12)
+          const rimTarget = new THREE.Vector3(20.5, -3.55, -14.12);
+          const dx = rimTarget.x - footPos.x;
+          const dy = rimTarget.y - (footPos.y + 1.56);
+          const dz = rimTarget.z - footPos.z;
+          const targetYaw = Math.atan2(-dx, -dz);
+          const targetPitch = THREE.MathUtils.clamp(Math.atan2(dy, Math.max(0.25, Math.hypot(dx, dz))), 0.95, 1.36);
+
+          this.greenShaftScareSeq = {
+            elapsed: 0,
+            duration: 3.4,
+            startPos: this.playerPos.clone(),
+            footPos,
+            startYaw: this.yaw,
+            targetYaw,
+            startPitch: this.pitch,
+            targetPitch,
+          };
+          this.ui.setPrompt(null);
+        }
         setTimeout(() => {
           if (this.activeArea !== 'green') return;
           this.dropoutBlackTimer = 0.14;
           this.glitchLevel = Math.max(this.glitchLevel, 0.78);
         }, 2150);
-        this.voice.saySequence(
-          [
-            {
-              id: 'green_tunnel_figure_ctrl',
-              speaker: 'CONTROL',
-              text: 'Hold it—there is something gripping the rim straight above you! Do NOT climb until it pulls back!',
-              urgent: true,
-            },
-            {
-              id: 'green_tunnel_figure_subj',
-              speaker: 'SUBJECT',
-              text: 'Wait—it is pulling back off the hatch... climbing out now!',
-            },
-          ],
-          true
-        );
+        this.voice.line(['green_tunnel_figure_ctrl', 'green_tunnel_figure_subj'], true);
       },
       onAscendBunker: () => {
         this.greenShaftScareSeq = null;
@@ -720,34 +827,18 @@ export class GameApp {
         this.audio.playSubDrop(0.85, 2.2);
         this.audio.playWetDrag(0.55, 1.8);
         this.glitchLevel = Math.max(this.glitchLevel, 0.52);
-        // Canon Green Test beat: subject draws .38 sidearm trembling while watching the two colossal torsos crawl past!
+        // Canon Green Test beat: subject draws .38 sidearm trembling while watching the colossal fog-shrouded torso crawl past!
         if (!this.spectating) {
           this.fpRig.resetAmmo();
           this.fpRig.setPistolDrawn(true);
         }
-        this.voice.say(
-          {
-            id: 'green_unclean_stealth',
-            speaker: 'CONTROL',
-            text: 'Two massive featureless forms crawling across the field! Stay crouched with your light off—if you step out, shine your light, or fire that revolver, they WILL come straight for you!',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('green_unclean_stealth', true);
       },
       onUncleanStealthWarning: () => {
         this.audio.playSubDrop(0.72, 1.2);
         this.glitchLevel = Math.max(this.glitchLevel, 0.65);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
-        this.voice.say(
-          {
-            id: 'green_unclean_warn',
-            speaker: 'CONTROL',
-            text: 'It is turning its head toward you! Kill your lantern [F] and get low in the shadows!',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('green_unclean_warn', true);
       },
       onUncleanAggroBellow: () => {
         this.audio.playUncleanBellow(3.4);
@@ -755,44 +846,34 @@ export class GameApp {
         this.audio.playWetDrag(0.75, 2.2);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.048);
         this.glitchLevel = Math.max(this.glitchLevel, 0.85);
-        this.ui.showToast('IT HEARD YOU — GET BACK DEEP INTO THE DARK CELLAR & KILL YOUR LIGHT [F]!', 4.2);
-        this.voice.say(
-          {
-            id: 'green_unclean_aggro',
-            speaker: 'CONTROL',
-            text: 'It saw you—it is coming straight for the house! Fall back deep into the dark cellar and kill your light RIGHT NOW!',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('green_unclean_aggro', true);
       },
       onUncleanKilledPlayer: () => {
         this.finishLocalGreenKill();
       },
+      onShelterFace: (beat) => {
+        if (this.spectating || this.activeArea !== 'green') return;
+        if (beat === 'arrive') {
+          this.audio.playWetDrag(0.7, 2.4);
+          this.horror.holdBreath(14);
+          this.voice.line('green_unclean_door', true);
+          for (const t of [4200, 7600, 11000]) window.setTimeout(() => this.greenWorld.uncleanStealthActive && this.horror.breath(0, 1.3), t);
+        } else if (beat === 'ghost') {
+          this.voice.line('ghost_green_up');
+        } else {
+          this.horror.stinger(1.2, 1.6);
+          this.audio.playUncleanBellow(1.6);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.6);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.05);
+        }
+      },
       onUncleanStealthComplete: () => {
         this.fpRig.setPistolDrawn(false);
-        this.voice.say(
-          {
-            id: 'green_unclean_clear',
-            speaker: 'CONTROL',
-            text: 'They are past the ridge. Return request denied—enter the farmhouse through the cellar ceiling hatch. Do not go outside.',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('green_unclean_clear', true);
       },
       onKitchenHatchLocked: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 0.85, maxDuration: 0.35 });
-        this.voice.say(
-          {
-            id: 'green_kitchen_wait',
-            speaker: 'CONTROL',
-            text: this.greenWorld.hatchClosedAfterBunker
-              ? 'Check what is making that noise outside the cellar steps first.'
-              : 'Explore the cellar floor hatch and bunker below before entering the house.',
-          },
-          true
-        );
+        this.voice.line(this.greenWorld.hatchClosedAfterBunker ? 'green_kitchen_wait' : 'green_kitchen_hatch_first', true);
       },
       onKitchenHatchClimb: (direction) => {
         this.audio.playOneShot('sfx_creak', { volume: 0.78, rate: 0.62, maxDuration: 1.6 });
@@ -804,104 +885,41 @@ export class GameApp {
       },
       onInspectFridge: () => {
         this.audio.playOneShot('sfx_cough', { volume: 0.36, rate: 1.05 });
-        this.voice.say(
-          {
-            id: 'green_fridge_spoiled',
-            speaker: 'CONTROL',
-            text: 'Refrigerator left wide open—everything inside is spoiled. Heavy dust over the whole kitchen. Check the living room ahead.',
-          },
-          true
-        );
+        this.voice.line('green_fridge_spoiled', true);
       },
       onLaptopOpen: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.42, rate: 1.1, maxDuration: 0.35 });
         this.audio.playFaithfulOSChime();
         this.glitchLevel = Math.max(this.glitchLevel, 0.32);
-        this.voice.say(
-          {
-            id: 'green_faithful_os',
-            speaker: 'CONTROL',
-            text: 'Wait—it powered on?! "Faithful OS" leaving standby... with no external power source.',
-          },
-          true
-        );
+        this.voice.line('green_faithful_os', true);
       },
       onLaptopPowerOff: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.55, rate: 0.85 });
-        this.voice.say(
-          {
-            id: 'green_laptop_dead',
-            speaker: 'CONTROL',
-            text: 'Screen went dead. Try picking up the laptop for Field Kit recovery.',
-          },
-          true
-        );
+        this.voice.line('green_laptop_dead', true);
       },
       onLaptopStuckPull: () => {
         this.audio.playWetDrag(0.45, 0.8);
-        this.voice.say(
-          {
-            id: 'green_laptop_stuck',
-            speaker: 'CONTROL',
-            text: 'The recliner cushion is fused straight to the casing. Leave it where it is and head up those stairs.',
-          },
-          true
-        );
+        this.voice.line('green_laptop_stuck', true);
       },
       onInspectNailedDoor: () => {
         this.audio.playOneShot('sfx_step_thud', { volume: 0.5, rate: 0.72 });
-        this.voice.say(
-          {
-            id: 'green_nailed_door',
-            speaker: 'CONTROL',
-            text: 'Front door is nailed shut from the inside with thick planks. Leave it alone.',
-          },
-          true
-        );
+        this.voice.line('green_nailed_door', true);
       },
       onOpenMasterDoor: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.52, rate: 0.85, maxDuration: 1.2 });
-        this.voice.say(
-          {
-            id: 'green_master_room',
-            speaker: 'CONTROL',
-            text: 'Master bedroom. Bed is neatly made, wardrobe thrown open, clothes everywhere. Inspect what is laid out on the bed.',
-          },
-          true
-        );
+        this.voice.line('green_master_room', true);
       },
       onInspectJewelry: () => {
         this.audio.playOneShot('sfx_cough', { volume: 0.48, rate: 1.0 });
-        this.voice.say(
-          {
-            id: 'green_jewelry_stink',
-            speaker: 'CONTROL',
-            text: 'Leave the jewelry—do not touch it. Step across the hall and open the second door.',
-          },
-          true
-        );
+        this.voice.line('green_jewelry_stink', true);
       },
       onOpenChildrenDoor: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.52, rate: 0.9, maxDuration: 1.2 });
-        this.voice.say(
-          {
-            id: 'green_kids_room',
-            speaker: 'CONTROL',
-            text: 'Shared children\'s bedroom—boy and girl. Approach that dusty window and wipe the glass clear so we can see the terrain.',
-          },
-          true
-        );
+        this.voice.line('green_kids_room', true);
       },
       onInspectDumbwaiter: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.42, rate: 0.72, maxDuration: 0.9 });
-        this.voice.say(
-          {
-            id: 'green_dumbwaiter',
-            speaker: 'CONTROL',
-            text: 'Inlaid dumbwaiter shaft at the end of the hall—empty and rusted shut.',
-          },
-          true
-        );
+        this.voice.line('green_dumbwaiter', true);
       },
       onWipeWindowReveal300: () => {
         this.audio.playSubDrop(1.0, 2.2);
@@ -909,53 +927,17 @@ export class GameApp {
         this.audio.playOneShot('sfx_whisper', { volume: 0.34, rate: 0.66, lowpassHz: 1100 });
         this.glitchLevel = 0.34;
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.018);
-        this.voice.saySequence(
-          [
-            {
-              id: 'green_window_city',
-              speaker: 'CONTROL',
-              text: 'City skyline roughly four kilometers out—wait, pan down! There are three hundred figures surrounding the house staring straight up at you!',
-              urgent: true,
-            },
-            {
-              id: 'green_window_subj',
-              speaker: 'SUBJECT',
-              text: 'There is nothing down there... stop messing with me.',
-            },
-            {
-              id: 'green_window_return',
-              speaker: 'CONTROL',
-              text: 'Negative—return to the mirror immediately! Back down the stairs, through the cellar, follow the wire home!',
-              urgent: true,
-            },
-          ],
-          true
-        );
+        this.voice.line(['green_window_city', 'green_window_subj', 'green_window_return'], true);
       },
       onGroaningVibration: () => {
         this.audio.playSubterraneanGroan(4.8);
         this.audio.playOneShot('sfx_static_burst', { volume: 0.58, lowpassHz: 1900, maxDuration: 0.45 });
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.048);
         this.glitchLevel = Math.max(this.glitchLevel, 0.84);
-        this.voice.say(
-          {
-            id: 'green_groan_vibe',
-            speaker: 'CONTROL',
-            text: 'Did you hear that?! The whole Control Room just vibrated—get through the mirror right now!',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('green_groan_vibe', true);
       },
       onReturnTooEarly: () => {
-        this.voice.say(
-          {
-            id: 'green_return_early',
-            speaker: 'CONTROL',
-            text: 'Return denied—follow the tether to the farmhouse and complete your inspection first.',
-          },
-          true
-        );
+        this.voice.line('green_return_early', true);
       },
       onReturnThroughRift: () => this.triggerGreenExtractionSequence(),
       onNetworkAction: (action) => {
@@ -972,10 +954,12 @@ export class GameApp {
     return new BlueTestWorld({
       onDescendHole: () => this.startShaft('down'),
       // Locked doors & plugged handle: pure physical SFX, ZERO voice chatter!
-      onLockedDoor: () => {
+      onLockedDoor: (label) => {
+        this.blueHall.tried(label);
         this.audio.playOneShot('sfx_clasp', { volume: 0.42, lowpassHz: 1100, maxDuration: 0.42 });
       },
       onDoorL2Plugged: () => {
+        this.blueHall.tried('L2');
         this.audio.playOneShot('sfx_step_thud', { volume: 0.36, rate: 0.78 });
       },
       onDoorR2Push: (count) => {
@@ -1009,22 +993,7 @@ export class GameApp {
           this.audio.playOneShot('sfx_slam', { volume: 0.92, rate: 0.88 });
           this.shakeIntensity = Math.max(this.shakeIntensity, 0.052);
           this.glitchLevel = 0.92;
-          this.voice.say(
-            allDone
-              ? {
-                  id: 'blue_r2_hand',
-                  speaker: 'CONTROL',
-                  text: 'It moved—leave it. Get back down the dirt tunnel to the cable right now.',
-                  urgent: true,
-                }
-              : {
-                  id: 'blue_r2_hand_more_doors',
-                  speaker: 'CONTROL',
-                  text: 'It moved—stay clear of R-2. Check the remaining doors in that hall before we haul you up.',
-                  urgent: true,
-                },
-            true
-          );
+          this.voice.line(allDone ? 'blue_r2_hand' : 'blue_r2_hand_more_doors', true);
         }, 320);
       },
       onDoorL3Open: () => {
@@ -1033,14 +1002,7 @@ export class GameApp {
           this.fpRig.setLanternOn(false);
           this.glitchLevel = Math.max(this.glitchLevel, 0.25);
         }
-        this.voice.say(
-          {
-            id: 'blue_l3_melted',
-            speaker: 'CONTROL',
-            text: 'Room is empty. What is all over those walls—looks like melted brown plastic.',
-          },
-          true
-        );
+        this.voice.line('blue_l3_melted', true);
       },
       onDoorL1Unlock: () => {
         // Pure eerie immersion: broken key snaps, door creaks, subject coughs from the stench — zero Control chatter!
@@ -1111,26 +1073,9 @@ export class GameApp {
           const allDone = this.blueWorld.areAllBunkerDoorsExplored();
           if (allDone) {
             this.allDoorsDoneCue = true;
-            this.voice.say(
-              {
-                id: 'blue_door7_blackout_retreat',
-                speaker: 'CONTROL',
-                text: 'Every lamp in that hall just blew—something behind oh-seven is awake. Do not look back, run for the cable NOW!',
-                urgent: true,
-              },
-              true
-            );
+            this.voice.line('blue_door7_blackout_retreat', true);
           } else {
-            const missing = this.blueWorld.getMissingBunkerDoorLabels();
-            this.voice.say(
-              {
-                id: 'blue_door7_blackout_more',
-                speaker: 'CONTROL',
-                text: `Every corridor light just popped—keep your lantern up! Check the remaining doors (${missing.join(', ')}) fast and get back to the shaft!`,
-                urgent: true,
-              },
-              true
-            );
+            this.voice.line('blue_door7_blackout_more', true);
           }
         }
       },
@@ -1138,22 +1083,14 @@ export class GameApp {
         this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 0.85, lowpassHz: 1000, maxDuration: 0.35 });
         if (this.earlyReturnWarnCooldown <= 0) {
           this.earlyReturnWarnCooldown = 10.0;
-          const missing = this.blueWorld.getMissingBunkerDoorLabels();
-          this.voice.say(
-            {
-              id: 'blue_doors_incomplete',
-              speaker: 'CONTROL',
-              text: `Hold on—we still have unchecked doors (${missing.join(', ')}). Explore every door in that corridor before we pull you up.`,
-            },
-            true
-          );
+          this.voice.line('blue_doors_incomplete', true);
         }
       },
       onTakeClipping: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.26, rate: 0.8 });
+        this.ui.showDocument(DOCUMENTS.blue_clipping);
         this.input.exitPointerLock();
         this.input.clearMouseDelta();
-        this.ui.showRecoveredClipping();
       },
       onApproachBookTriggerScreech: () => {
         this.voice.clear();
@@ -1171,18 +1108,7 @@ export class GameApp {
           if (this.activeArea !== 'blue') return;
           this.audio.playOneShot('sfx_creak', { volume: 0.58, rate: 0.62, maxDuration: 2.8 });
           this.glitchLevel = Math.max(this.glitchLevel, 0.55);
-          this.voice.saySequence(
-            [
-              { id: 'blue_screech_subject', speaker: 'SUBJECT', text: 'Control, repeat last? All I heard was metal screeching.' },
-              {
-                id: 'blue_screech_control',
-                speaker: 'CONTROL',
-                text: 'We did not speak—we had to rip our headsets off. Get out of that room. The door is closing on its own.',
-                urgent: true,
-              },
-            ],
-            true
-          );
+          this.voice.line(['blue_screech_subject', 'blue_screech_control'], true);
         }, 3550);
       },
       onDoor7Spotted: () => {
@@ -1243,15 +1169,7 @@ export class GameApp {
         }
       },
       onGiantLoomClose: () => {
-        this.voice.say(
-          {
-            id: 'blue_giant_overhead',
-            speaker: 'CONTROL',
-            text: 'It is right on top of you—do not stare at it! Shoot it or sprint for the mirror!',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('blue_giant_overhead', true);
         if (this.net.isHost()) {
           const g = this.blueWorld.getGiantSyncState();
           this.net.hostBroadcastGiantEvent({
@@ -1262,6 +1180,12 @@ export class GameApp {
             shotsHit: g.shotsHit,
           });
         }
+      },
+      onGiantShotHit: () => {
+        this.audio.playWetDrag(0.72, 0.9);
+        this.audio.playSubDrop(0.92, 1.35);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.026);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.65);
       },
       onGiantSnapKill: (targetId?: string) => {
         const isLocalTarget = !this.net.isOnline() || !targetId || targetId === this.net.myId;
@@ -1295,7 +1219,7 @@ export class GameApp {
   }
 
   private beginLocalGiantSnapKill(): void {
-    if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localDead) return;
+    if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead) return;
     this.localDead = true;
     this.giantKillTimer = 0;
     this.voice.clear();
@@ -1329,22 +1253,33 @@ export class GameApp {
       const remainingRunners = this.getAliveUnextractedPeerIds();
       if (remainingRunners.length > 0) {
         this.enterSpectatorMode('extracted');
-        this.ui.showToast('EXTRACTED SAFELY · MONITORING REMAINING UNITS');
+        this.ui.showToast('YOU ARE OUT. THEY ARE NOT.');
       }
       return;
     }
 
-    this.soloCanonStageIndex = (this.soloCanonStageIndex + 1) % MAX_LOBBY_PLAYERS;
-    this.fadeTo(() => {
-      this.audio.stopAllLoops(0.6);
-      this.input.exitPointerLock();
-      this.input.clearMouseDelta();
-      this.ui.setAmmoDisplay(false, 0);
-      this.ui.showBlueTestComplete(this.blueWorld.giantShotsHit);
-    });
+    this.comeHome('blue');
+  }
+
+  private sayRetry(id: string): void {
+    this.voice.line(this.timesTaken === 1 ? ['inside_out', id] : id, true);
   }
 
   private retryReturnSprint(): void {
+    if (this.level && (this.activeArea === 'yellow' || this.activeArea === 'red')) {
+      this.localDead = false;
+      this.localExtracted = false;
+      this.spectating = false;
+      this.spectateReason = null;
+      this.mpRoundEnded = false;
+      this.extractionTriggered = false;
+      this.fpRig.setEquipped(true);
+      this.ui.setSpectatorBanner(null);
+      this.ui.showPlaying();
+      this.glitchLevel = 0.5;
+      this.level.retry();
+      return;
+    }
     if (this.activeArea === 'green') {
       this.localDead = false;
       this.localExtracted = false;
@@ -1368,15 +1303,7 @@ export class GameApp {
       this.glitchLevel = 0.35;
       this.ui.showPlaying();
       this.audio.playWetDrag(0.5, 1.4);
-      this.voice.say(
-        {
-          id: 'green_stealth_retry',
-          speaker: 'CONTROL',
-          text: 'Back in the cellar shadows—keep low and keep your lantern off until both crawlers pass. Do NOT provoke them.',
-          urgent: true,
-        },
-        true
-      );
+      this.sayRetry('green_stealth_retry');
       return;
     }
     if (this.activeArea === 'violet') {
@@ -1398,15 +1325,7 @@ export class GameApp {
       this.glitchLevel = 0.35;
       this.ui.showPlaying();
       this.audio.playUncleanBellow(2.6);
-      this.voice.say(
-        {
-          id: 'violet_sprint_retry',
-          speaker: 'CONTROL',
-          text: 'Move! Head for the wireless receiver—shoot its face if that arm drops across the avenue!',
-          urgent: true,
-        },
-        true
-      );
+      this.sayRetry('violet_sprint_retry');
       return;
     }
 
@@ -1443,18 +1362,29 @@ export class GameApp {
     this.fpRig.setPistolDrawn(true);
     this.yaw = Math.PI; // facing south (+Z) toward the mirror rift so you can run or glance back
     this.pitch = 0.02;
-    this.voice.say(
-      {
-        id: 'blue_watchers',
-        speaker: 'CONTROL',
-        text: 'Thirty-seven figures behind you—run back along the wire! Use the revolver if that thing closes in!',
-        urgent: true,
-      },
-      true
-    );
+    this.sayRetry('blue_sprint_retry');
   }
 
   private tryFirePistol(): void {
+    if (this.level) {
+      if (this.spectating || this.fireCooldown > 0 || !this.fpRig.pistolDrawn || this.level.locked) return;
+      if (this.fpRig.ammo <= 0) {
+        this.fireCooldown = 0.25;
+        this.audio.playDryClick();
+        return;
+      }
+      if (!this.fpRig.firePistol()) return;
+      this.fireCooldown = 0.42;
+      this.audio.playGunshot();
+      this.pitch = THREE.MathUtils.clamp(this.pitch + 0.055, -1.38, 1.38);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.034);
+      this.flashLevel = 0.72;
+      if (this.level.fire(this.camera)) {
+        this.audio.playSubDrop(0.95, 1.5);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.8);
+      }
+      return;
+    }
     if (this.activeArea === 'violet') {
       if (
         !this.violetWorld.climaxActive ||
@@ -1580,12 +1510,47 @@ export class GameApp {
     }
 
     this.tick();
+    void this.warmEverything();
+  }
+
+  /** Compile every place while somebody is reading the title screen, so that no door ever opens onto a frozen frame. */
+  private async warmEverything(): Promise<void> {
+    const rest = (ms: number): Promise<void> => new Promise((done) => window.setTimeout(done, ms));
+    const eye = new THREE.PerspectiveCamera(70, 1.6, 0.06, 650);
+    try {
+      await this.pipeline.warm(this.hubScene.scene, eye);
+      await this.pipeline.warm(this.blueWorld.scene, eye);
+      await this.pipeline.warm(this.greenWorld.scene, eye);
+      for (const make of [
+        () => new YellowTestWorld(this.levelHost),
+        () => new RedTestWorld(this.levelHost),
+        () => new InsideWorld(this.levelHost, 0),
+        () => new EndingWorld(this.levelHost, 'lost'),
+      ]) {
+        await rest(250);
+        const level = make();
+        await rest(900);
+        await this.pipeline.warm(level.scene, eye);
+        level.dispose();
+      }
+      const violet = this.violetWorld;
+      for (let i = 0; i < 60 && !violet.isLoaded(); i++) await rest(250);
+      await this.pipeline.warm(violet.scene, eye);
+    } catch (err) {
+      console.warn('Could not prepare shaders early:', err);
+    }
+  }
+
+  /** Give back the graphics memory of a place that is about to be rebuilt. Shared models upload again on demand. */
+  private releaseScene(scene: THREE.Scene): void {
+    if (this.camera.parent === scene) scene.remove(this.camera);
+    scene.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
   }
 
   private startTitleAudio(): void {
     this.audio.stopAllLoops(0.5);
     this.audio.startLoop('title_drone', 'music_basement', {
-      volume: 0.22,
+      volume: 0.5,
       category: 'music',
       lowpassHz: 420,
       fadeInSec: 1.8,
@@ -1593,6 +1558,9 @@ export class GameApp {
   }
 
   private enterTitle(): void {
+    this.hubScene.setStage(this.soloCanonStageIndex, this.photos.photos);
+    this.leaveLevel();
+    this.photos.hide();
     this.voice.clear();
     this.inTitle = true;
     this.activeArea = 'hub';
@@ -1603,6 +1571,7 @@ export class GameApp {
     this.dreadLevel = 0.06;
     this.glitchLevel = 0;
     this.dropoutBlackTimer = 0;
+    this.ui.showTitle();
     this.input.exitPointerLock();
     this.input.clearMouseDelta();
     this.hubScene.setTitleMode(true);
@@ -1611,7 +1580,6 @@ export class GameApp {
     this.hubScene.setPedestalDiscVisible(true);
     this.fpRig.setEquipped(false);
     this.attachCamera(this.hubScene.scene);
-    this.ui.showTitle();
     if (this.audio.isUnlocked()) {
       this.startTitleAudio();
     }
@@ -1619,6 +1587,7 @@ export class GameApp {
 
   private equipHubDisc(): void {
     this.hasDisc = true;
+    this.hubScene.discTaken();
     const color = this.store.data.discColor;
     this.hubScene.setDiscColor(color);
     // In multiplayer, leave the pedestal disc visible so other squad members can take theirs
@@ -1637,15 +1606,9 @@ export class GameApp {
 
     const reqColor = this.getActiveRequiredCanonColor();
     if (color === reqColor) {
-      this.voice.say(
-        { id: 'hub_harness_ready', speaker: 'CONTROL', text: 'Harness locked. Step up to the mirror when you are ready.' },
-        true
-      );
+      this.voice.line('hub_harness_ready');
     } else {
-      this.ui.showToast(
-        `${DISC_COLORS[color].label} ASSIGNED · WAITING FOR ${DISC_COLORS[reqColor].label} DISC ON MIRROR`,
-        4.2
-      );
+      this.ui.showToast(`${DISC_COLORS[reqColor].shortLabel} GOES FIRST`, 3.2);
     }
   }
 
@@ -1751,6 +1714,8 @@ export class GameApp {
             this.net.hostCommitEnterGreen(seq.color);
           } else if (seq.color === 'violet') {
             this.net.hostCommitEnterViolet(seq.color);
+          } else if (seq.color === 'yellow' || seq.color === 'red') {
+            this.net.hostCommitEnterLevel(seq.color, seq.color);
           } else {
             this.net.hostCommitEnterBlue(seq.color);
           }
@@ -1764,6 +1729,8 @@ export class GameApp {
             this.enterGreenTest(seq.color);
           } else if (seq.color === 'violet') {
             this.enterVioletTest(seq.color);
+          } else if (seq.color === 'yellow' || seq.color === 'red') {
+            this.enterLevel(seq.color);
           } else {
             this.enterBlueTest(seq.color);
           }
@@ -1806,6 +1773,8 @@ export class GameApp {
           this.net.hostCommitEnterGreen(seq.color);
         } else if (seq.color === 'violet') {
           this.net.hostCommitEnterViolet(seq.color);
+        } else if (seq.color === 'yellow' || seq.color === 'red') {
+          this.net.hostCommitEnterLevel(seq.color, seq.color);
         } else {
           this.net.hostCommitEnterBlue(seq.color);
         }
@@ -1828,26 +1797,22 @@ export class GameApp {
 
     this.hubScene.setRequiredCanonColor(reqColor, stageNum);
     this.ui.setTapeLabel('ANNEX 093 // SITE-19 · 1974');
-    this.ui.setCameraStamp('ANNEX 093 · 04:00');
+    this.ui.setCameraStamp('04:00');
     this.ui.setCableReadout(
       this.hasDisc ? `SCP-093 · ${meta.label}` : 'SCP-093 · ON PEDESTAL',
       false,
       this.hasDisc ? meta.css : undefined
     );
 
-    let hint = 'TAKE SCP-093 FROM PEDESTAL';
-    if (this.hasDisc) {
-      hint =
-        myColor === reqColor
-          ? `PLACE ${meta.label} DISC ON MIRROR TO ENTER (${stageNum}/5)`
-          : `WAIT FOR ${reqMeta.label} HOLDER TO OPEN MIRROR (${stageNum}/5)`;
-    }
+    let hint = 'THE DISC';
+    if (this.hasDisc) hint = myColor === reqColor ? 'THE MIRROR' : `${reqMeta.shortLabel} OPENS THE MIRROR`;
     this.ui.setObjectiveHint(hint);
     this.ui.setAmmoDisplay(false, 0);
   }
 
   private enterHub(): void {
     this.audio.unlock();
+    this.leaveLevel();
     this.voice.clear();
     this.inTitle = false;
     this.activeArea = 'hub';
@@ -1916,17 +1881,23 @@ export class GameApp {
     this.input.requestPointerLock();
     this.ui.setPointerLockVisible(!this.input.isPointerLocked);
 
-    if (!this.hasDisc) {
-      this.voice.say({
-        id: 'hub_intro',
-        speaker: 'CONTROL',
-        text: 'Annex 093 is live. Take the disc from the pedestal and step into the glass.',
-      });
+    this.ui.setAmmoDisplay(false, 0);
+    this.photos.loadFilm();
+    if (!this.net.isOnline()) {
+      this.store.data.started = true;
+      this.store.save();
     }
+    this.hubScene.setStage(stageNum - 1, this.photos.photos);
+    window.setTimeout(() => {
+      if (this.activeArea !== 'hub' || this.inTitle) return;
+      this.voice.line(['hub_intro', 'hub_intro_2', 'hub_intro_3', 'hub_intro_4', 'hub_intro_5'][stageNum - 1] ?? 'hub_intro');
+      if (stageNum === 1) this.voice.line('hub_intro_tone');
+    }, 2200);
   }
 
   private enterBlueTest(crossingColor?: DiscColor): void {
     this.audio.unlock();
+    this.leaveLevel();
     this.voice.clear();
     this.inTitle = false;
     this.activeArea = 'blue';
@@ -1947,13 +1918,14 @@ export class GameApp {
     this.dropoutBlackTimer = 0;
     this.ui.setSpectatorBanner(null);
 
+    this.releaseScene(this.blueWorld.scene);
+    this.blueHall.reset();
     this.blueWorld = this.createBlueWorld();
-    this.greenWorld = this.createGreenWorld();
-    this.violetWorld = this.createVioletWorld();
     this.blueWorld.isNetworkClient = this.net.isOnline() && !this.net.isHost();
     const activeColor = crossingColor ?? this.net.lobby?.crossingColor ?? this.store.data.discColor;
     this.blueWorld.setCrossingTintColor(activeColor);
 
+    this.blueCues.clear();
     this.sawHoleCue = false;
     this.enteredConcreteCue = false;
     this.allDoorsDoneCue = false;
@@ -2044,16 +2016,39 @@ export class GameApp {
     this.audio.playOneShot('sfx_static_burst', { volume: 0.38, lowpassHz: 2200, maxDuration: 0.28 });
     setTimeout(() => {
       if (this.activeArea !== 'blue' || this.inTitle || this.blueWorld.returnPhaseActive) return;
-      this.voice.say({
-        id: 'blue_intro',
-        speaker: 'CONTROL',
-        text: 'Camera feed is live. Same blue plains—no landmarks. Follow the tether straight ahead.',
-      });
+      this.voice.line('blue_intro');
+      this.queueToneRule();
     }, 1050);
+  }
+
+  private startGreenLoops(): void {
+    this.audio.stopAllLoops(0.4);
+    this.audio.startLoop('green_wind', 'amb_wind', {
+      volume: 0.36,
+      category: 'ambience',
+      lowpassHz: 880,
+      fadeInSec: 1.4,
+    });
+    this.audio.startLoop('green_interior', 'music_basement', {
+      volume: 0.0001,
+      category: 'ambience',
+      lowpassHz: 220,
+      fadeInSec: 0.5,
+    });
+    this.audio.startLoop('green_rift', 'amb_mirror', {
+      volume: 0.16,
+      category: 'ambience',
+      lowpassHz: 800,
+      position: new THREE.Vector3(0, greenTerrainHeight(0, 28.4) + 1.45, 28.4),
+      refDistance: 2.5,
+      maxDistance: 16,
+      fadeInSec: 1.0,
+    });
   }
 
   private enterGreenTest(_crossingColor?: DiscColor): void {
     this.audio.unlock();
+    this.leaveLevel();
     this.voice.clear();
     this.inTitle = false;
     this.activeArea = 'green';
@@ -2081,6 +2076,7 @@ export class GameApp {
     this.greenWorld.reset();
     void this.greenWorld.load();
 
+    this.blueCues.clear();
     this.greenSawClothesCue = false;
     this.greenEnteredCellarCue = false;
     this.greenSilentStairsCue = false;
@@ -2118,28 +2114,7 @@ export class GameApp {
       this.greenWorld.applySnapshot(snap);
     }
 
-    this.audio.stopAllLoops(0.4);
-    this.audio.startLoop('green_wind', 'amb_wind', {
-      volume: 0.36,
-      category: 'ambience',
-      lowpassHz: 880,
-      fadeInSec: 1.4,
-    });
-    this.audio.startLoop('green_interior', 'music_basement', {
-      volume: 0.0001,
-      category: 'ambience',
-      lowpassHz: 220,
-      fadeInSec: 0.5,
-    });
-    this.audio.startLoop('green_rift', 'amb_mirror', {
-      volume: 0.16,
-      category: 'ambience',
-      lowpassHz: 800,
-      position: new THREE.Vector3(0, greenTerrainHeight(0, 28.4) + 1.45, 28.4),
-      refDistance: 2.5,
-      maxDistance: 16,
-      fadeInSec: 1.0,
-    });
+    this.startGreenLoops();
 
     this.ui.showPlaying();
     this.ui.setTapeLabel('SCP-093 // GREEN TEST · 1974');
@@ -2150,11 +2125,7 @@ export class GameApp {
     this.audio.playOneShot('sfx_static_burst', { volume: 0.38, lowpassHz: 2200, maxDuration: 0.28 });
     setTimeout(() => {
       if (this.activeArea !== 'green' || this.inTitle) return;
-      this.voice.say({
-        id: 'green_intro',
-        speaker: 'CONTROL',
-        text: 'Camera feed is active. Same farmland—green tinge over everything. Relax your breathing and walk the perimeter of that two-story farmhouse to your right.',
-      });
+      this.voice.line('green_intro');
     }, 1050);
   }
 
@@ -2185,11 +2156,7 @@ export class GameApp {
       onDone = () => {
         this.greenWorld.bunkerEntered = true;
         this.underground = true;
-        this.voice.say({
-          id: 'green_bunker_bottom',
-          speaker: 'CONTROL',
-          text: 'Fifty-three meters of cable out. Looks like a family shelter—three bunks. Sweep the bunker and recover any documents into your Field Kit.',
-        });
+        this.voice.line('green_bunker_bottom');
       };
     } else if (targetZone === 'cellar' && this.greenZone === 'bunker') {
       // Climbing UP the 11m white concrete shaft centered cleanly inside the hatch opening (NEVER through the floor!)
@@ -2214,21 +2181,7 @@ export class GameApp {
           if (this.activeArea !== 'green') return;
           this.audio.playSubDrop(0.75, 1.8);
           this.audio.playWetDrag(0.42, 1.4);
-          this.voice.saySequence(
-            [
-              {
-                id: 'green_hear_that_subj',
-                speaker: 'SUBJECT',
-                text: 'Wait—freeze. Control, are you hearing that outside?!',
-              },
-              {
-                id: 'green_hear_that_ctrl',
-                speaker: 'CONTROL',
-                text: 'Negative, no audio on our end. Approach the cellar shelter steps slowly and peek outside.',
-              },
-            ],
-            true
-          );
+          this.voice.line(['green_hear_that_subj', 'green_hear_that_ctrl'], true);
         }, 1250);
       };
     } else if (targetZone === 'house1') {
@@ -2242,11 +2195,7 @@ export class GameApp {
       duration = 2.6;
       onDone = () => {
         this.underground = false;
-        this.voice.say({
-          id: 'green_kitchen_enter',
-          speaker: 'CONTROL',
-          text: 'First floor kitchen. Heavy layer of dust on everything. Do not leave the house—check the living area adjacent to the kitchen.',
-        });
+        this.voice.line('green_kitchen_enter');
       };
     } else {
       // Climbing DOWN from 1F Kitchen floor hatch back into the Cellar
@@ -2363,12 +2312,12 @@ export class GameApp {
     const tMove = THREE.MathUtils.clamp(sc.elapsed / 0.55, 0, 1);
     const ease = tMove * tMove * (3 - 2 * tMove);
     this.playerPos.lerpVectors(sc.startPos, sc.footPos, ease);
-    // Force player to stare STRAIGHT UP the bright white concrete shaft at the clawed horror gripping the rim!
+    // Angle each player smoothly from their distinct spot straight up at the horror gripping the shaft rim!
     let sy = sc.startYaw;
-    while (sy > Math.PI) sy -= Math.PI * 2;
-    while (sy < -Math.PI) sy += Math.PI * 2;
-    this.yaw = THREE.MathUtils.lerp(sy, 0, ease);
-    this.pitch = THREE.MathUtils.lerp(sc.startPitch, 1.34, ease);
+    while (sy - sc.targetYaw > Math.PI) sy -= Math.PI * 2;
+    while (sy - sc.targetYaw < -Math.PI) sy += Math.PI * 2;
+    this.yaw = THREE.MathUtils.lerp(sy, sc.targetYaw, ease);
+    this.pitch = THREE.MathUtils.lerp(sc.startPitch, sc.targetPitch, ease);
     this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, 0, dt * 8);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.008);
     if (sc.elapsed >= sc.duration) {
@@ -2384,15 +2333,32 @@ export class GameApp {
     this.audio.playOneShot('sfx_static_burst', { volume: 0.9, lowpassHz: 2400, maxDuration: 0.5 });
     this.dropoutBlackTimer = 0.35;
     this.voice.clear();
-    this.audio.stopAllLoops(0.45);
-    this.input.exitPointerLock();
-    this.input.clearMouseDelta();
-    this.ui.setAmmoDisplay(false, 0);
-    this.ui.showGreenTestKilled(this.greenWorld.uncleanShotsHit);
+
+    if (this.net.isOnline()) {
+      if (this.net.isHost()) {
+        this.net.hostMarkPlayerKilled(this.net.myId);
+      }
+      const remaining = this.getAliveUnextractedPeerIds();
+      if (remaining.length > 0) {
+        this.enterSpectatorMode('dead');
+        this.ui.showToast('YOU ARE WATCHING THEM NOW', 3.6);
+        return;
+      }
+      this.checkMultiplayerRoundEnd();
+      return;
+    }
+
+    this.pending = () => this.enterInside();
   }
 
   private updateGreenStoryTriggers(dt: number): void {
     if (this.activeArea !== 'green' || this.greenLadderSeq) return;
+
+    if (this.greenZone === 'exterior' && !this.greenWorld.hatchClosedAfterBunker) {
+      this.greenHush = this.voice.busy ? 0 : this.greenHush + dt;
+      if (this.playerPos.z < 14 && this.greenHush > 4) this.sayOnce('green_walk_1');
+      if (this.greenWorld.scarecrowTurned && this.greenHush > 1.2) this.sayOnce('green_scarecrow');
+    }
 
     // 1. Seeing torn shelter door, children's bikes & boy's clothes descending cellar steps
     if (
@@ -2403,24 +2369,13 @@ export class GameApp {
       this.playerPos.z < 1.2
     ) {
       this.greenSawClothesCue = true;
-      this.voice.say(
-        {
-          id: 'green_shelter_clothes',
-          speaker: 'CONTROL',
-          text: 'Easy—calm down. We have never seen this place either. Take a breath, then head down those shelter stairs into the cellar.',
-        },
-        true
-      );
+      this.voice.line('green_shelter_clothes', true);
     }
 
     // 2. Reaching bottom of cellar stairs
     if (!this.greenEnteredCellarCue && this.greenZone === 'cellar' && this.playerPos.z < -7.5) {
       this.greenEnteredCellarCue = true;
-      this.voice.say({
-        id: 'green_cellar_enter',
-        speaker: 'CONTROL',
-        text: 'Cellar looks abandoned for years—no footprints in the dust. Check that metal bulkhead hatch set into the clay dirt on the floor.',
-      });
+      this.voice.line('green_cellar_enter');
     }
 
     // 3. Rhythmic distant dragging rumbles during the Crawling Torso Unclean stealth sequence
@@ -2436,21 +2391,13 @@ export class GameApp {
     // 4. Silent wooden staircase remark
     if (!this.greenSilentStairsCue && this.greenOnSilentStairs && this.playerPos.y > 1.2) {
       this.greenSilentStairsCue = true;
-      this.voice.say({
-        id: 'green_silent_stairs',
-        speaker: 'CONTROL',
-        text: 'Wait—not a single creak on those old wooden stairs. Proceed carefully up to the hallway.',
-      });
+      this.voice.line('green_silent_stairs');
     }
 
     // 5. Reaching top of 2nd floor hallway
     if (!this.greenUpstairsHallCue && this.greenZone === 'house2' && this.playerPos.z > -15.5) {
       this.greenUpstairsHallCue = true;
-      this.voice.say({
-        id: 'green_hallway_top',
-        speaker: 'CONTROL',
-        text: 'Two doors off the hall, dumbwaiter inlaid at the far end. Check the door on your left first.',
-      });
+      this.voice.line('green_hallway_top');
     }
   }
 
@@ -2500,7 +2447,23 @@ export class GameApp {
       : `TETHER ${String(tetherMeters).padStart(3, '0')}m`;
     this.ui.setCableReadout(cableText, warn, warn ? undefined : '#78d993');
     this.ui.setObjectiveHint(this.greenWorld.getCurrentObjectiveHint(this.greenZone));
-    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.pistolDrawn, this.fpRig.ammo, 5);
+    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.pistolDrawn, this.fpRig.ammo, this.fpRig.maxAmmo);
+  }
+
+  /**
+   * Distinct cabin seats inside Violet's immaculate 4th car so multiplayer teammates sit side-by-side
+   * (driver, front passenger, rear-left, rear-right, rear-center) instead of overlapping in one spot!
+   */
+  private getVioletCleanCarSeat(slot: number): { pos: THREE.Vector3; yaw: number } {
+    const seats: Array<{ pos: [number, number, number]; yaw: number }> = [
+      { pos: [3.76, -0.14, -4.68], yaw: -0.38 }, // Slot 1: front-left driver seat
+      { pos: [4.62, -0.14, -4.68], yaw: 0.38 },  // Slot 2: front-right passenger seat
+      { pos: [3.78, -0.14, -3.96], yaw: -0.22 }, // Slot 3: rear-left seat
+      { pos: [4.60, -0.14, -3.96], yaw: 0.22 },  // Slot 4: rear-right seat
+      { pos: [4.19, -0.14, -3.88], yaw: 0.0 },   // Slot 5: rear-center seat
+    ];
+    const s = seats[Math.max(0, (slot - 1) % seats.length)];
+    return { pos: new THREE.Vector3(...s.pos), yaw: s.yaw };
   }
 
   private createVioletWorld(): VioletTestWorld {
@@ -2509,85 +2472,48 @@ export class GameApp {
         this.audio.playOneShot('sfx_cough', { volume: 0.72, rate: 0.96 });
         this.audio.playWetDrag(0.32, 0.75);
         this.glitchLevel = Math.max(this.glitchLevel, 0.22);
-        this.ui.showToast('INTERIOR PACKED SOLID WITH STRANGE BROWN MATTER', 3.4);
-        this.voice.say(
-          {
-            id: 'violet_dirty_car_wipe',
-            speaker: 'CONTROL',
-            text: 'Copy—nothing visible inside except that brown matter. Check the remaining vehicles, especially the newer one across the street.',
-          },
-          true
-        );
+        this.voice.line('violet_dirty_car_wipe', true);
       },
       onInspectDirtyCar: (num) => {
         this.audio.playOneShot('sfx_cough', { volume: 0.58, rate: 1.04 });
-        this.ui.showToast(`VEHICLE #${num} · SAME FOUL BROWN MATTER INSIDE`, 2.8);
       },
       onEnterCleanCar: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 0.9 });
         this.audio.playOneShot('sfx_slam', { volume: 0.65, rate: 1.05, lowpassHz: 950, maxDuration: 0.45 });
-        this.playerPos.set(3.92, -0.14, -4.55);
-        this.yaw = -0.45;
+        const slot = this.net.getMyPlayerInfo()?.slot ?? 1;
+        const seat = this.getVioletCleanCarSeat(slot);
+        this.playerPos.copy(seat.pos);
+        this.yaw = seat.yaw;
         this.pitch = -0.06;
-        this.voice.say(
-          {
-            id: 'violet_car_chastise',
-            speaker: 'CONTROL',
-            text: 'Get out of there—your lifeline is only a steel cable. The door will not sever it, but we cannot recover a subject in motion.',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('violet_car_chastise', true);
       },
       onInspectDashboard: () => {
         this.audio.playTouchKeyBeep(false);
-        this.ui.showToast('NO STEERING WHEEL · NO IGNITION · 4 BLANK GPS SCREENS', 3.8);
-        this.voice.say(
-          {
-            id: 'violet_car_dash',
-            speaker: 'CONTROL',
-            text: 'Zero recognizable controls... stay inside the vehicle. This city is too large for a tethered solo test—dispatching a four-man armed escort team through the mirror now.',
-          },
-          true
-        );
+        this.voice.line('violet_car_dash', true);
       },
       onEscortArrived: () => {
         this.audio.playOneShot('sfx_static_burst', { volume: 0.46, lowpassHz: 2200, maxDuration: 0.35 });
         this.glitchLevel = Math.max(this.glitchLevel, 0.32);
-        this.ui.showToast('4-PERSON ARMED ESCORT ARRIVED · WIRELESS RECEIVER SET AT MIRROR', 4.2);
-        this.voice.say(
-          {
-            id: 'violet_escort_arrived',
-            speaker: 'CONTROL',
-            text: 'Escort team is on street level and receiver beacon is active. Step out of the car, remove your harness, and transfer to the wireless feed.',
-          },
-          true
-        );
+        this.voice.line('violet_escort_here', true);
       },
       onExitCleanCarWireless: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.56, rate: 1.0 });
         this.audio.playOneShot('sfx_static_burst', { volume: 0.62, lowpassHz: 2400, maxDuration: 0.42 });
         this.glitchLevel = Math.max(this.glitchLevel, 0.58);
-        this.playerPos.set(2.45, 0.0, -4.4);
+        const slot = this.net.getMyPlayerInfo()?.slot ?? 1;
+        this.playerPos.set(2.45 - (slot - 1) * 0.55, 0.0, -4.4 + (slot % 2) * 0.65);
         this.yaw = 0.0;
         this.pitch = 0.0;
         this.ui.setTapeLabel('SCP-093 // WIRELESS RX · ESCORT-1');
-        this.ui.showToast('HARNESS RECOVERED · SWITCHED TO WIRELESS VIDEO FEED', 3.6);
-        this.voice.say(
-          {
-            id: 'violet_enter_xea',
-            speaker: 'CONTROL',
-            text: 'Wireless video online—expect heavier interference. Proceed with the escort team into the nearest building: X.E.A. Research Partners Inc.',
-          },
-          true
-        );
+        this.voice.line('violet_enter_xea', true);
+        window.setTimeout(() => {
+          if (this.activeArea === 'violet' && this.violetWorld.currentFloor === 1) this.voice.line('violet_count');
+        }, 17000);
       },
       onOpenLobbyPC: () => {
         if (this.spectating || this.activeArea !== 'violet') return;
         this.audio.playFaithfulOSChime();
-        this.input.exitPointerLock();
-        this.input.clearMouseDelta();
-        this.ui.showFaithfulOSLoginModal(
+        this.ui.showLobbyTerminal(
           () => {
             this.audio.playOneShot('sfx_switch', { volume: 0.55, rate: 0.6 });
             this.glitchLevel = Math.max(this.glitchLevel, 0.3);
@@ -2596,72 +2522,64 @@ export class GameApp {
             } else {
               this.violetWorld.applyAction('lobby_pc_lockout');
             }
-            this.ui.showToast('FAITHFUL OS LOCKED OUT & POWERED DOWN (NO TOWER FOUND)', 3.6);
-            this.voice.say({
-              id: 'violet_lobby_pc_dead',
-              speaker: 'CONTROL',
-              text: 'Terminal powered down with no tower or power button. Move past the desk to the elevators—take the functional shaft to the highest floor for a lay of the city.',
-            });
+            this.voice.line('violet_lobby_pc_dead');
           },
           (err) => this.audio.playTouchKeyBeep(err)
         );
+        this.input.exitPointerLock();
+        this.input.clearMouseDelta();
       },
       onInspectBrokenElevator: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.4, rate: 0.72, maxDuration: 0.9 });
-        this.ui.showToast('LEFT ELEVATOR BROKEN · EMPTY PLUNGING SHAFT', 3.0);
       },
       onOpenElevatorKeypad: () => {
         if (this.spectating || this.violetElevSeq || this.activeArea !== 'violet') return;
         this.audio.playTouchKeyBeep(false);
-        this.input.exitPointerLock();
-        this.input.clearMouseDelta();
         const canReturnGround = this.violetWorld.watchersPanicDone;
         this.ui.showElevatorKeypadModal({
           currentFloor: this.violetWorld.currentFloor,
           floor74Lit: this.violetWorld.f114Btn74Lit,
           canReturnGround,
           onSelectFloor: (floor) => {
-            this.startVioletElevator(floor);
+            const act: VioletActionType =
+              floor === 114
+                ? 'elevator_board_114'
+                : floor === 74
+                  ? 'elevator_board_74'
+                  : 'elevator_board_ground';
+            if (this.net.isOnline()) {
+              this.net.sendVioletAction({ action: act });
+            } else {
+              this.violetWorld.applyAction(act);
+            }
           },
           onTouchBeep: (err) => this.audio.playTouchKeyBeep(err),
         });
+        this.input.exitPointerLock();
+        this.input.clearMouseDelta();
+      },
+      onStartElevatorBoarding: (destFloor) => {
+        this.startVioletElevator(destFloor);
       },
       onInspectF114TV: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.35, rate: 0.75 });
-        this.ui.showToast('60"+ WIDE-SCREEN LCD TV · NO POWER', 3.0);
       },
       onViewF114South: () => {
         this.audio.playSubDrop(0.55, 1.3);
-        this.ui.showToast('DOWNTOWN SKYLINE: BROWN GEL SPLASHED ON TOWERS & SHATTERED FLOORS', 4.4);
-        this.voice.say(
-          {
-            id: 'violet_f114_south',
-            speaker: 'CONTROL',
-            text: 'Look at that brown growth splashed across the opposite buildings—seeping out of shattered floors. Escort-3 is calling you to the windows on the other side of the lounge.',
-          },
-          true
-        );
+        this.voice.line('violet_f114_south', true);
       },
       onViewF114North: () => {
         this.audio.playWetDrag(0.45, 1.4);
         this.audio.playSubDrop(0.75, 1.8);
         this.glitchLevel = Math.max(this.glitchLevel, 0.34);
-        this.ui.showToast('NORTH EXPRESSWAY: MASSIVE HALF-BODY HUMANOID DRAGGING ITSELF ALONG HIGHWAY', 4.8);
+        this.voice.line('violet_f114_north');
       },
       onF114Button74Lit: () => {
-        this.voice.say(
-          {
-            id: 'violet_f114_btn74',
-            speaker: 'CONTROL',
-            text: 'Another giant torso on the encircling expressway... Wait—return to the elevator. Floor 74 is already activated. Nobody pressed it. Proceed to 74.',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('violet_f114_btn74', true);
       },
       onInspectSignInSheet: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.25 });
-        this.ui.showToast('CLINIC SIGN-IN SHEET · ALL DATES CARRY THE YEAR 1953', 3.6);
+        this.ui.showToast('EVERY DATE ON THE SHEET IS 1953', 3.2);
       },
       onOpenF74PC: () => {
         if (this.spectating || this.activeArea !== 'violet') return;
@@ -2671,55 +2589,42 @@ export class GameApp {
         } else {
           this.violetWorld.applyAction('inspect_f74_pc');
         }
+        this.ui.showTerminal('DR. BORISIZKI', F74_LEDGER);
         this.input.exitPointerLock();
         this.input.clearMouseDelta();
-        this.ui.showFaithfulOSDesktopModal((err) => this.audio.playTouchKeyBeep(err));
       },
       onInspectNotepad: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.28 });
-        this.ui.showToast('NOTEPAD: "FROM THE DESK OF DR. BORISIZKI, BLESSED PURIFICATIONIST"', 3.8);
+        this.ui.showToast('"FROM THE DESK OF DR. BORISIZKI, BLESSED PURIFICATIONIST"', 3.8);
       },
       onOpenBorisizkiDoor: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.55, rate: 0.92, maxDuration: 0.95 });
-        this.voice.say({
-          id: 'violet_white_hall',
-          speaker: 'CONTROL',
-          text: 'Spotless white hallway—zero dust. Check the examination rooms, then have the escort team breach that key-coded door at the far end with C4.',
-        });
+        this.voice.line('violet_white_hall');
       },
       onInspectEmptyMedCab: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.35, rate: 1.05 });
-        this.ui.showToast('ALL MEDICINE CABINETS ARE COMPLETELY EMPTY', 3.0);
       },
       onDetonateC4: () => {
         this.audio.playC4Detonation();
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.055);
         this.flashLevel = 0.85;
         this.glitchLevel = Math.max(this.glitchLevel, 0.65);
-        this.ui.showToast('C4 DETONATED · KEY-CODED DOOR BREACHED', 3.4);
-        this.voice.say(
-          {
-            id: 'violet_chamber_open',
-            speaker: 'CONTROL',
-            text: 'Door is blown. Six large containment capsules inside—two broken, three still occupied. Move closer and zoom in on the patient charts mounted to the front.',
-          },
-          true
-        );
+        this.voice.line('violet_chamber_open', true);
       },
       onInspectChartMcZirka: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.32 });
         if (!this.spectating && this.activeArea === 'violet') {
+          this.ui.showDocument(DOCUMENTS.violet_chart_mczirka);
           this.input.exitPointerLock();
           this.input.clearMouseDelta();
-          this.ui.showDocument(DOCUMENTS.violet_chart_mczirka);
         }
       },
       onInspectChartFarafan: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.32 });
         if (!this.spectating && this.activeArea === 'violet') {
+          this.ui.showDocument(DOCUMENTS.violet_chart_farafan);
           this.input.exitPointerLock();
           this.input.clearMouseDelta();
-          this.ui.showDocument(DOCUMENTS.violet_chart_farafan);
         }
       },
       onWatchersPanicStart: () => {
@@ -2728,40 +2633,21 @@ export class GameApp {
         this.audio.playOneShot('sfx_static_burst', { volume: 0.55, lowpassHz: 2100, maxDuration: 0.4 });
         this.glitchLevel = Math.max(this.glitchLevel, 0.68);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
-        this.ui.showToast('WATCHERS SURROUNDING YOU — ESCORT COMMANDER DENIES ANYTHING IS THERE', 4.4);
-        this.voice.say(
-          {
-            id: 'violet_watchers_panic',
-            speaker: 'CONTROL',
-            text: 'Hold your positions—wait! Escort reports the subject is alone in the corner, but our feed shows figures surrounding him. Escort-1, step forward and recover the subject.',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('violet_watchers_panic', true);
       },
       onWatchersEscortRescue: () => {
         this.audio.playOneShot('sfx_whisper', { volume: 0.45, rate: 0.92, maxDuration: 2.0 });
-        this.ui.showToast('THE FIGURES PART TO OPEN A PATHWAY FOR THE ESCORT AGENT', 3.6);
       },
       onWatchersPanicEnd: () => {
         this.audio.playSubDrop(0.55, 1.1);
-        this.ui.showToast('FIGURES CLOSE RANKS BEHIND YOU · STEADFASTLY STARING', 3.6);
-        this.voice.say(
-          {
-            id: 'violet_return_order',
-            speaker: 'CONTROL',
-            text: 'They closed ranks right behind you. We are terminating this test—grab that binder labeled "The Lord\'s Tears" from the reception desk and return to the ground floor immediately.',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('violet_return_order', true);
       },
       onTakeLordsTearsBinder: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.48, rate: 1.0 });
         if (!this.spectating && this.activeArea === 'violet') {
+          this.ui.showDocument(DOCUMENTS.violet_lords_tears_binder);
           this.input.exitPointerLock();
           this.input.clearMouseDelta();
-          this.ui.showDocument(DOCUMENTS.violet_lords_tears_binder);
         }
       },
       onExpresswayBellow: () => {
@@ -2771,22 +2657,13 @@ export class GameApp {
         this.glitchLevel = Math.max(this.glitchLevel, 0.72);
         this.fpRig.resetAmmo();
         this.fpRig.setPistolDrawn(true);
-        this.ui.showToast('TORSO ON RAISED EXPRESSWAY — SPRINT TO THE WIRELESS RECEIVER!', 4.6);
-        this.voice.say(
-          {
-            id: 'violet_expressway_bellow',
-            speaker: 'CONTROL',
-            text: 'Raised expressway—it sees the team! Move, head for the wireless receiver! Fire at its face if that arm drops onto the street!',
-            urgent: true,
-          },
-          true
-        );
+        this.voice.line('violet_expressway_bellow', true);
       },
       onUncleanCaughtPlayer: () => {
         this.finishLocalVioletKill();
       },
       onReturnTooEarly: () => {
-        this.ui.showToast('CONTROL: COMPLETE X.E.A. RECONNAISSANCE BEFORE RETURNING', 3.2);
+        this.voice.line('green_return_early', true);
       },
       onReturnThroughRift: () => {
         this.triggerVioletExtractionSequence();
@@ -2801,8 +2678,43 @@ export class GameApp {
     });
   }
 
+  private startVioletLoops(): void {
+    this.audio.stopAllLoops(0.4);
+    this.audio.startLoop('violet_wind', 'amb_wind', {
+      volume: 0.34,
+      category: 'ambience',
+      lowpassHz: 780,
+      fadeInSec: 1.4,
+    });
+    this.audio.startLoop('violet_drone', 'music_dyne', {
+      volume: 0.08,
+      category: 'music',
+      lowpassHz: 240,
+      fadeInSec: 2.0,
+    });
+    this.audio.startLoop('violet_fluor', 'amb_fluorescent', {
+      volume: 0.0,
+      category: 'ambience',
+      lowpassHz: 1100,
+      fadeInSec: 0.6,
+    });
+    this.audio.startLoop('violet_static', 'amb_static', {
+      volume: 0.0,
+      category: 'ambience',
+      lowpassHz: 1950,
+      fadeInSec: 0.6,
+    });
+    this.audio.startLoop('violet_rift', 'amb_mirror', {
+      volume: 0.24,
+      category: 'ambience',
+      position: new THREE.Vector3(0, 1.4, 15.2),
+      fadeInSec: 1.0,
+    });
+  }
+
   private enterVioletTest(_crossingColor?: DiscColor): void {
     this.audio.unlock();
+    this.leaveLevel();
     this.voice.clear();
     this.inTitle = false;
     this.activeArea = 'violet';
@@ -2813,6 +2725,7 @@ export class GameApp {
     this.greenShaftScareSeq = null;
     this.climbRollOffset = 0;
     this.violetElevSeq = null;
+    this.violetWorld.setElevatorBoarding(null);
     this.violetEpilogueSeq = null;
     this.mirrorPlaceSeq = null;
     this.remoteMirrorSeq = null;
@@ -2829,6 +2742,9 @@ export class GameApp {
     this.violetStinkCoughCooldown = 0;
     this.ui.setSpectatorBanner(null);
 
+    this.releaseScene(this.violetWorld.scene);
+    this.wetFeet.reset();
+    this.thirteenth.reset();
     this.violetWorld = this.createVioletWorld();
     this.violetWorld.isNetworkClient = this.net.isOnline() && !this.net.isHost();
     const otherHumans = Math.max(0, (this.net.lobby?.players.length ?? 1) - 1);
@@ -2862,140 +2778,193 @@ export class GameApp {
       this.violetWorld.applySnapshot(snap);
     }
 
-    this.audio.stopAllLoops(0.4);
-    this.audio.startLoop('violet_wind', 'amb_wind', {
-      volume: 0.34,
-      category: 'ambience',
-      lowpassHz: 780,
-      fadeInSec: 1.4,
-    });
-    this.audio.startLoop('violet_drone', 'music_dyne', {
-      volume: 0.08,
-      category: 'music',
-      lowpassHz: 240,
-      fadeInSec: 2.0,
-    });
-    this.audio.startLoop('violet_fluor', 'amb_fluorescent', {
-      volume: 0.0,
-      category: 'ambience',
-      lowpassHz: 1100,
-      fadeInSec: 0.6,
-    });
-    this.audio.startLoop('violet_static', 'amb_static', {
-      volume: 0.0,
-      category: 'ambience',
-      lowpassHz: 1950,
-      fadeInSec: 0.6,
-    });
-    this.audio.startLoop('violet_rift', 'amb_mirror', {
-      volume: 0.24,
-      category: 'ambience',
-      position: new THREE.Vector3(0, 1.4, 15.2),
-      fadeInSec: 1.0,
-    });
+    this.startVioletLoops();
 
     this.ui.showPlaying();
     this.ui.setTapeLabel('SCP-093 // VIOLET TEST · TETHER CH-03');
     this.input.requestPointerLock();
     this.ui.setPointerLockVisible(!this.input.isPointerLocked);
 
-    this.voice.say({
-      id: 'violet_intro',
-      speaker: 'CONTROL',
-      text: 'Camera feed is live—modern downtown district, mostly bare streets. Examine those streamlined vehicles ahead along the avenue.',
-    });
+    this.voice.line('violet_intro');
+  }
+
+  private collectVioletPlayers(): VioletPlayerRef[] {
+    const list: VioletPlayerRef[] = [];
+    if (!this.localDead && !this.localExtracted && !this.spectating) {
+      list.push({
+        id: this.net.myId || 'local',
+        slot: this.net.getMyPlayerInfo()?.slot ?? 1,
+        pos: this.playerPos.clone(),
+      });
+    }
+    if (this.net.isOnline()) {
+      for (const av of this.remoteAvatars.values()) {
+        if (!av.alive || av.extracted || av.currentArea !== 'violet') continue;
+        list.push({
+          id: av.peerId,
+          slot: av.slot,
+          pos: av.currentPos.clone(),
+        });
+      }
+    }
+    list.sort((a, b) => a.slot - b.slot);
+    return list;
   }
 
   private startVioletElevator(targetFloor: 1 | 114 | 74): void {
     const fromFloor = this.violetWorld.currentFloor;
-    if (fromFloor === targetFloor) return;
-    this.audio.playOneShot('sfx_clasp', { volume: 0.55, rate: 0.85 });
-    this.audio.playElevatorCue('missing_floor_drag');
-    const duration = targetFloor === 114 ? 8.8 : targetFloor === 74 ? 5.6 : 6.2;
+    if (fromFloor === targetFloor || this.violetElevSeq) return;
+    this.audio.playElevatorCue('ding');
+    this.audio.playOneShot('sfx_creak', { volume: 0.42, rate: 1.05, maxDuration: 0.65 });
+    const duration = targetFloor === 114 ? 8.4 : targetFloor === 74 ? 5.6 : fromFloor === 74 ? THIRTEEN_RIDE : 6.0;
+    this.violetWorld.setElevatorDoorsTarget(fromFloor, 1);
+    this.violetWorld.setElevatorBoarding(fromFloor);
     this.violetElevSeq = {
+      phase: 'boarding',
       fromFloor,
       toFloor: targetFloor,
       elapsed: 0,
+      phaseElapsed: 0,
+      allPlayersInElapsed: 0,
       duration,
       currentDisplayFloor: fromFloor,
       passed13: false,
       passed113: false,
+      cabOffsetX: 0,
+      cabOffsetZ: 0,
     };
-    this.ui.showToast(`ELEVATOR IN TRANSIT → FLOOR ${targetFloor}`, 2.6);
   }
 
   private updateVioletElevator(dt: number): void {
     const seq = this.violetElevSeq;
     if (!seq) return;
-    seq.elapsed += dt;
-    const t = THREE.MathUtils.clamp(seq.elapsed / seq.duration, 0, 1);
+    seq.phaseElapsed += dt;
 
-    // Non-linear ride curve: lingers noticeably while passing missing floors 13 and 113!
-    let rawFloor = Math.round(THREE.MathUtils.lerp(seq.fromFloor, seq.toFloor, t));
-    if (rawFloor === 13) rawFloor = seq.toFloor > seq.fromFloor ? 12 : 14;
-    if (rawFloor === 113) rawFloor = seq.toFloor > seq.fromFloor ? 112 : 114;
-    seq.currentDisplayFloor = rawFloor;
+    if (seq.phase === 'boarding') {
+      const cab = this.violetWorld.getElevatorCabInfo(seq.fromFloor);
+      const players = this.collectVioletPlayers().filter((p) => Math.abs(p.pos.y - cab.floorY) < 4.5);
+      const playersInside = players.filter((p) => this.violetWorld.isInsideElevatorCab(p.pos, seq.fromFloor, 0.12));
+      const esc = this.violetWorld.getEscortsInsideElevatorCount(seq.fromFloor);
 
-    if (seq.toFloor === 114 && !seq.passed13 && t > 0.14) {
-      seq.passed13 = true;
-      this.audio.playElevatorCue('missing_floor_drag');
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.008);
-      this.ui.showToast('ELEVATOR SLOWS PASSING MISSING FLOOR 13...', 2.4);
+      const allPlayersIn = players.length > 0 && playersInside.length >= players.length;
+      const allEscortsIn = esc.inside >= esc.total;
+
+      if (allPlayersIn) {
+        seq.allPlayersInElapsed += dt;
+      } else {
+        seq.allPlayersInElapsed = 0;
+      }
+
+      if (allPlayersIn && (allEscortsIn || seq.allPlayersInElapsed >= 3.6)) {
+        if (!allEscortsIn) {
+          this.violetWorld.snapActiveEscortsIntoCab(seq.fromFloor);
+        }
+        // Preserve each player's personal spot inside the cab so teammates never stack on arrival!
+        seq.cabOffsetX = THREE.MathUtils.clamp(this.playerPos.x - cab.centerX, -0.72, 0.72);
+        seq.cabOffsetZ = THREE.MathUtils.clamp(this.playerPos.z - cab.centerZ, -0.78, 0.78);
+        seq.phase = 'closing';
+        seq.phaseElapsed = 0;
+        this.violetWorld.setElevatorDoorsTarget(seq.fromFloor, 0);
+        this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 0.85 });
+      }
+      return;
     }
-    if (seq.toFloor === 114 && !seq.passed113 && t > 0.82) {
-      seq.passed113 = true;
-      this.audio.playElevatorCue('missing_floor_drag');
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.009);
-      this.ui.showToast('ELEVATOR SLOWS PASSING MISSING FLOOR 113...', 2.4);
+
+    if (seq.phase === 'closing') {
+      const cab = this.violetWorld.getElevatorCabInfo(seq.fromFloor);
+      // Softly keep player inside the closed cab while doors slide shut
+      this.playerPos.x = THREE.MathUtils.lerp(this.playerPos.x, cab.centerX + seq.cabOffsetX, dt * 6);
+      this.playerPos.z = THREE.MathUtils.lerp(this.playerPos.z, cab.centerZ + seq.cabOffsetZ, dt * 6);
+      this.playerPos.y = cab.floorY;
+      if (seq.phaseElapsed >= 1.05) {
+        seq.phase = 'transit';
+        seq.phaseElapsed = 0;
+        seq.elapsed = 0;
+        this.audio.playOneShot('sfx_slam', { volume: 0.42, rate: 0.78, lowpassHz: 700, maxDuration: 0.35 });
+        this.audio.playElevatorCue('missing_floor_drag');
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.008);
+      }
+      return;
     }
 
-    this.shakeIntensity = Math.max(this.shakeIntensity, 0.003);
+    if (seq.phase === 'transit') {
+      seq.elapsed += dt;
+      const t = THREE.MathUtils.clamp(seq.elapsed / seq.duration, 0, 1);
 
-    if (t >= 1) {
-      const dest = seq.toFloor;
+      // Keep player centered in the sealed cab during ascent/descent with realistic rumble
+      const fromCab = this.violetWorld.getElevatorCabInfo(seq.fromFloor);
+      this.playerPos.set(fromCab.centerX + seq.cabOffsetX, fromCab.floorY, fromCab.centerZ + seq.cabOffsetZ);
+
+      // Non-linear ride curve: lingers noticeably while passing missing floors 13 and 113!
+      let rawFloor = Math.round(THREE.MathUtils.lerp(seq.fromFloor, seq.toFloor, t));
+      if (rawFloor === 13) rawFloor = seq.toFloor > seq.fromFloor ? 12 : 14;
+      if (rawFloor === 113) rawFloor = seq.toFloor > seq.fromFloor ? 112 : 114;
+      seq.currentDisplayFloor = rawFloor;
+      if (seq.fromFloor === 74 && seq.toFloor === 1) {
+        seq.currentDisplayFloor = this.thirteenth.update(seq.elapsed, dt, this.clock.elapsedTime, this.violetWorld, this.camera);
+      }
+
+      if (seq.toFloor === 114 && !seq.passed13 && t > 0.14) {
+        seq.passed13 = true;
+        this.voice.line('violet_elevator_13');
+        this.horror.holdBreath(6);
+        this.audio.playElevatorCue('missing_floor_drag');
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.009);
+      }
+      if (seq.toFloor === 114 && !seq.passed113 && t > 0.82) {
+        seq.passed113 = true;
+        this.audio.playElevatorCue('missing_floor_drag');
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.01);
+      }
+
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.0032);
+
+      if (t >= 1) {
+        const dest = seq.toFloor;
+        this.audio.playElevatorCue('ding');
+        this.audio.playOneShot('sfx_creak', { volume: 0.44, rate: 1.12, maxDuration: 0.7 });
+
+        const act: VioletActionType =
+          dest === 114 ? 'elevator_go_114' : dest === 74 ? 'elevator_go_74' : 'elevator_go_ground';
+        if (!this.net.isOnline() || this.net.isHost()) {
+          if (this.net.isOnline()) {
+            this.net.sendVioletAction({ action: act });
+          } else {
+            this.violetWorld.applyAction(act);
+          }
+        } else {
+          this.violetWorld.applyAction(act);
+        }
+
+        // Move player seamlessly into the identical cab spot on the destination floor & open the doors!
+        const destCab = this.violetWorld.getElevatorCabInfo(dest);
+        const flipZ = (seq.fromFloor === 74) !== (dest === 74) ? -1 : 1;
+        this.playerPos.set(
+          destCab.centerX + seq.cabOffsetX,
+          destCab.floorY,
+          destCab.centerZ + seq.cabOffsetZ * flipZ
+        );
+        this.violetZone = dest === 114 ? 'floor114' : dest === 74 ? 'floor74' : 'lobby';
+        this.violetWorld.setElevatorDoorsTarget(dest, 1);
+        // Held in their places until the doors open
+        this.violetWorld.setElevatorBoarding(null);
+        seq.phase = 'opening';
+        seq.phaseElapsed = 0;
+
+        if (dest === 114) {
+          this.voice.line('violet_f114_arrive');
+        } else if (dest === 74) {
+          this.voice.line('violet_f74_arrive');
+        } else {
+          this.voice.line('violet_ground_return');
+        }
+      }
+      return;
+    }
+
+    // phase === 'opening': doors slide open while players & guards step straight out!
+    if (seq.phaseElapsed >= 1.25) {
       this.violetElevSeq = null;
-      this.audio.playElevatorCue('ding');
-      this.audio.playOneShot('sfx_creak', { volume: 0.42, rate: 1.15, maxDuration: 0.65 });
-
-      const act: VioletActionType =
-        dest === 114 ? 'elevator_go_114' : dest === 74 ? 'elevator_go_74' : 'elevator_go_ground';
-      if (this.net.isOnline()) {
-        this.net.sendVioletAction({ action: act });
-      } else {
-        this.violetWorld.applyAction(act);
-      }
-
-      if (dest === 114) {
-        this.violetZone = 'floor114';
-        this.playerPos.set(3.0, VIOLET_F114_Y, -31.8);
-        this.yaw = Math.PI; // facing the dead 60" LCD TV & South skyline windows!
-        this.pitch = -0.02;
-        this.voice.say({
-          id: 'violet_f114_arrive',
-          speaker: 'CONTROL',
-          text: 'Floor 114—dusty lounge, dead sixty-inch screen straight ahead. Move to those open windows at the far end and angle the camera over the city.',
-        });
-      } else if (dest === 74) {
-        this.violetZone = 'floor74';
-        this.playerPos.set(3.0, VIOLET_F74_Y, -21.2);
-        this.yaw = 0.25;
-        this.pitch = -0.02;
-        this.voice.say({
-          id: 'violet_f74_arrive',
-          speaker: 'CONTROL',
-          text: 'Floor 74 looks like a doctor\'s waiting area. Check the reception desk, sign-in sheet, and that active Faithful OS desktop.',
-        });
-      } else {
-        this.violetZone = 'lobby';
-        this.playerPos.set(3.0, VIOLET_LOBBY_Y, -38.8);
-        this.yaw = Math.PI; // facing South toward the X.E.A. glass exit doors!
-        this.pitch = 0.0;
-        this.voice.say({
-          id: 'violet_ground_return',
-          speaker: 'CONTROL',
-          text: 'Back on the ground floor. Head straight out through the glass doors toward the wireless receiver.',
-        });
-      }
     }
   }
 
@@ -3043,16 +3012,10 @@ export class GameApp {
 
   private updateVioletHUD(): void {
     if (this.violetEpilogueSeq) {
-      this.ui.setTapeLabel('RECOVERED CAMERA // ESCORT-4 [K.I.A.]');
+      this.ui.setTapeLabel('ESCORT 4 // CAMERA RECOVERED');
       this.ui.setCameraStamp('PLAYBACK · +00:65');
       this.ui.setCableReadout('WIRELESS RX · SIGNAL DEGRADED', true);
-      this.ui.setObjectiveHint(
-        this.violetEpilogueSeq.elapsed < 5.2
-          ? 'ESCORT MEMBER ██████ FIRING AT DESCENDING ENTITY'
-          : this.violetEpilogueSeq.elapsed < 8.4
-            ? '[CAMERA FACE DOWN — 65 SECONDS OF DARKNESS]'
-            : 'ENTITY CRAWLING BACK ONTO RAISED EXPRESSWAY'
-      );
+      this.ui.setObjectiveHint(null);
       this.ui.setAmmoDisplay(false, 0);
       return;
     }
@@ -3064,12 +3027,35 @@ export class GameApp {
     this.ui.setCameraStamp(`REC ${hrs}:${mins}:${secs}`);
 
     if (this.violetElevSeq) {
-      this.ui.setCableReadout(
-        `X.E.A. ELEVATOR · FL ${String(this.violetElevSeq.currentDisplayFloor).padStart(3, '0')}`,
-        false,
-        '#c7a6f7'
-      );
-      this.ui.setObjectiveHint(`IN TRANSIT → FLOOR ${this.violetElevSeq.toFloor}`);
+      const seq = this.violetElevSeq;
+      if (seq.phase === 'boarding') {
+        const cab = this.violetWorld.getElevatorCabInfo(seq.fromFloor);
+        const players = this.collectVioletPlayers().filter((p) => Math.abs(p.pos.y - cab.floorY) < 4.5);
+        const pIn = players.filter((p) => this.violetWorld.isInsideElevatorCab(p.pos, seq.fromFloor, 0.12)).length;
+        const esc = this.violetWorld.getEscortsInsideElevatorCount(seq.fromFloor);
+        this.ui.setCableReadout(
+          `BOARDING ELEVATOR · FL ${String(seq.fromFloor).padStart(3, '0')} → ${String(seq.toFloor).padStart(3, '0')}`,
+          false,
+          '#c7a6f7'
+        );
+        this.ui.setObjectiveHint(
+          players.length > 1 ? `GET IN · ${pIn}/${players.length}` : pIn ? 'WAIT FOR THEM' : 'GET IN'
+        );
+      } else if (seq.phase === 'opening') {
+        this.ui.setCableReadout(
+          `ARRIVED · FL ${String(seq.toFloor).padStart(3, '0')}`,
+          false,
+          '#c7a6f7'
+        );
+        this.ui.setObjectiveHint(null);
+      } else {
+        this.ui.setCableReadout(
+          `X.E.A. ELEVATOR · FL ${String(seq.currentDisplayFloor).padStart(3, '0')}`,
+          false,
+          '#c7a6f7'
+        );
+        this.ui.setObjectiveHint(null);
+      }
       this.ui.setAmmoDisplay(false, 0);
       return;
     }
@@ -3083,7 +3069,7 @@ export class GameApp {
       this.ui.setCableReadout(`TETHER ${String(m).padStart(3, '0')}m`, false, '#c7a6f7');
     }
     this.ui.setObjectiveHint(this.violetWorld.getCurrentObjectiveHint());
-    this.ui.setAmmoDisplay(this.fpRig.pistolDrawn, this.fpRig.ammo);
+    this.ui.setAmmoDisplay(this.fpRig.pistolDrawn, this.fpRig.ammo, this.fpRig.maxAmmo);
   }
 
   private triggerVioletExtractionSequence(): void {
@@ -3100,7 +3086,7 @@ export class GameApp {
       this.net.sendVioletAction({ action: 'player_extracted' });
       const remaining = this.getAliveUnextractedPeerIds();
       if (remaining.length > 0) {
-        this.ui.showToast('YOU CROSSED BACK THROUGH THE MIRROR · MONITORING SQUAD', 4.0);
+        this.ui.showToast('YOU ARE OUT. THEY ARE NOT.', 4.0);
         this.enterSpectatorMode('extracted');
         return;
       }
@@ -3108,10 +3094,6 @@ export class GameApp {
       return;
     }
 
-    // Advance solo canon progression cleanly from Violet (stage 2) -> Yellow (stage 3)
-    if (this.soloCanonStageIndex < 3) {
-      this.soloCanonStageIndex = 3;
-    }
     // Play the canon 11.5-second recovered-camera found-footage epilogue of left-behind Escort-4!
     this.startVioletEpilogue();
   }
@@ -3128,7 +3110,6 @@ export class GameApp {
       shotsFired: 0,
       darkCutPlayed: false,
     };
-    this.ui.showToast('RECOVERED CAMERA FOOTAGE · ESCORT MEMBER ██████ [K.I.A.]', 4.2);
   }
 
   private updateVioletEpilogue(dt: number): void {
@@ -3177,12 +3158,7 @@ export class GameApp {
     if (seq.elapsed >= seq.duration) {
       this.violetEpilogueSeq = null;
       this.dropoutBlackTimer = 0;
-      this.audio.stopAllLoops(0.5);
-      this.input.exitPointerLock();
-      this.input.clearMouseDelta();
-      const chartsRead =
-        (this.violetWorld.chartMcZirkaRead ? 1 : 0) + (this.violetWorld.chartFarafanRead ? 1 : 0);
-      this.ui.showVioletTestComplete(this.violetWorld.binderTaken, chartsRead, this.violetWorld.uncleanShotsHit);
+      this.comeHome('violet');
     }
   }
 
@@ -3200,7 +3176,7 @@ export class GameApp {
       }
       const remaining = this.getAliveUnextractedPeerIds();
       if (remaining.length > 0) {
-        this.ui.showToast('ABSORBED BY EXPRESSWAY ENTITY · SPECTATING SURVIVORS', 4.0);
+        this.ui.showToast('YOU ARE WATCHING THEM NOW', 4.0);
         this.enterSpectatorMode('dead');
         return;
       }
@@ -3208,11 +3184,7 @@ export class GameApp {
       return;
     }
 
-    this.audio.stopAllLoops(0.45);
-    this.input.exitPointerLock();
-    this.input.clearMouseDelta();
-    this.ui.setAmmoDisplay(false, 0);
-    this.ui.showVioletTestKilled(this.violetWorld.uncleanShotsHit);
+    this.pending = () => this.enterInside();
   }
 
   private triggerGreenExtractionSequence(): void {
@@ -3230,19 +3202,12 @@ export class GameApp {
       const remainingRunners = this.getAliveUnextractedPeerIds();
       if (remainingRunners.length > 0) {
         this.enterSpectatorMode('extracted');
-        this.ui.showToast('EXTRACTED SAFELY · MONITORING REMAINING UNITS');
+        this.ui.showToast('YOU ARE OUT. THEY ARE NOT.');
       }
       return;
     }
 
-    this.soloCanonStageIndex = (this.soloCanonStageIndex + 1) % MAX_LOBBY_PLAYERS;
-    this.fadeTo(() => {
-      this.audio.stopAllLoops(0.6);
-      this.input.exitPointerLock();
-      this.input.clearMouseDelta();
-      this.ui.setAmmoDisplay(false, 0);
-      this.ui.showGreenTestComplete(this.greenWorld.diaryTaken, this.greenWorld.clippingsTaken);
-    });
+    this.comeHome('green');
   }
 
   private startShaft(direction: 'down' | 'up'): void {
@@ -3267,13 +3232,7 @@ export class GameApp {
     if (direction === 'up') {
       // Only speak during the involuntary cable surge — let the downward drop stay eerily quiet!
       this.audio.playSubDrop(0.85, 1.5);
-      this.voice.saySequence(
-        [
-          { id: 'blue_pullup_control', speaker: 'CONTROL', text: 'Wait—hundred-meter cable surge! Stop climbing. Why are you ascending?', urgent: true },
-          { id: 'blue_pullup_subject', speaker: 'SUBJECT', text: 'I am not climbing! The rope is pulling me up!', urgent: true },
-        ],
-        true
-      );
+      this.voice.line(['blue_pullup_control', 'blue_pullup_subject'], true);
     }
   }
 
@@ -3326,11 +3285,7 @@ export class GameApp {
       this.audio.playOneShot('sfx_step_thud', { volume: 0.54, rate: 0.82 });
 
       if (this.underground) {
-        this.voice.say({
-          id: 'blue_bottom',
-          speaker: 'CONTROL',
-          text: 'Hundred meters of cable out. Move down the dirt passage toward that light.',
-        });
+        this.voice.line('blue_bottom');
       } else {
         // Pure eerie wind silence as you emerge back onto the plains — follow the cable back!
         if (this.net.isOnline()) {
@@ -3339,46 +3294,54 @@ export class GameApp {
           this.blueWorld.activateReturnSurfaceState();
         }
         this.fpRig.setLanternOn(false);
+        this.horror.holdBreath(7);
+        window.setTimeout(() => {
+          if (this.activeArea === 'blue' && !this.sawBendCue) this.voice.line('blue_surface');
+        }, 2600);
       }
     }
+  }
+
+  private sayOnce(id: string): void {
+    if (this.blueCues.has(id)) return;
+    this.blueCues.add(id);
+    this.voice.line(id);
+  }
+
+  /** The one rule of the game. Nobody should be able to skip it by walking quickly. */
+  private queueToneRule(): void {
+    if (this.store.data.toldAboutTone) return;
+    this.store.data.toldAboutTone = true;
+    this.store.save();
+    this.voice.line('hub_intro_tone');
   }
 
   private updateCanonStoryTriggers(): void {
     if (this.activeArea !== 'blue' || this.shaftSeq) return;
 
+    // 0. The walk out. Long enough for the quiet to become a thing in itself.
+    if (!this.underground && !this.blueWorld.returnPhaseActive) {
+      if (this.playerPos.z < -36) this.sayOnce('blue_walk_1');
+      if (this.playerPos.z < -72) this.sayOnce('blue_walk_2');
+    }
+
     // 1. Reaching the crude hole
     if (!this.underground && !this.sawHoleCue && this.playerPos.z < BLUE_HOLE_Z + 8.0) {
       this.sawHoleCue = true;
-      this.voice.say({
-        id: 'blue_hole',
-        speaker: 'CONTROL',
-        text: 'There is a hole in the earth ahead. Step up to the edge and drop in on the pulley.',
-      });
+      this.voice.line('blue_hole');
     }
 
     // 2. Entering concrete corridor
     if (this.underground && !this.enteredConcreteCue && this.playerPos.z < BLUE_CORRIDOR_START_Z + 1.5) {
       this.enteredConcreteCue = true;
       this.audio.playOneShot('sfx_clasp', { volume: 0.32, rate: 1.25, maxDuration: 0.35 });
-      this.voice.say({
-        id: 'blue_corridor_all_doors',
-        speaker: 'CONTROL',
-        text: 'Concrete hall. Six side doors, and a seventh barricaded at the end. Check every single one before we pull you up.',
-      });
+      this.voice.line('blue_corridor_all_doors');
     }
 
     // 2b. Once every single bunker door has been explored, Control orders immediate return!
     if (this.underground && !this.allDoorsDoneCue && this.blueWorld.areAllBunkerDoorsExplored()) {
       this.allDoorsDoneCue = true;
-      this.voice.say(
-        {
-          id: 'blue_all_doors_done',
-          speaker: 'CONTROL',
-          text: 'Every door is logged. Get back down the dirt tunnel to the cable right now.',
-          urgent: true,
-        },
-        true
-      );
+      this.voice.line('blue_all_doors_done', true);
     }
 
     // 3. Returning down dirt tunnel -> ONLY pull up once EVERY bunker door has been explored!
@@ -3388,15 +3351,7 @@ export class GameApp {
         this.startShaft('up');
       } else if (this.enteredConcreteCue && this.earlyReturnWarnCooldown <= 0) {
         this.earlyReturnWarnCooldown = 10.0;
-        const missing = this.blueWorld.getMissingBunkerDoorLabels();
-        this.voice.say(
-          {
-            id: 'blue_doors_incomplete',
-            speaker: 'CONTROL',
-            text: `Hold on—we still have unchecked doors (${missing.join(', ')}). Explore every door in that corridor before we pull you up.`,
-          },
-          true
-        );
+        this.voice.line('blue_doors_incomplete', true);
       }
     }
 
@@ -3404,12 +3359,7 @@ export class GameApp {
     if (!this.underground && this.blueWorld.returnPhaseActive && !this.sawBendCue && this.playerPos.z > -60) {
       this.sawBendCue = true;
       this.glitchLevel = Math.max(this.glitchLevel, 0.42);
-      this.voice.say({
-        id: 'blue_bend',
-        speaker: 'CONTROL',
-        text: 'Hold on—the cable is bending ninety degrees into the grass. Turn around. Slowly.',
-        urgent: true,
-      });
+      this.voice.line('blue_bend');
     }
 
     // 5. Player turns back (-Z) -> 37 smooth achromatic Watchers + distant mist-shrouded watching Giant + wire TWANG!
@@ -3492,20 +3442,21 @@ export class GameApp {
     this.ui.setObjectiveHint(
       this.blueWorld.getCurrentObjectiveHint(this.spectating ? this.camera.position.y < -15 : this.underground)
     );
-    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.pistolDrawn, this.fpRig.ammo, 5);
+    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.pistolDrawn, this.fpRig.ammo, this.fpRig.maxAmmo);
   }
 
   private openPause(): void {
+    this.pauseOpenedAt = performance.now();
+    this.ui.showPause(this.activeArea !== 'hub', this.net.lobby, this.net.myId, this.net.isHost());
     this.input.exitPointerLock();
     this.input.clearMouseDelta();
-    this.ui.showPause(this.activeArea !== 'hub', this.net.lobby, this.net.myId, this.net.isHost());
   }
 
   private resumeGame(): void {
     this.ui.showPlaying();
+    this.ui.runModalClose();
     this.input.clearMouseDelta();
     this.input.requestPointerLock();
-    this.ui.setPointerLockVisible(!this.input.isPointerLocked);
   }
 
   private attachCamera(scene: THREE.Scene): void {
@@ -3548,18 +3499,31 @@ export class GameApp {
     }
     if (this.violetElevSeq) {
       this.updateVioletElevator(dt);
-      this.applyCamera(0, dx, dy, dt);
-      return;
+      // During 'boarding' and 'opening', let players walk freely into/out of the elevator cab!
+      if (this.violetElevSeq && (this.violetElevSeq.phase === 'closing' || this.violetElevSeq.phase === 'transit')) {
+        this.applyCamera(0, dx, dy, dt);
+        return;
+      }
     }
     if (this.activeArea === 'violet' && this.violetWorld.insideCleanCar) {
-      // Seated inside the immaculate 4th car — eye level centered cleanly on windshield, blank GPS dash & passenger window!
-      this.playerPos.set(3.92, -0.14, -4.55);
+      // Each multiplayer unit sits in their own distinct seat inside the immaculate 4th car!
+      const slot = this.net.getMyPlayerInfo()?.slot ?? 1;
+      const seat = this.getVioletCleanCarSeat(slot);
+      this.playerPos.copy(seat.pos);
       this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, 0.65, dt * 8);
       this.applyCamera(0, dx, dy, dt);
       return;
     }
 
-    const crouch = this.input.isDown('KeyC') || this.input.isDown('ControlLeft');
+    if (this.level?.locked) {
+      this.lastSpeedRatio = 0;
+      this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, 0, dt * 8);
+      this.input.consumePress('Space');
+      this.applyCamera(0, dx, dy, dt);
+      return;
+    }
+
+    const crouch = this.activeArea !== 'inside' && (this.input.isDown('KeyC') || this.input.isDown('ControlLeft'));
     const sprint = this.input.isDown('ShiftLeft') && !crouch;
     this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, crouch ? 1 : 0, dt * 10);
 
@@ -3577,13 +3541,14 @@ export class GameApp {
       moveDir.set(-sy * fwd + cy * right, 0, -cy * fwd - sy * right).normalize();
     }
 
-    const speed = crouch ? 1.45 : sprint ? 5.15 : 3.05;
+    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? 5.15 : 3.05) * (this.level?.speedScale ?? 1);
+    const before = this.playerPos.clone();
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
     this.playerPos.x += moveDir.x * speed * dt;
     this.playerPos.z += moveDir.z * speed * dt;
 
-    if (this.isGrounded && this.input.consumePress('Space')) {
+    if (this.isGrounded && this.activeArea !== 'inside' && this.input.consumePress('Space')) {
       this.playerVelY = 3.2;
       this.isGrounded = false;
     }
@@ -3593,7 +3558,19 @@ export class GameApp {
     const rad = 0.34;
     const h = 1.65 - this.crouchBlend * 0.5;
 
-    if (this.activeArea === 'hub') {
+    if (this.level) {
+      resolveHorizontalCollisions(this.playerPos, rad, h, this.level.colliders());
+      this.level.constrain(before, this.playerPos);
+      const floorY = this.level.floorAt(this.playerPos.x, this.playerPos.z, this.playerPos.y);
+      const onSlope = this.isGrounded && this.playerPos.y - floorY < 0.4;
+      if (this.playerPos.y <= floorY || onSlope) {
+        this.playerPos.y = floorY;
+        this.playerVelY = 0;
+        this.isGrounded = true;
+      } else {
+        this.isGrounded = false;
+      }
+    } else if (this.activeArea === 'hub') {
       resolveHorizontalCollisions(this.playerPos, rad, h, this.hubScene.colliders, this.hubScene.walkBounds);
       if (this.playerPos.y <= 0) {
         this.playerPos.y = 0;
@@ -3673,6 +3650,8 @@ export class GameApp {
         // Canon Green Test detail: the farmhouse wooden stairs remain completely silent!
         if (this.activeArea === 'green' && this.greenOnSilentStairs) {
           // intentional uncanny silence on the stairs
+        } else if (this.activeArea === 'inside') {
+          this.audio.playWetDrag(0.16, 0.4);
         } else {
           const onGrass =
             (this.activeArea === 'blue' && !this.underground) ||
@@ -3693,7 +3672,7 @@ export class GameApp {
 
   private applyCamera(speedRatio: number, mouseDX: number, mouseDY: number, dt: number): void {
     const s = settingsManager.get();
-    const eyeH = 1.56 - this.crouchBlend * 0.5;
+    const eyeH = (this.level?.eyeHeight ?? 1.56) - this.crouchBlend * 0.5;
     if (speedRatio > 0.05 && this.isGrounded && !this.shaftSeq) {
       this.bobTime += dt * (6.0 + speedRatio * 4.0);
     }
@@ -3723,6 +3702,8 @@ export class GameApp {
     }
 
     this.fpRig.update(dt, speedRatio, mouseDX, mouseDY, s.headBob, this.dreadLevel);
+    this.camera.updateMatrixWorld();
+    updateWorldFx(this.camera, this.fpRig.lampStrength);
   }
 
   private tick = (): void => {
@@ -3731,6 +3712,11 @@ export class GameApp {
 
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const elapsed = this.clock.elapsedTime;
+    if (this.pending) {
+      const run = this.pending;
+      this.pending = null;
+      run();
+    }
 
     if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     if (this.earlyReturnWarnCooldown > 0) this.earlyReturnWarnCooldown = Math.max(0, this.earlyReturnWarnCooldown - dt);
@@ -3752,7 +3738,7 @@ export class GameApp {
     this.pipeline.setFade(effectiveFade);
 
     const cap = this.voice.update(dt);
-    this.ui.setCaption(cap?.speaker ?? null, cap?.text ?? null, settingsManager.get().subtitles);
+    this.ui.setCaption(cap?.speaker ?? null, cap?.text ?? null, settingsManager.get().subtitles, cap?.ghost);
     this.ui.updateToast(dt);
 
     const mode = this.ui.getMode();
@@ -3797,24 +3783,39 @@ export class GameApp {
         this.audio.playOneShot('sfx_switch', { volume: 0.38 });
       } else if (
         (this.input.consumePress('KeyR') || this.input.consumePress('Digit1')) &&
-        (this.activeArea === 'blue' || this.activeArea === 'green' || this.activeArea === 'violet') &&
+        ['blue', 'green', 'violet', 'yellow', 'red'].includes(this.activeArea) &&
         this.fpRig.equipped
       ) {
         this.fpRig.setPistolDrawn(!this.fpRig.pistolDrawn);
         this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 1.2, maxDuration: 0.32 });
       }
-      if (!this.spectating && this.input.consumeLeftClick() && this.fpRig.pistolDrawn) {
-        this.tryFirePistol();
+      if (!this.spectating && this.input.consumeLeftClick()) {
+        if (this.photos.raised > 0.5) this.takePhoto();
+        else if (this.fpRig.pistolDrawn) this.tryFirePistol();
       }
     } else if (mode === 'paused' || mode === 'clipping') {
       if (this.input.consumePress('Escape')) {
-        this.resumeGame();
+        // Prevent the very same Escape keypress that exited pointer lock from instantly unpausing
+        if (mode !== 'paused' || performance.now() - this.pauseOpenedAt > 200) {
+          this.resumeGame();
+        }
       } else if (mode === 'clipping' && this.input.consumePress('KeyE')) {
         this.resumeGame();
       }
+    } else if (mode === 'settings') {
+      if (this.input.consumePress('Escape')) {
+        if (this.ui.getSettingsReturnTo() === 'paused') {
+          this.openPause();
+        } else {
+          this.ui.showTitle();
+        }
+      }
     }
 
-    if (this.inTitle) {
+    if (!this.inTitle) this.updateHorrorLayer(dt, elapsed, mode === 'playing');
+    if (this.level && !this.inTitle) {
+      this.tickLevel(dt, elapsed, mode === 'playing');
+    } else if (this.inTitle) {
       this.pipeline.setHorrorState(0.14, 0.0, 0, 0.15);
       this.hubScene.update(elapsed, true, this.camera);
       this.pipeline.render(this.hubScene.scene, this.camera, elapsed);
@@ -3841,8 +3842,8 @@ export class GameApp {
         this.updateMirrorPlacement(dt, elapsed);
       }
       this.updateMultiplayerFrame(dt, elapsed);
-      this.pipeline.setHorrorState(0.1, this.glitchLevel, this.flashLevel, 0.1);
-      this.hubScene.update(elapsed, false);
+      this.hubScene.update(elapsed, false, this.camera);
+      this.pipeline.setHorrorState(Math.min(1, 0.1 + this.hubScene.wrongness + this.director.dread), this.glitchLevel, this.flashLevel, 0.1);
       this.audio.updateListener(this.camera);
       this.pipeline.render(this.hubScene.scene, this.camera, elapsed);
     } else if (this.activeArea === 'green') {
@@ -3892,7 +3893,7 @@ export class GameApp {
       this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, dreadBoost, dt * 2.4);
 
       const greenGrade = this.greenZone === 'bunker' ? 0.24 : this.greenZone === 'exterior' ? 0.96 : 0.62;
-      this.pipeline.setHorrorState(this.dreadLevel, this.glitchLevel, this.flashLevel, 0.0, greenGrade);
+      this.pipeline.setHorrorState(this.seenDread, this.glitchLevel, this.flashLevel, 0.0, greenGrade);
 
       this.audio.updateListener(this.camera);
       this.pipeline.render(this.greenWorld.scene, this.camera, elapsed);
@@ -3918,9 +3919,10 @@ export class GameApp {
         this.updateVioletAudioCrossfade(dt);
         this.updateVioletHUD();
 
-        const focused = this.violetElevSeq
-          ? null
-          : findFocusedInteractable(this.camera, this.violetWorld.interactables);
+        const focused =
+          this.violetElevSeq && (this.violetElevSeq.phase === 'closing' || this.violetElevSeq.phase === 'transit')
+            ? null
+            : findFocusedInteractable(this.camera, this.violetWorld.interactables);
         this.ui.setPrompt(focused?.label ?? null);
         if (focused && this.input.consumePress('KeyE')) {
           focused.onInteract();
@@ -3936,12 +3938,16 @@ export class GameApp {
         ) {
           this.triggerVioletExtractionSequence();
         }
+      } else if (this.violetElevSeq) {
+        // Keep elevator sequence advancing even if a modal/pause opens mid-boarding in multiplayer
+        this.updateVioletElevator(dt);
       }
 
       this.updateMultiplayerFrame(dt, elapsed);
 
       const viewPos = this.spectating || this.violetEpilogueSeq ? this.camera.position : this.playerPos;
-      this.violetWorld.update(dt, elapsed, viewPos, this.camera, this.violetZone, mode === 'playing');
+      const violetPlayers = this.collectVioletPlayers();
+      this.violetWorld.update(dt, elapsed, viewPos, this.camera, this.violetZone, mode === 'playing', violetPlayers);
       this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, this.violetWorld.ambientDread, dt * 2.6);
 
       // Canon wireless interference: subtle steady analog shimmer + occasional brief RF burst (keeps 240p crisp & readable!)
@@ -3960,7 +3966,7 @@ export class GameApp {
               ? 0.08
               : 0.36;
       this.pipeline.setHorrorState(
-        this.dreadLevel,
+        this.seenDread,
         Math.max(this.glitchLevel, wirelessNoise),
         this.flashLevel,
         0.0,
@@ -4044,7 +4050,7 @@ export class GameApp {
       this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, this.blueWorld.ambientDread, dt * 3.0);
       const isUnderView = viewPos.y < -15;
       const blueGrade = isUnderView ? 0.08 : 0.95;
-      this.pipeline.setHorrorState(this.dreadLevel, this.glitchLevel, this.flashLevel, blueGrade);
+      this.pipeline.setHorrorState(this.seenDread, this.glitchLevel, this.flashLevel, blueGrade);
 
       this.audio.updateListener(this.camera);
       this.pipeline.render(this.blueWorld.scene, this.camera, elapsed);
@@ -4052,6 +4058,498 @@ export class GameApp {
 
     this.input.endFrame();
   };
+
+  // ===========================================================================
+  // WHEREVER YOU ARE: the land camera, the director, and the levels that run themselves
+  // ===========================================================================
+
+  private createLevelHost(): LevelHost {
+    const app = this;
+    return {
+      audio: this.audio,
+      horror: this.horror,
+      voice: this.voice,
+      ui: this.ui,
+      rig: this.fpRig,
+      camera: this.camera,
+      player: {
+        pos: this.playerPos,
+        get yaw() {
+          return app.yaw;
+        },
+        set yaw(v: number) {
+          app.yaw = v;
+        },
+        get pitch() {
+          return app.pitch;
+        },
+        set pitch(v: number) {
+          app.pitch = v;
+        },
+        get speed() {
+          return app.lastSpeedRatio * 5.15;
+        },
+        get crouch() {
+          return app.crouchBlend;
+        },
+      },
+      get evidence() {
+        return app.photos.evidence;
+      },
+      get leads() {
+        return !app.net.isOnline() || app.net.isHost();
+      },
+      isDown: (code) => this.input.isDown(code),
+      glitch: (n) => (this.glitchLevel = Math.max(this.glitchLevel, n)),
+      flash: (n) => (this.flashLevel = Math.max(this.flashLevel, n)),
+      shake: (n) => (this.shakeIntensity = Math.max(this.shakeIntensity, n)),
+      blackout: (sec) => (this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, sec)),
+      act: (action) => {
+        if (this.net.isOnline()) this.net.sendLevelAction(action);
+        else this.level?.apply(action);
+      },
+      taken: () => this.levelTaken(),
+      leave: (result) => (this.pending = () => this.levelLeft(result)),
+      openModal: (show) => {
+        show();
+        this.input.exitPointerLock();
+        this.input.clearMouseDelta();
+      },
+    };
+  }
+
+  private get netArea(): 'hub' | 'blue' | 'green' | 'violet' | 'yellow' | 'red' {
+    return this.activeArea === 'inside' || this.activeArea === 'ending' ? 'red' : this.activeArea;
+  }
+
+  private currentScene(): THREE.Scene {
+    if (this.level) return this.level.scene;
+    if (this.activeArea === 'hub') return this.hubScene.scene;
+    if (this.activeArea === 'green') return this.greenWorld.scene;
+    if (this.activeArea === 'violet') return this.violetWorld.scene;
+    return this.blueWorld.scene;
+  }
+
+  private leaveLevel(): void {
+    this.level?.dispose();
+    this.level = null;
+    this.outside?.level?.dispose();
+    this.outside = null;
+    this.pending = null;
+    this.timesTaken = 0;
+    this.fpRig.setStrangeGun(false);
+    this.fpRig.setHandsHidden(false);
+    this.camera.near = 0.06;
+  }
+
+  private placeInLevel(area: Area, level: LevelWorld): void {
+    this.level = level;
+    this.activeArea = area;
+    this.inTitle = false;
+    this.underground = false;
+    this.localDead = false;
+    this.localExtracted = false;
+    this.extractionTriggered = false;
+    this.spectating = false;
+    this.mpRoundEnded = false;
+    this.giantKillTimer = -1;
+    this.climbRollOffset = 0;
+    this.crouchBlend = 0;
+    this.playerVelY = 0;
+    this.isGrounded = true;
+    this.playerPos.copy(level.spawnPos);
+    this.yaw = level.spawnYaw;
+    this.pitch = 0;
+    this.dreadLevel = level.dread;
+    this.attachCamera(level.scene);
+    this.syncRemoteAvatarsToScene(level.scene);
+    this.ui.setSpectatorBanner(null);
+    this.ui.setPrompt(null);
+    this.ui.showPlaying();
+    this.input.clearMouseDelta();
+  }
+
+  private enterLevel(area: SharedLevelArea): void {
+    this.audio.unlock();
+    this.voice.clear();
+    this.leaveLevel();
+    this.mirrorPlaceSeq = null;
+    this.remoteMirrorSeq = null;
+    this.hasDisc = true;
+    this.tapeTimeSec = 0;
+    this.placeInLevel(area, area === 'yellow' ? new YellowTestWorld(this.levelHost) : new RedTestWorld(this.levelHost));
+    if (this.net.isOnline()) this.playerPos.x += ((this.net.getMyPlayerInfo()?.slot ?? 1) - 2) * 0.7;
+    this.glitchLevel = 0.55;
+    this.flashLevel = 0.2;
+    this.fpRig.setEquipped(true);
+    this.fpRig.setDiscColor(area);
+    this.fpRig.setShowDiscInHand(false);
+    this.fpRig.resetAmmo();
+    this.fpRig.setLanternOn(false);
+    this.fpRig.setPistolDrawn(false);
+    this.ui.setAmmoDisplay(false, 0);
+    this.startLevelLoops(area);
+    this.input.requestPointerLock();
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.38, lowpassHz: 2200, maxDuration: 0.28 });
+    const level = this.level;
+    window.setTimeout(() => {
+      if (this.level === level && !this.inTitle) level?.enter();
+    }, 1100);
+  }
+
+  private startLevelLoops(area: Area): void {
+    this.audio.stopAllLoops(0.4);
+    if (area === 'yellow') {
+      this.audio.startLoop('lv_hum', 'amb_fluorescent', { volume: 0.12, category: 'ambience', lowpassHz: 1500, fadeInSec: 1 });
+      this.audio.startLoop('lv_low', 'amb_mains', { volume: 0.1, category: 'ambience', lowpassHz: 300, fadeInSec: 1.5 });
+    } else if (area === 'red') {
+      this.audio.startLoop('lv_hum', 'amb_mirror', { volume: 0.2, category: 'ambience', lowpassHz: 520, fadeInSec: 1.5 });
+      this.audio.startLoop('lv_low', 'music_dyne', { volume: 0.16, category: 'ambience', lowpassHz: 220, fadeInSec: 2 });
+    } else if (area === 'inside') {
+      this.audio.startLoop('lv_hum', 'amb_sludge', { volume: 0.4, category: 'ambience', lowpassHz: 700, fadeInSec: 0.3 });
+      this.audio.startLoop('lv_low', 'music_basement', { volume: 0.2, category: 'ambience', lowpassHz: 180, fadeInSec: 0.6 });
+    } else if (area === 'ending' && this.level?.outdoors) {
+      this.audio.startLoop('lv_hum', 'amb_wind', { volume: 0.4, category: 'ambience', lowpassHz: 900, fadeInSec: 1.5 });
+    } else if (area === 'ending') {
+      this.audio.startLoop('lv_hum', 'amb_mains', { volume: 0.08, category: 'ambience', lowpassHz: 400, fadeInSec: 1.5 });
+    }
+  }
+
+  /** You were not killed. You were put somewhere. */
+  private enterInside(): void {
+    this.outside = { area: this.activeArea, level: this.level };
+    this.voice.clear();
+    this.dropoutBlackTimer = 0.9;
+    this.placeInLevel('inside', new InsideWorld(this.levelHost, this.timesTaken));
+    this.timesTaken++;
+    this.startLevelLoops('inside');
+    this.ui.setAmmoDisplay(false, 0);
+    this.level?.enter();
+  }
+
+  private climbOut(): void {
+    const back = this.outside;
+    if (!back) return;
+    this.outside = null;
+    this.level?.dispose();
+    this.level = back.level;
+    this.activeArea = back.area;
+    this.localDead = false;
+    this.localExtracted = false;
+    this.extractionTriggered = false;
+    this.crouchBlend = 0;
+    this.isGrounded = true;
+    this.playerVelY = 0;
+    this.flashLevel = 1;
+    this.fpRig.setEquipped(true);
+    this.attachCamera(this.currentScene());
+    if (back.level) this.startLevelLoops(back.area);
+    else if (back.area === 'green') this.startGreenLoops();
+    else if (back.area === 'violet') this.startVioletLoops();
+    this.retryReturnSprint();
+  }
+
+  private enterEnding(id: EndingId): void {
+    this.voice.clear();
+    this.leaveLevel();
+    this.dropoutBlackTimer = 1.4;
+    this.placeInLevel('ending', new EndingWorld(this.levelHost, id));
+    this.fpRig.setEquipped(false);
+    this.ui.setAmmoDisplay(false, 0);
+    this.startLevelLoops('ending');
+    this.level?.enter();
+  }
+
+  private levelTaken(): void {
+    if (this.localDead) return;
+    this.localDead = true;
+    this.voice.clear();
+    this.glitchLevel = 1;
+    this.dropoutBlackTimer = 0.4;
+    this.audio.playSubDrop(1, 2.2);
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.85, lowpassHz: 2400, maxDuration: 0.45 });
+    if (!this.net.isOnline()) {
+      this.pending = () => this.enterInside();
+      return;
+    }
+    this.net.sendLevelAction('player_killed');
+    if (this.getAliveUnextractedPeerIds().length > 0) this.enterSpectatorMode('dead');
+    else this.checkMultiplayerRoundEnd();
+  }
+
+  private levelLeft(result?: string): void {
+    if (this.activeArea === 'inside') {
+      this.climbOut();
+    } else if (this.activeArea === 'ending') {
+      this.finishEnding(result as EndingId);
+    } else if (this.activeArea === 'red') {
+      // One person decides for everybody
+      if (this.net.isOnline()) this.net.sendLevelAction(`ending:${result}`);
+      else this.fadeTo(() => this.enterEnding(result as EndingId));
+    } else if (this.net.isOnline()) {
+      if (this.extractionTriggered) return;
+      this.extractionTriggered = true;
+      this.localExtracted = true;
+      this.net.sendLevelAction('player_extracted');
+      if (this.getAliveUnextractedPeerIds().length > 0) this.enterSpectatorMode('extracted');
+    } else {
+      this.voice.clear();
+      this.flashLevel = 0.5;
+      this.glitchLevel = 1;
+      this.comeHome('yellow');
+    }
+  }
+
+  /** Back through the glass: black, one line, and then the room again. No menus. */
+  private comeHome(color: DiscColor): void {
+    const next = Math.min(MAX_LOBBY_PLAYERS - 1, DISC_COLORS[color].stageNumber);
+    this.store.data.stage = Math.max(this.store.data.stage, next);
+    this.store.save();
+    const s = Math.floor(this.tapeTimeSec);
+    const time = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    this.fadeTo(() => {
+      this.ui.showCard(DISC_COLORS[color].shortLabel, `${time} · ${HOMECOMING[color]}`, DISC_COLORS[color].css, 5.2);
+      this.enterHub();
+      this.dropoutBlackTimer = 5.0;
+    });
+  }
+
+  private finishEnding(id: EndingId): void {
+    const d = this.store.data;
+    if (!d.endings.includes(id)) d.endings.push(id);
+    const text: Record<EndingId, [string, string]> = {
+      unclean: ['CLEAN', 'It knew every word. It did not know about the tone.'],
+      lost: ['SEA OF REEDS', 'Thirty-eight beds. Thirty-eight people.'],
+      clean: ['LOST', 'The glass was broken from the Annex side at 04:00. Nobody has come home since.'],
+    };
+    if (this.net.isOnline()) {
+      this.store.save();
+      this.ui.showCard(text[id][0], text[id][1], '#e8e2d2', 8);
+      this.dropoutBlackTimer = 8;
+      window.setTimeout(() => {
+        if (this.activeArea === 'ending' && this.net.isHost()) this.net.hostReturnToHub(true);
+      }, 7500);
+      return;
+    }
+    this.store.beginAgain();
+    this.photos.forget();
+    this.ui.showCard(text[id][0], text[id][1], '#e8e2d2', 9);
+    this.audio.stopAllLoops(1.5);
+    this.dropoutBlackTimer = 12;
+    const ended = this.level;
+    window.setTimeout(() => {
+      if (this.level === ended) this.enterTitle();
+    }, 9000);
+  }
+
+  private handleNetEnterLevel(area: SharedLevelArea): void {
+    this.fadeTo(() => {
+      this.hubScene.resetMirrorPlacement();
+      this.enterLevel(area);
+    });
+  }
+
+  private handleNetLevelAction({ action, actorId }: LevelActionPayload): void {
+    if (!this.level) return;
+    if (action.startsWith('ending:')) {
+      if (this.activeArea === 'red') this.fadeTo(() => this.enterEnding(action.slice(7) as EndingId));
+    } else if (action === 'player_extracted' || action === 'player_killed') {
+      const p = this.net.getPlayerInfo(actorId);
+      if (p && actorId !== this.net.myId) {
+        this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} · ${action === 'player_killed' ? 'SIGNAL LOST' : 'THROUGH THE GLASS'}`, 3);
+      }
+      this.checkMultiplayerRoundEnd();
+    } else {
+      this.level.apply(action);
+    }
+  }
+
+  private tickLevel(dt: number, elapsed: number, playing: boolean): void {
+    const level = this.level!;
+    const live = playing || this.net.isOnline();
+    if (live) this.tapeTimeSec += dt;
+    if (this.spectating) {
+      this.input.consumeMouseDelta();
+      this.ui.setPrompt(null);
+      this.updateSpectatorCamera();
+    } else if (playing) {
+      this.updatePlayer(dt);
+      const focused = level.locked ? null : findFocusedInteractable(this.camera, level.interactables);
+      this.ui.setPrompt(focused?.label ?? null);
+      if (focused && this.input.consumePress('KeyE')) focused.onInteract();
+    }
+    if (live) level.update(dt, elapsed);
+    if (this.net.isOnline() && this.activeArea !== 'inside') this.updateMultiplayerFrame(dt, elapsed);
+
+    const t = Math.floor(this.tapeTimeSec);
+    this.ui.setTapeLabel(level.label);
+    this.ui.setCameraStamp(level.stamp ?? `REC ${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`);
+    this.ui.setCableReadout(level.readout || null, level.readoutWarn);
+    this.ui.setObjectiveHint(level.objective || null);
+    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.equipped && this.fpRig.pistolDrawn, this.fpRig.ammo, this.fpRig.maxAmmo);
+
+    this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, level.dread, dt * 3);
+    if (this.seenDread > 0.5 && live) {
+      this.heartbeatAccum += dt;
+      if (this.heartbeatAccum >= THREE.MathUtils.lerp(1.1, 0.46, (this.seenDread - 0.5) * 2)) {
+        this.heartbeatAccum = 0;
+        this.audio.playOneShot('sfx_heartbeat', { volume: 0.12 + this.seenDread * 0.26, lowpassHz: 320 });
+      }
+    }
+    this.pipeline.setHorrorState(this.seenDread, this.glitchLevel, this.flashLevel, ...level.grade);
+    this.audio.updateListener(this.camera);
+    this.pipeline.render(level.scene, this.camera, elapsed);
+  }
+
+  private updateHorrorLayer(dt: number, elapsed: number, playing: boolean): void {
+    const place = this.describePlace();
+    const alive = playing && !this.spectating && !this.localDead;
+    const raise = alive && place.camera && this.fpRig.equipped && this.input.rightMouseDown;
+    this.fpRig.setHandsHidden(this.photos.update(dt, raise, this.camera, settingsManager.get().fov));
+    if (alive && this.activeArea === 'blue' && !this.shaftSeq) {
+      this.blueHall.update(dt, elapsed, this.blueWorld, this.playerPos, this.camera, this.lastSpeedRatio > 0.08, this.allDoorsDoneCue);
+    }
+    if (alive && this.activeArea === 'violet' && !this.violetElevSeq && this.violetWorld.currentFloor === 74 && this.violetWorld.watchersPanicDone) {
+      this.wetFeet.update(this.violetWorld.scene, WET_FEET_FROM, this.playerPos, this.camera);
+    }
+    if (alive && this.activeArea !== 'inside' && this.activeArea !== 'ending') {
+      this.director.update(dt, elapsed, {
+        scene: this.currentScene(),
+        camera: this.camera,
+        pos: this.playerPos,
+        moving: this.lastSpeedRatio > 0.08,
+        sprinting: this.lastSpeedRatio > 0.8,
+        lanternOn: this.fpRig.lanternOn && !this.fpRig.pistolDrawn,
+        outdoors: place.outdoors,
+        reeds: place.reeds,
+        area: place.area,
+        hush: place.hush || (this.activeArea === 'blue' && this.blueHall.busy) || Boolean(this.mirrorPlaceSeq) || this.extractionTriggered,
+        ground: place.ground,
+      });
+    }
+    this.horror.setSpace(place.space);
+    this.horror.update(playing ? this.seenDread : this.seenDread * 0.4, this.director.breathing);
+  }
+
+  private takePhoto(): void {
+    const place = this.describePlace();
+    this.photos.shoot(this.currentScene(), this.camera, this.activeArea, {
+      standAt: (cam, distance) => this.standInShot(cam, distance, place.ground),
+      comment: place.photo,
+    });
+  }
+
+  /** A spot in frame where somebody could be standing with nothing in front of them. */
+  private standInShot(cam: THREE.PerspectiveCamera, distance: number, ground: Place['ground']): THREE.Vector3 | null {
+    const from = cam.getWorldPosition(new THREE.Vector3());
+    const look = cam.getWorldDirection(new THREE.Vector3());
+    const heading = Math.atan2(look.x, look.z);
+    const solid: THREE.Object3D[] = [];
+    this.currentScene().traverseVisible((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || (o as THREE.InstancedMesh).isInstancedMesh || (o as THREE.SkinnedMesh).isSkinnedMesh) return;
+      if (!Array.isArray(m.material) && m.material.transparent) return;
+      for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p === this.camera) return;
+      solid.push(o);
+    });
+    const ray = new THREE.Raycaster();
+    for (const k of [1, 0.72, 0.5, 0.34]) {
+      for (const a of [0.16, -0.2, 0.02, 0.3, -0.34]) {
+        const d = distance * k;
+        if (d < 1.6) continue;
+        const x = from.x + Math.sin(heading + a) * d;
+        const z = from.z + Math.cos(heading + a) * d;
+        const y = ground(x, z);
+        if (y === null) continue;
+        const spot = new THREE.Vector3(x, y, z);
+        const to = new THREE.Vector3(x, y + 1.45, z).sub(from);
+        const far = to.length();
+        ray.set(from, to.normalize());
+        ray.far = far - 0.25;
+        if (ray.intersectObjects(solid, false).length === 0) return spot;
+      }
+    }
+    return null;
+  }
+
+  private describePlace(): Place {
+    const p = this.playerPos;
+    const look = this.camera.getWorldDirection(new THREE.Vector3());
+    const clear = (x: number, z: number, y: number, boxes: BoxCollider[]): number | null =>
+      boxes.some((b) => x > b.minX - 0.25 && x < b.maxX + 0.25 && z > b.minZ - 0.25 && z < b.maxZ + 0.25 && b.maxY > y + 0.4 && b.minY < y + 1.6) ? null : y;
+    const toward = (at: THREE.Vector3): number => at.clone().sub(this.camera.position).normalize().dot(look);
+
+    if (this.level) {
+      const level = this.level;
+      return {
+        area: this.activeArea,
+        space: level.space,
+        outdoors: level.outdoors,
+        reeds: false,
+        hush: level.hush,
+        camera: this.activeArea === 'yellow' || this.activeArea === 'red',
+        ground: (x, z) => level.stand(x, z),
+        photo: () => level.photo(this.camera),
+      };
+    }
+    if (this.activeArea === 'hub') {
+      return {
+        area: 'hub', space: 'annex', outdoors: false, reeds: false, camera: true,
+        hush: true,
+        ground: (x, z) => (Math.abs(x) < 2.3 && Math.abs(z) < 2.2 ? clear(x, z, 0, this.hubScene.colliders) : null),
+        photo: () => (look.z < -0.7 ? 'photo_mirror' : null),
+      };
+    }
+    if (this.activeArea === 'green') {
+      const zone = this.greenZone;
+      const out = zone === 'exterior';
+      return {
+        area: `green-${zone}`,
+        space: out ? 'plains' : zone === 'house1' || zone === 'house2' ? 'house' : 'concrete',
+        outdoors: out, reeds: out, camera: true,
+        hush: this.greenWorld.uncleanStealthActive || this.greenWorld.groanTriggered || Boolean(this.greenLadderSeq || this.greenShaftScareSeq),
+        ground: (x, z) => {
+          if (out) return x > 7 && x < 27 && z < 3 && z > -27 ? null : greenTerrainHeight(x, z);
+          if (Math.hypot(x - p.x, z - p.z) > 7) return null;
+          return clear(x, z, p.y, this.greenWorld.getCollidersForZone(zone));
+        },
+        photo: () => (this.greenWorld.uncleanStealthActive ? 'photo_giant' : this.greenWorld.windowWiped && zone === 'house2' ? 'photo_crowd' : null),
+      };
+    }
+    if (this.activeArea === 'violet') {
+      const w = this.violetWorld;
+      const street = this.violetZone === 'street';
+      const floorY = this.violetZone === 'floor114' ? VIOLET_F114_Y : this.violetZone === 'floor74' ? VIOLET_F74_Y : 0;
+      return {
+        area: `violet-${this.violetZone}`,
+        space: street ? 'plains' : this.violetZone === 'floor74' ? (p.z < -44 ? 'chamber' : 'concrete') : 'tower',
+        outdoors: street, reeds: false, camera: !w.insideCleanCar,
+        hush: w.climaxActive || w.insideCleanCar || Boolean(this.violetElevSeq || this.violetEpilogueSeq) || w.ambientDread > 0.5,
+        ground: (x, z) => {
+          if (street && (Math.abs(x) > 8 || z > 14 || z < -20)) return null;
+          if (!street && Math.hypot(x - p.x, z - p.z) > 8) return null;
+          return clear(x, z, floorY, w.getCollidersForZone(this.violetZone));
+        },
+        photo: () => (w.climaxActive || (this.violetZone === 'floor114' && look.z < -0.4) ? 'photo_giant' : null),
+      };
+    }
+    const deep = p.y < -40;
+    const b = this.blueWorld;
+    return {
+      area: deep ? 'blue-below' : 'blue',
+      space: this.shaftSeq ? 'shaft' : deep ? 'concrete' : 'plains',
+      outdoors: !deep, reeds: !deep, camera: !this.shaftSeq,
+      hush: Boolean(this.shaftSeq) || this.giantKillTimer >= 0 || (b.returnPhaseActive && (this.sawBendCue || !deep)) || (deep && b.ambientDread > 0.45),
+      ground: (x, z) => {
+        if (!deep) return Math.hypot(x, z - BLUE_HOLE_Z) < 5 ? null : blueCanonTerrainHeight(x, z);
+        return Math.abs(x) < 1.2 ? clear(x, z, BLUE_SHAFT_BOTTOM_Y, b.bunkerColliders) : null;
+      },
+      photo: () => {
+        if (b.isGiantActive() && toward(b.getGiantWorldPosition().add(new THREE.Vector3(0, 14, 0))) > 0.8) return 'photo_giant';
+        return b.watchersRevealed && look.z < -0.3 ? 'photo_crowd' : null;
+      },
+    };
+  }
 
   // ===========================================================================
   // MULTIPLAYER LOBBY, SYNC, VOICE & SPECTATOR MODE
@@ -4063,7 +4561,7 @@ export class GameApp {
     this.knownLobbyPeers = new Set(lobby.players.map((p) => p.id));
     this.copyInviteLink(true);
     this.enterHub();
-    this.ui.showToast(`LOBBY ${lobby.roomCode} LIVE · INVITE LINK COPIED (ESC FOR ROSTER)`, 4.5);
+    this.ui.showToast(`LOBBY ${lobby.roomCode} · LINK COPIED`, 4.5);
   }
 
   private async joinMultiplayerLobby(code: string): Promise<void> {
@@ -4077,16 +4575,19 @@ export class GameApp {
     }
     if (lobby.activeArea === 'blue') {
       this.enterBlueTest(lobby.crossingColor);
-      this.ui.showToast(`JOINED EXPEDITION ${lobby.roomCode} IN PROGRESS`, 4.0);
+      this.ui.showToast('THEY ARE ALREADY INSIDE', 4.0);
     } else if (lobby.activeArea === 'green') {
       this.enterGreenTest(lobby.crossingColor);
-      this.ui.showToast(`JOINED GREEN TEST ${lobby.roomCode} IN PROGRESS`, 4.0);
+      this.ui.showToast('THEY ARE ALREADY INSIDE', 4.0);
     } else if (lobby.activeArea === 'violet') {
       this.enterVioletTest(lobby.crossingColor);
-      this.ui.showToast(`JOINED VIOLET TEST ${lobby.roomCode} IN PROGRESS`, 4.0);
+      this.ui.showToast('THEY ARE ALREADY INSIDE', 4.0);
+    } else if (lobby.activeArea === 'yellow' || lobby.activeArea === 'red') {
+      this.enterLevel(lobby.activeArea);
+      for (const a of this.net.levelLog) this.level?.apply(a);
     } else {
       this.enterHub();
-      this.ui.showToast(`CONNECTED TO LOBBY ${lobby.roomCode}`, 3.5);
+      this.ui.showToast(`LINE OPEN · ${lobby.roomCode}`, 3.5);
     }
   }
 
@@ -4097,7 +4598,7 @@ export class GameApp {
       navigator.clipboard.writeText(url).catch(() => {});
     }
     if (!silent) {
-      this.ui.showToast(`INVITE LINK COPIED · CODE ${this.net.roomCode}`, 3.0);
+      this.ui.showToast(`LINK COPIED · ${this.net.roomCode}`, 3.0);
     }
   }
 
@@ -4151,14 +4652,7 @@ export class GameApp {
     }
 
     // Reconcile remote avatars & announce newcomers
-    const activeScene =
-      this.activeArea === 'hub'
-        ? this.hubScene.scene
-        : this.activeArea === 'green'
-          ? this.greenWorld.scene
-          : this.activeArea === 'violet'
-            ? this.violetWorld.scene
-            : this.blueWorld.scene;
+    const activeScene = this.currentScene();
     const activePeerIds = new Set<string>();
     for (const p of lobby.players) {
       activePeerIds.add(p.id);
@@ -4191,7 +4685,7 @@ export class GameApp {
     if (this.activeArea === 'hub' && !this.inTitle) {
       this.updateHubHUD();
     }
-    if ((this.activeArea === 'blue' || this.activeArea === 'green' || this.activeArea === 'violet') && !this.inTitle) {
+    if (this.activeArea !== 'hub' && !this.inTitle) {
       if (this.activeArea === 'violet') {
         this.violetWorld.setCoopTeammateCount(Math.max(0, lobby.players.length - 1));
       }
@@ -4216,7 +4710,7 @@ export class GameApp {
     } else {
       const placer = this.net.getPlayerInfo(placerId);
       const unitLbl = placer ? `UNIT-${String(placer.slot).padStart(2, '0')}` : 'TEAMMATE';
-      this.ui.showToast(`${unitLbl} PLACED ${DISC_COLORS[color].label} DISC ON MIRROR`, 3.0);
+      this.ui.showToast(`${unitLbl} · THE GLASS IS OPEN`, 3.0);
       this.remoteMirrorSeq = {
         elapsed: 0,
         color,
@@ -4231,15 +4725,8 @@ export class GameApp {
     this.audio.playOneShot('sfx_clasp', { volume: 0.44, rate: 0.78, maxDuration: 0.4 });
     this.audio.playOneShot('sfx_static_burst', { volume: 0.28, lowpassHz: 1800, maxDuration: 0.22 });
     this.glitchLevel = Math.max(this.glitchLevel, 0.25);
-    this.ui.showToast(`MIRROR REQUIRES ${reqMeta.label} DISC FIRST (ORDER ${stageNumber}/5)`, 3.6);
-    this.voice.say(
-      {
-        id: 'hub_mirror_order_reject',
-        speaker: 'CONTROL',
-        text: `Wrong resonance—stage ${stageNumber} of five requires the ${reqMeta.shortLabel.toLowerCase()} disc on the glass.`,
-      },
-      true
-    );
+    this.ui.showToast(`${reqMeta.shortLabel} FIRST · ${stageNumber}/5`, 3.0);
+    this.voice.line('hub_mirror_order_reject', true);
   }
 
   private handleNetEnterBlue(crossingColor: DiscColor): void {
@@ -4280,7 +4767,7 @@ export class GameApp {
       if (!isSelf) {
         const p = this.net.getPlayerInfo(payload.actorId);
         if (p) {
-          this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} EXTRACTED THROUGH RIFT`, 3.0);
+          this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} THROUGH THE GLASS`, 3.0);
         }
       }
       this.checkMultiplayerRoundEnd();
@@ -4314,7 +4801,7 @@ export class GameApp {
       if (!isSelf) {
         const p = this.net.getPlayerInfo(payload.actorId);
         if (p) {
-          this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} EXTRACTED THROUGH RIFT`, 3.0);
+          this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} THROUGH THE GLASS`, 3.0);
         }
       }
       this.checkMultiplayerRoundEnd();
@@ -4327,8 +4814,6 @@ export class GameApp {
     this.handleLobbyUpdated(lobby);
     this.fadeTo(() => {
       this.enterHub();
-      const req = DISC_COLORS[getRequiredCanonColor(lobby.canonStageIndex)];
-      this.ui.showToast(`NEXT CANON STAGE (${lobby.canonStageIndex + 1}/5): ${req.label}`, 4.0);
     });
   }
 
@@ -4420,7 +4905,7 @@ export class GameApp {
         if (!isSelf) {
           const p = this.net.getPlayerInfo(payload.actorId);
           if (p) {
-            this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} EXTRACTED THROUGH RIFT`, 3.0);
+            this.ui.showToast(`UNIT-${String(p.slot).padStart(2, '0')} THROUGH THE GLASS`, 3.0);
           }
         }
         this.checkMultiplayerRoundEnd();
@@ -4460,15 +4945,7 @@ export class GameApp {
     this.shakeIntensity = 0.026;
     this.glitchLevel = 0.82;
 
-    this.voice.say(
-      {
-        id: 'blue_watchers',
-        speaker: 'CONTROL',
-        text: 'Thirty-seven figures behind you—why is the blue not touching them? Run back along the wire!',
-        urgent: true,
-      },
-      true
-    );
+    this.voice.line('blue_watchers', true);
   }
 
   private handleNetGiantEvent(ev: GiantSyncEvent): void {
@@ -4487,7 +4964,7 @@ export class GameApp {
   private handlePeerDisconnected(peerId: string): void {
     const av = this.remoteAvatars.get(peerId);
     if (av) {
-      this.ui.showToast(`UNIT-${String(av.slot).padStart(2, '0')} DISCONNECTED`, 3.0);
+      this.ui.showToast(`UNIT-${String(av.slot).padStart(2, '0')} · CABLE SLACK`, 3.0);
       av.detach();
       this.remoteAvatars.delete(peerId);
     }
@@ -4512,11 +4989,7 @@ export class GameApp {
 
   private finishLocalGiantKill(): void {
     if (!this.net.isOnline()) {
-      this.audio.stopAllLoops(0.35);
-      this.input.exitPointerLock();
-      this.input.clearMouseDelta();
-      this.ui.setAmmoDisplay(false, 0);
-      this.ui.showBlueTestKilled(this.blueWorld.giantShotsHit);
+      this.pending = () => this.enterInside();
       return;
     }
 
@@ -4552,53 +5025,13 @@ export class GameApp {
     this.spectating = false;
     this.ui.setSpectatorBanner(null);
     this.audio.stopAllLoops(0.5);
-    this.input.exitPointerLock();
-    this.input.clearMouseDelta();
     this.ui.setAmmoDisplay(false, 0);
 
     const survivors = this.net.lobby.players.filter((p) => p.alive && p.extracted).length;
     const total = this.net.lobby.players.length;
-    if (this.activeArea === 'green') {
-      this.ui.showGreenTestComplete(this.greenWorld.diaryTaken, this.greenWorld.clippingsTaken, {
-        online: true,
-        isHost: this.net.isHost(),
-        survivors,
-        total,
-      });
-    } else if (this.activeArea === 'violet') {
-      const chartsRead =
-        (this.violetWorld.chartMcZirkaRead ? 1 : 0) + (this.violetWorld.chartFarafanRead ? 1 : 0);
-      if (survivors > 0) {
-        this.ui.showVioletTestComplete(
-          this.violetWorld.binderTaken,
-          chartsRead,
-          this.violetWorld.uncleanShotsHit,
-          {
-            online: true,
-            isHost: this.net.isHost(),
-            survivors,
-            total,
-          }
-        );
-      } else {
-        this.ui.showVioletTestKilled(this.violetWorld.uncleanShotsHit, {
-          online: true,
-          isHost: this.net.isHost(),
-        });
-      }
-    } else if (survivors > 0) {
-      this.ui.showBlueTestComplete(this.blueWorld.giantShotsHit, {
-        online: true,
-        isHost: this.net.isHost(),
-        survivors,
-        total,
-      });
-    } else {
-      this.ui.showBlueTestKilled(this.blueWorld.giantShotsHit, {
-        online: true,
-        isHost: this.net.isHost(),
-      });
-    }
+    this.ui.showLevelReport(this.activeArea.toUpperCase(), { isHost: this.net.isHost(), survivors, total });
+    this.input.exitPointerLock();
+    this.input.clearMouseDelta();
   }
 
   private enterSpectatorMode(reason: 'dead' | 'extracted'): void {
@@ -4644,9 +5077,9 @@ export class GameApp {
     this.camera.rotation.z = 0;
 
     const unitLbl = `UNIT-${String(av.slot).padStart(2, '0')}`;
-    const prefix = this.spectateReason === 'dead' ? 'SIGNAL LOST · SPECTATING' : 'EXTRACTED · MONITORING';
-    const switchHint = runners.length > 1 ? ' · [A/D] SWITCH FEED' : '';
-    this.ui.setSpectatorBanner(`${prefix} ${unitLbl}${switchHint}`, this.spectateReason === 'dead');
+    const prefix = this.spectateReason === 'dead' ? 'SIGNAL LOST · SPECTATING' : 'EXTRACTED · SPECTATING';
+    const switchHint = runners.length > 1 ? ' · [A/D] SWITCH' : '';
+    this.ui.setSpectatorBanner(`${prefix} ${unitLbl}${switchHint} · [ESC] MENU`, this.spectateReason === 'dead');
   }
 
   private collectSurfaceTargets(): SurfacePlayerTarget[] {
@@ -4682,10 +5115,10 @@ export class GameApp {
   private updateMultiplayerFrame(dt: number, elapsed: number): void {
     if (!this.net.isOnline() || !this.net.lobby) return;
 
-    // 1. Send local player pose at 20Hz
+    // 1. Send local player pose at 20Hz (including grounded/climbing/seated flags for Blender skeletal clips!)
     const localPose: PlayerPose = {
       id: this.net.myId,
-      area: this.activeArea,
+      area: this.netArea,
       x: this.playerPos.x,
       y: this.playerPos.y,
       z: this.playerPos.z,
@@ -4699,16 +5132,27 @@ export class GameApp {
       hasDisc: this.hasDisc,
       shaftActive: Boolean(this.shaftSeq),
       speaking: this.voiceAudio.isLocalSpeaking(),
+      grounded: this.isGrounded,
+      climbing: Boolean(this.shaftSeq || this.greenLadderSeq),
+      seated: this.activeArea === 'violet' && this.violetWorld.insideCleanCar,
     };
     this.net.updatePoseTick(dt, localPose);
 
-    // 2. Update 3D remote explorer avatars (hiding the avatar we are currently spectating inside)
+    // 2. Ensure every remote avatar stays attached to the live active scene and update skeletal clips!
+    const activeScene = this.currentScene();
+
     for (const av of this.remoteAvatars.values()) {
-      const talking = this.voiceAudio.isRemoteSpeaking(av.peerId);
-      av.update(dt, elapsed, this.activeArea, this.camera, talking);
-      if (this.spectating && this.spectateTargetId === av.peerId) {
-        av.root.visible = false;
+      if (av.root.parent !== activeScene) {
+        av.attachTo(activeScene);
       }
+      const talking = this.voiceAudio.isRemoteSpeaking(av.peerId);
+      const spectatingThis = this.spectating && this.spectateTargetId === av.peerId;
+      // During Green's bunker shaft look-up cinematic, hide teammates standing in the shaft cone so they never block the entity above!
+      const blockingGreenShaft =
+        this.activeArea === 'green' &&
+        Boolean(this.greenShaftScareSeq) &&
+        Math.hypot(av.currentPos.x - 20.5, av.currentPos.z - -14.5) < 2.6;
+      av.update(dt, elapsed, this.netArea, this.camera, talking, spectatingThis || blockingGreenShaft);
     }
 
     // 3. Update WebRTC 3D proximity & 1974 tether-radio voice mixing
@@ -4718,7 +5162,7 @@ export class GameApp {
     const listenerUnder = this.spectating ? this.camera.position.y < -15 : this.underground;
     this.voiceAudio.update(
       listenerHeadPos,
-      this.activeArea,
+      this.netArea,
       listenerUnder,
       this.spectating,
       (peerId) => {

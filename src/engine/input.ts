@@ -16,6 +16,8 @@ export class InputManager {
     this.targetEl = targetEl;
 
     window.addEventListener('keydown', (e) => {
+      // Typing into a field is typing, not playing.
+      if (e.code !== 'Escape' && e.target instanceof HTMLInputElement && e.target.type === 'text') return;
       if (!this.keys.has(e.code)) {
         this.justPressed.add(e.code);
       }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { budgetLights } from './lightBudget';
 import { GameSettings } from './settings';
 
 /**
@@ -53,7 +54,7 @@ export class PS1Pipeline {
         uGreenGrade: { value: 0.0 },
         uVioletGrade: { value: 0.0 },
         uFade: { value: 0.0 },
-        uExposure: { value: 1.08 },
+        uExposure: { value: 1.3 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -162,13 +163,19 @@ export class PS1Pipeline {
           // 3. Analog NTSC chromatic aberration + subtle edge fringing
           vec2 fromCenter = uv - 0.5;
           float edgeDist = length(fromCenter);
-          float caAmt = analog * (0.0014 + edgeDist * 0.0022 + dread * 0.0042 + glitch * 0.015);
+          float caAmt = analog * (0.0005 + edgeDist * 0.0016 + dread * 0.0012 + glitch * 0.014);
           vec2 caVec = vec2(caAmt, caAmt * 0.22 * sign(fromCenter.y));
 
-          vec3 lin;
+          vec3 lin = vec3(0.0);
           lin.r = texture2D(tDiffuse, clamp(uv + caVec, 0.001, 0.999)).r;
-          lin.g = texture2D(tDiffuse, uv).g;
+          vec4 mid = texture2D(tDiffuse, uv);
+          lin.g = mid.g;
+          // Watchers write alpha 0: they were filmed on other stock, so no grade touches them
+          float otherFilm = 1.0 - clamp(mid.a, 0.0, 1.0);
+
           lin.b = texture2D(tDiffuse, clamp(uv - caVec, 0.001, 0.999)).b;
+
+          if (otherFilm > 0.5) lin = vec3(mid.g);
 
           // Subtle horizontal NTSC chroma smear / ghosting
           if (analog > 0.5) {
@@ -215,6 +222,8 @@ export class PS1Pipeline {
             srgb = mix(srgb, violetTint, uVioletGrade * 0.54);
           }
 
+          srgb = mix(srgb, vec3(luma) * vec3(1.02, 1.0, 0.95), step(0.5, otherFilm));
+
           // Dread desaturation + cold sickly contrast shift
           if (dread > 0.005 || glitch > 0.005) {
             float amt = clamp(dread * 0.34 + glitch * 0.42, 0.0, 0.78);
@@ -227,7 +236,7 @@ export class PS1Pipeline {
           if (analog > 0.5) {
             float n1 = hash12(px + vec2(fract(uTime * 37.3) * 197.0, fract(uTime * 19.7) * 131.0)) - 0.5;
             float darkWeight = mix(0.85, 0.28, smoothstep(0.06, 0.75, luma));
-            float grainAmp = (0.042 * darkWeight) + dread * 0.048 + glitch * 0.18;
+            float grainAmp = (0.042 * darkWeight) + dread * 0.026 + glitch * 0.18;
             srgb = clamp(srgb + n1 * grainAmp, 0.0, 1.0);
 
             // Subtle white horizontal VHS dropout flecks ONLY during strong glitch spikes
@@ -259,7 +268,7 @@ export class PS1Pipeline {
             float r2 = dot(v, v);
             float hbPulse = pow(max(0.0, sin(uTime * (4.2 + dread * 3.8))), 6.0) * dread;
             float baseVig = uVignette > 0.5 ? 0.30 : 0.0;
-            float dreadVig = dread * 0.42 + hbPulse * 0.18 + glitch * 0.18;
+            float dreadVig = dread * 0.26 + hbPulse * 0.18 + glitch * 0.18;
             float vig = clamp(1.0 - (baseVig + dreadVig) * r2, 0.16, 1.0);
             col *= vig;
           }
@@ -334,10 +343,22 @@ export class PS1Pipeline {
 
   public render(scene: THREE.Scene, camera: THREE.Camera, elapsedTime: number): void {
     this.postMat.uniforms.uTime.value = elapsedTime;
+    budgetLights(scene, camera);
     this.renderer.setRenderTarget(this.rt);
     this.renderer.render(scene, camera);
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.postScene, this.postCam);
+  }
+
+  /** Compile everything in `scene` before anybody has to look at it. Does not block. */
+  public async warm(scene: THREE.Scene, camera: THREE.Camera): Promise<void> {
+    scene.updateMatrixWorld(true);
+    budgetLights(scene, camera);
+    const was = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.rt);
+    const ready = this.renderer.compileAsync(scene, camera);
+    this.renderer.setRenderTarget(was);
+    await ready;
   }
 
   public dispose(): void {

@@ -75,6 +75,12 @@ from ps1_kit import (
     tex_fabric, tex_brass, tex_aged_floor_stains, tex_peeling_bunker_wall,
     tex_metal
 )
+from character_rig import (
+    create_humanoid_armature,
+    skin_escort_collection,
+    bake_escort_animations,
+    export_rigged_collection_glb,
+)
 
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
 PROJECT_DIR = os.path.dirname(BASE_DIR)
@@ -1007,12 +1013,20 @@ def build_violet_floor114(mats, col):
     add_box("V_F114_CoreFrontMid", (3.2, 0.3, 4.6), loc=(0.4, 33.2, 2.30), mat=mats["walnut"], col=col)
     add_box("V_F114_CoreFrontR", (1.2, 0.3, 4.6), loc=(4.4, 33.2, 2.30), mat=mats["walnut"], col=col)
     add_box("V_F114_ElevHeader", (2.2, 0.3, 1.9), loc=(3.0, 33.2, 3.65), mat=mats["walnut"], col=col)
-    # Right functional elevator doors + glowing Floor 74 call button
+    # Right functional elevator doors + glowing Floor 74 call button + WALK-IN CAB behind doors (Y: 33.4..35.8)
     add_box("V_F114_ElevDoorL", (0.98, 0.08, 2.68), loc=(2.50, 33.32, 1.34), mat=mats["steel_brushed"], col=col)
     add_box("V_F114_ElevDoorR", (0.98, 0.08, 2.68), loc=(3.50, 33.32, 1.34), mat=mats["steel_brushed"], col=col)
     add_box("V_F114_CallPad", (0.18, 0.04, 0.34), loc=(1.68, 33.04, 1.32), mat=mats["elev_keypad"], col=col, planar_uv='Y')
     # Distinct Floor 74 auto-activated glowing button!
     add_box("V_F114_Btn74Glow", (0.07, 0.04, 0.07), loc=(1.68, 33.01, 1.30), mat=mats["btn_74_glow"], col=col)
+    # Walk-in Elevator Cab interior on Floor 114 (X: 1.85..4.15, Y: 33.4..35.8)
+    add_box("V_F114_CabFloor", (2.3, 2.4, 0.14), loc=(3.0, 34.6, -0.05), mat=mats["lobby_floor"], col=col)
+    add_box("V_F114_CabCeil", (2.3, 2.4, 0.14), loc=(3.0, 34.6, 2.78), mat=mats["steel_brushed"], col=col)
+    add_box("V_F114_CabLight", (1.2, 1.2, 0.04), loc=(3.0, 34.6, 2.69), mat=mats["fluor_on"], col=col)
+    add_box("V_F114_CabBack", (2.3, 0.14, 2.82), loc=(3.0, 35.75, 1.38), mat=mats["walnut"], col=col)
+    add_box("V_F114_CabWallW", (0.14, 2.4, 2.82), loc=(1.88, 34.6, 1.38), mat=mats["brass"], col=col)
+    add_box("V_F114_CabWallE", (0.14, 2.4, 2.82), loc=(4.12, 34.6, 1.38), mat=mats["brass"], col=col)
+    add_box("V_F114_CabKeypad", (0.04, 0.24, 0.56), loc=(1.98, 33.85, 1.35), mat=mats["elev_keypad"], col=col, planar_uv='X')
 
     # === DOMINANT 60"+ WIDE-SCREEN DEAD LCD TV WALL (directly in front of elevator!) ===
     add_box("V_F114_TVWall", (4.6, 0.38, 3.2), loc=(1.2, 27.6, 1.60), mat=mats["xea_stone"], col=col, uv_scale=0.30)
@@ -1174,16 +1188,26 @@ def build_violet_floor74(mats, col):
     # === AREA A: 1953 DOCTOR'S WAITING & RECEPTION AREA (X: -7..+7, Y: 20..30, Z: 0..3.4) ===
     add_box("V_F74_WaitFloor", (14.0, 10.0, 0.24), loc=(0.0, 25.0, -0.12), mat=mats["clinic_floor"], col=col, uv_scale=0.35)
     add_box("V_F74_WaitCeil", (14.0, 10.0, 0.24), loc=(0.0, 25.0, 3.52), mat=mats["clinic_wall"], col=col)
-    add_box("V_F74_WaitWallS", (14.0, 0.35, 3.5), loc=(0.0, 20.0, 1.75), mat=mats["clinic_wall"], col=col)
+    # South wall split cleanly around the Floor 74 functional elevator doorway (X: 2.0..4.0)
+    add_box("V_F74_WaitWallSL", (9.0, 0.35, 3.5), loc=(-2.5, 20.0, 1.75), mat=mats["clinic_wall"], col=col)
+    add_box("V_F74_WaitWallSR", (3.0, 0.35, 3.5), loc=(5.5, 20.0, 1.75), mat=mats["clinic_wall"], col=col)
+    add_box("V_F74_WaitWallSTop", (2.2, 0.35, 1.0), loc=(3.0, 20.0, 3.0), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_WaitWallW", (0.35, 10.0, 3.5), loc=(-7.0, 25.0, 1.75), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_WaitWallE", (0.35, 10.0, 3.5), loc=(7.0, 25.0, 1.75), mat=mats["clinic_wall"], col=col)
     # Partition wall at Y=30 with Dr. Borisizki's Doctor's Door opening at X=-0.85..+0.85
     add_box("V_F74_DivL", (6.15, 0.32, 3.5), loc=(-3.92, 30.0, 1.75), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_DivR", (6.15, 0.32, 3.5), loc=(3.92, 30.0, 1.75), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_DivTop", (1.8, 0.32, 1.15), loc=(0.0, 30.0, 2.92), mat=mats["clinic_wall"], col=col)
-    # Elevator doors on South wall (X=+3.0, Y=20.15)
-    add_box("V_F74_ElevDoorL", (0.95, 0.08, 2.5), loc=(2.52, 20.20, 1.25), mat=mats["steel_brushed"], col=col)
-    add_box("V_F74_ElevDoorR", (0.95, 0.08, 2.5), loc=(3.48, 20.20, 1.25), mat=mats["steel_brushed"], col=col)
+    # Elevator doors on South wall (X=+3.0, Y=20.05) + WALK-IN CAB behind doors (Y: 17.6..20.0)
+    add_box("V_F74_ElevDoorL", (0.98, 0.08, 2.52), loc=(2.52, 20.08, 1.26), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_ElevDoorR", (0.98, 0.08, 2.52), loc=(3.48, 20.08, 1.26), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_CabFloor", (2.3, 2.4, 0.14), loc=(3.0, 18.8, -0.05), mat=mats["lobby_floor"], col=col)
+    add_box("V_F74_CabCeil", (2.3, 2.4, 0.14), loc=(3.0, 18.8, 2.66), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_CabLight", (1.2, 1.2, 0.04), loc=(3.0, 18.8, 2.57), mat=mats["fluor_on"], col=col)
+    add_box("V_F74_CabBack", (2.3, 0.14, 2.70), loc=(3.0, 17.65, 1.32), mat=mats["walnut"], col=col)
+    add_box("V_F74_CabWallW", (0.14, 2.4, 2.70), loc=(1.88, 18.8, 1.32), mat=mats["brass"], col=col)
+    add_box("V_F74_CabWallE", (0.14, 2.4, 2.70), loc=(4.12, 18.8, 1.32), mat=mats["brass"], col=col)
+    add_box("V_F74_CabKeypad", (0.04, 0.24, 0.56), loc=(1.98, 19.55, 1.32), mat=mats["elev_keypad"], col=col, planar_uv='X')
     # Overhead fluorescent tubes
     for fx in (-3.2, 3.2):
         add_box(f"V_F74_WaitFluor_{fx:.1f}", (1.8, 0.38, 0.08), loc=(fx, 25.0, 3.36), mat=mats["fluor_on"], col=col)
@@ -1559,6 +1583,9 @@ def main():
     print("[VIOLET] Building 1974 Foundation Armed Escort Agent...")
     build_violet_escort(mats, col_escort)
     ensure_collection_vcol(col_escort, z_min=0.0, z_max=1.88, bottom_mul=0.58, top_mul=1.0)
+    escort_arm = create_humanoid_armature("EscortArmature", col_escort)
+    skin_escort_collection(col_escort, escort_arm)
+    bake_escort_animations(escort_arm)
 
     print("[VIOLET] Building Colossal Expressway Crawling Torso Unclean...")
     build_violet_unclean_torso(mats, col_unclean)
@@ -1570,17 +1597,20 @@ def main():
     os.makedirs(BLEND_DIR, exist_ok=True)
 
     exports = [
-        (col_street, "violet_street.glb"),
-        (col_lobby, "violet_lobby.glb"),
-        (col_f114, "violet_floor114.glb"),
-        (col_f74, "violet_floor74.glb"),
-        (col_escort, "violet_escort.glb"),
-        (col_unclean, "violet_unclean_torso.glb"),
+        (col_street, "violet_street.glb", False),
+        (col_lobby, "violet_lobby.glb", False),
+        (col_f114, "violet_floor114.glb", False),
+        (col_f74, "violet_floor74.glb", False),
+        (col_escort, "violet_escort.glb", True),
+        (col_unclean, "violet_unclean_torso.glb", False),
     ]
-    for col, fname in exports:
+    for col, fname, is_rigged in exports:
         out_assets = os.path.join(ASSETS_DIR, fname)
         out_public = os.path.join(PUBLIC_MODELS_DIR, fname)
-        export_collection_glb(col, out_assets)
+        if is_rigged:
+            export_rigged_collection_glb(col, out_assets)
+        else:
+            export_collection_glb(col, out_assets)
         shutil.copy2(out_assets, out_public)
         print(f"[COPIED] {out_public}")
 
@@ -1590,8 +1620,7 @@ def main():
         o.location = o.location + Vector((0.0, 0.0, 82.0))
     for o in col_f74.all_objects:
         o.location = o.location + Vector((0.0, 0.0, 40.0))
-    for o in col_escort.all_objects:
-        o.location = o.location + Vector((-1.4, -10.5, 0.0))
+    escort_arm.location = escort_arm.location + Vector((-1.4, -10.5, 0.0))
     # Place Unclean perched dramatically on the raised South expressway with CONNECTED elastic arms reaching down!
     for o in col_unclean.all_objects:
         o.location = o.location + Vector((0.0, -36.0, 14.5))

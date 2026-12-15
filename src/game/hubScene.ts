@@ -1,14 +1,17 @@
 import * as THREE from 'three';
 import { DISC_COLORS, DiscColor } from '../content/intake';
-import { loadGLBModel } from '../engine/assetLoader';
+import { loadGLBModel, loadGLBWithAnimations } from '../engine/assetLoader';
 import { BoxCollider, WalkBounds, makeBoxFromCenter } from './collision';
+import { HubHaunt, HubVoices } from './hubHaunt';
 import { Interactable } from './interactable';
+import { Photograph } from './photoSystem';
 
 export interface HubCallbacks {
   onTakeDisc: () => void;
   onCrossMirror: () => void;
   hasDisc: () => boolean;
   getDiscColor: () => DiscColor;
+  voices: HubVoices;
 }
 
 /**
@@ -42,6 +45,8 @@ export class HubScene {
   }
 
   private playerModel: THREE.Group | null = null;
+  private playerMixer: THREE.AnimationMixer | null = null;
+  private lastHubElapsed = 0;
   private pedestalDisc: THREE.Object3D | null = null;
   private discMeshes: THREE.Mesh[] = [];
   private enclosureGroup = new THREE.Group();
@@ -59,6 +64,10 @@ export class HubScene {
   private mirrorRippleMat: THREE.ShaderMaterial | null = null;
   private portalActivation = 0;
   private loaded = false;
+  private haunt: HubHaunt;
+  private roomLights: Array<{ light: THREE.PointLight; base: number }> = [];
+  private stage = 0;
+  private hemi = new THREE.HemisphereLight(0x4a5552, 0x0b0a09, 0.36);
 
   constructor(cb: HubCallbacks) {
     this.scene.background = new THREE.Color(0x050606);
@@ -69,15 +78,32 @@ export class HubScene {
     this.buildMirrorPlacementVisuals();
     this.setupColliders();
     this.setupInteractables(cb);
+    this.haunt = new HubHaunt(cb.voices, this.interactables, this.colliders);
+    this.scene.add(this.haunt.group);
+  }
+
+  public get wrongness(): number {
+    return this.haunt.wrongness;
+  }
+
+  /** How many colours have already been through. The room remembers each of them. */
+  public setStage(stage: number, photos: Photograph[]): void {
+    this.stage = stage;
+    this.haunt.reset(stage, photos);
+  }
+
+  public discTaken(): void {
+    this.haunt.discTaken();
   }
 
   private setupLighting(): void {
-    this.scene.add(new THREE.HemisphereLight(0x4a5552, 0x0b0a09, 0.36));
+    this.scene.add(this.hemi);
 
     const addPt = (color: number, intensity: number, dist: number, x: number, y: number, z: number) => {
       const l = new THREE.PointLight(color, intensity, dist, 1.9);
       l.position.set(x, y, z);
       this.scene.add(l);
+      this.roomLights.push({ light: l, base: intensity });
       return l;
     };
 
@@ -221,7 +247,7 @@ export class HubScene {
   private setupInteractables(cb: HubCallbacks): void {
     this.discPromptItem = {
       id: 'hub_disc',
-      label: 'E · TAKE SCP-093',
+      label: 'E · TAKE IT',
       position: new THREE.Vector3(-0.22, 1.05, -1.38),
       radius: 2.35,
       enabled: () => !cb.hasDisc(),
@@ -231,7 +257,7 @@ export class HubScene {
 
     this.mirrorPromptItem = {
       id: 'hub_mirror',
-      label: 'E · PLACE SCP-093 ON MIRROR',
+      label: 'E · PRESS THE DISC TO THE GLASS',
       position: new THREE.Vector3(-0.22, 1.45, -2.05),
       radius: 2.75,
       onInteract: cb.onCrossMirror,
@@ -241,12 +267,36 @@ export class HubScene {
 
   public async load(): Promise<void> {
     if (this.loaded) return;
-    const [hub, player] = await Promise.all([
+    const [hub, playerAsset] = await Promise.all([
       loadGLBModel('./models/hub.glb', true),
-      loadGLBModel('./models/player.glb', true),
+      loadGLBWithAnimations('./models/player.glb', true),
     ]);
+    const player = playerAsset.scene;
     this.playerModel = player;
     this.playerModel.position.set(-0.78, 0, 1.38);
+    player.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        const m = o as THREE.Mesh;
+        m.frustumCulled = false;
+        if (m.name.includes('PAC_HeldDisc')) {
+          const mat = Array.isArray(m.material) ? m.material[0].clone() : m.material.clone();
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            mat.emissiveMap = null;
+            mat.color.setHex(0xd82c18);
+            mat.emissive.setHex(0xd82c18);
+            mat.emissiveIntensity = 0.85;
+          }
+          m.material = mat;
+        }
+      }
+    });
+    if (playerAsset.animations.length > 0) {
+      this.playerMixer = new THREE.AnimationMixer(player);
+      const idleClip = playerAsset.animations.find((a) => a.name === 'Idle') ?? playerAsset.animations[0];
+      if (idleClip) {
+        this.playerMixer.clipAction(idleClip).play();
+      }
+    }
 
     hub.traverse((obj) => {
       if (obj.name.includes('AC_SCP093_Disc')) {
@@ -254,11 +304,18 @@ export class HubScene {
         obj.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
             const m = child as THREE.Mesh;
-            // Clone material so we can tint SCP-093's stone hue cleanly per player!
+            // Clone material and clear emissiveMap so we can tint SCP-093's stone hue cleanly per player!
+            const prep = (mat: THREE.Material) => {
+              const c = mat.clone();
+              if (c instanceof THREE.MeshStandardMaterial) {
+                c.emissiveMap = null;
+              }
+              return c;
+            };
             if (Array.isArray(m.material)) {
-              m.material = m.material.map((mat) => mat.clone());
+              m.material = m.material.map(prep);
             } else if (m.material) {
-              m.material = m.material.clone();
+              m.material = prep(m.material);
             }
             this.discMeshes.push(m);
           }
@@ -278,7 +335,7 @@ export class HubScene {
   public setDiscColor(color: DiscColor | null): void {
     this.activeDiscColor = color;
     if (this.discPromptItem) {
-      this.discPromptItem.label = 'E · TAKE SCP-093';
+      this.discPromptItem.label = 'E · TAKE IT';
     }
     this.refreshMirrorPrompt();
     this.applyDiscColorVisuals();
@@ -293,14 +350,14 @@ export class HubScene {
   private refreshMirrorPrompt(): void {
     if (!this.mirrorPromptItem) return;
     if (!this.activeDiscColor) {
-      this.mirrorPromptItem.label = 'E · MIRROR (TAKE SCP-093 FIRST)';
+      this.mirrorPromptItem.label = 'E · MIRROR';
       return;
     }
     if (this.requiredCanonColor && this.activeDiscColor !== this.requiredCanonColor) {
-      this.mirrorPromptItem.label = `MIRROR REQUIRES ${DISC_COLORS[this.requiredCanonColor].label} (${this.requiredCanonStage}/5)`;
+      this.mirrorPromptItem.label = `${DISC_COLORS[this.requiredCanonColor].shortLabel} FIRST (${this.requiredCanonStage}/5)`;
       return;
     }
-    this.mirrorPromptItem.label = `E · PLACE ${DISC_COLORS[this.activeDiscColor].label} DISC ON MIRROR`;
+    this.mirrorPromptItem.label = 'E · PRESS THE DISC TO THE GLASS';
   }
 
   public resetMirrorPlacement(): void {
@@ -382,16 +439,30 @@ export class HubScene {
   }
 
   public update(elapsed: number, isTitle: boolean, camera?: THREE.PerspectiveCamera): void {
+    const dt = Math.min(0.05, Math.max(0, elapsed - this.lastHubElapsed));
+    this.lastHubElapsed = elapsed;
+    if (this.playerMixer && isTitle && dt > 0) {
+      this.playerMixer.update(dt);
+    }
     if (this.mirrorLight && this.portalActivation <= 0.001) {
       this.mirrorLight.intensity = 6.5 + Math.sin(elapsed * 1.4) * 0.7;
     }
     if (this.discLight && this.pedestalDisc?.visible) {
       this.discLight.intensity = 3.6 + Math.sin(elapsed * 2.2) * 0.55;
     }
+    if (!isTitle && camera) {
+      this.haunt.update(dt, elapsed, camera);
+      // Every time back, a little less light, and the tubes a little less sure of themselves
+      const keep = 1 - this.stage * 0.17;
+      this.hemi.intensity = 0.36 * keep;
+      const flicker = this.stage > 0 && Math.sin(elapsed * 27) * Math.sin(elapsed * 5.3 + this.stage) > 0.72 ? 0.35 : 1;
+      this.roomLights.slice(0, 3).forEach(({ light, base }, i) => (light.intensity = base * keep * (i === 0 ? flicker : 1)));
+    }
     if (isTitle && camera) {
       const a = 0.48 + Math.sin(elapsed * 0.11) * 0.25;
       camera.position.set(Math.sin(a) * 5.2, 2.25, Math.cos(a) * 5.2 + 0.4);
       camera.lookAt(-0.18, 1.26, -0.58);
+      camera.rotateY(0.3); // the room sits to the right, clear of the menu
     }
   }
 }

@@ -1,12 +1,24 @@
 # 02 - Story
 
-Status: player frame & Blue Test vertical slice **Implemented**; later act beats **Proposed**; ending **Decided**.
+Status: **Implemented** in full, updated 2026-12-15 (D-053, D-054, D-058).
 
 ## Player frame (Decided)
 
 You are the **next expedition**: a Foundation field agent sent through SCP-093 after the previous test program was shut down and the mirror reactivated years later.
 
 This gives the game three clean things: a reason to be in the hub, a reason to go back, and a reason to know only what the player knows.
+
+## What the subject did (Implemented - contains the whole story)
+
+The subject worked nights as a watchman. There was a fire. The street door locked behind them, and they stood outside with the key in their hand. Thirty-seven people were on the stairs. The building had thirty-eight beds.
+
+Nothing states this before Red. Until then it is only a number that keeps coming back: thirty-seven behind you on the plain, thirty-seven in the photographs, a voice on the radio that cannot stop counting. Control is a tired, decent person who knows more of the file than they admit. The other voice on the channel is He, and He has no tone.
+
+| Ending | Choice | Cost |
+| --- | --- | --- |
+| `unclean` | Accept the offer and be forgiven | Something calm walks back through the glass instead of you |
+| `lost` | Stay with them | You are counted |
+| `clean` | Hold the photographs up to the glass | Control sees, and breaks the mirror. Nothing gets out, including you |
 
 ## Premise
 
@@ -32,14 +44,16 @@ The player can watch it while packing. Audio carries into the next room. The han
 
 ## Structure
 
-| Part | Place | Status | Function |
-| --- | --- | --- | --- |
-| Hub | Site-19 Annex 093 (1974) | **Implemented** | Pick up SCP-093 (random color resonance), place disc on mirror to cross |
-| Prologue | Blue: unending plains, the dug hole, 7-door bunker corridor, 37 Watchers & Watching Giant | **Implemented** | Teach scale, silence, descent, bunker dread, and analog-horror extraction |
-| Act 1 | Green: the farmhouse and its cellar bunker | Proposed | Introduce the Holy Union through documents |
-| Act 2 | Violet: the downtown clinic tower | Proposed | Introduce the Tears and the Unclean |
-| Act 3 | Yellow: the office tower | Proposed | The High Fathers, evacuation, the sky platforms |
-| Finale | Red: the chamber of discs | Proposed | He, the array, the choice |
+| Part | Place | Function |
+| --- | --- | --- |
+| Hub | Site-19 Annex 093 (1974) | Take the disc, use the glass, notice what moved |
+| Prologue | Blue: plains, the dug hole, seven doors | Scale, silence, descent, the tone rule |
+| Act 1 | Green: the farmhouse and its bunker | The Holy Union, through one family |
+| Act 2 | Violet: the clinic tower | The Tears, and being counted |
+| Act 3 | Yellow: the office tower | The hymn, the safe, the deck |
+| Finale | Red: the chamber of discs | The fire, the mirror, the choice |
+
+All of it is implemented.
 
 Hub between crossings: the containment cell, mirror gantry, pedestal disc, and (planned for full campaign) document wall and growing journal.
 

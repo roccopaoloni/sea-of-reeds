@@ -1,6 +1,14 @@
 import { DiscColor } from '../content/intake';
 
-export type GameArea = 'hub' | 'blue' | 'green' | 'violet';
+export type GameArea = 'hub' | 'blue' | 'green' | 'violet' | 'yellow' | 'red';
+
+/** Levels that share one small protocol: everyone enters together, and actions are relayed by name. */
+export type SharedLevelArea = 'yellow' | 'red';
+
+export interface LevelActionPayload {
+  action: string;
+  actorId: string;
+}
 
 export interface LobbyPlayerInfo {
   id: string;
@@ -39,6 +47,9 @@ export interface PlayerPose {
   hasDisc: boolean;
   shaftActive: boolean;
   speaking: boolean;
+  grounded?: boolean;
+  climbing?: boolean;
+  seated?: boolean;
 }
 
 export type BlueActionType =
@@ -151,6 +162,9 @@ export type VioletActionType =
   | 'escort_arrived'
   | 'exit_clean_car_wireless'
   | 'lobby_pc_lockout'
+  | 'elevator_board_114'
+  | 'elevator_board_74'
+  | 'elevator_board_ground'
   | 'elevator_go_114'
   | 'inspect_f114_tv'
   | 'view_f114_south'
@@ -211,6 +225,8 @@ export type NetMessage =
       blueState?: BlueWorldSnapshot;
       greenState?: GreenWorldSnapshot;
       violetState?: VioletWorldSnapshot;
+      /** Everything that has happened in Yellow or Red so far, in order. */
+      levelActions?: string[];
     }
   | { type: 'lobby_state'; lobby: LobbySnapshot }
   | { type: 'pose'; pose: PlayerPose }
@@ -222,6 +238,8 @@ export type NetMessage =
   | { type: 'enter_blue'; crossingColor: DiscColor }
   | { type: 'enter_green'; crossingColor: DiscColor }
   | { type: 'enter_violet'; crossingColor: DiscColor }
+  | { type: 'enter_level'; area: SharedLevelArea; crossingColor: DiscColor }
+  | { type: 'level_action'; payload: LevelActionPayload }
   | { type: 'enter_hub'; lobby: LobbySnapshot }
   | { type: 'retry_return_sprint'; lobby: LobbySnapshot }
   | { type: 'blue_action'; payload: BlueActionPayload }

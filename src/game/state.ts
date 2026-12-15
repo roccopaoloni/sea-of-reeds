@@ -17,6 +17,11 @@ export interface SavedGameState {
   bluePrologueCompleted: boolean;
   lanternBattery: number;   // 0..100
   lastLocation: 'hub' | 'blue_prologue';
+  /** Index into the five colours: which one the mirror wants next. */
+  stage: number;
+  started: boolean;
+  toldAboutTone: boolean;
+  endings: string[];
 }
 
 const SAVE_KEY = 'sea_of_reeds_save_v1';
@@ -36,6 +41,10 @@ export function createDefaultState(): SavedGameState {
     bluePrologueCompleted: false,
     lanternBattery: 100,
     lastLocation: 'hub',
+    stage: 0,
+    started: false,
+    toldAboutTone: false,
+    endings: [],
   };
 }
 
@@ -79,6 +88,13 @@ export class GameStateStore {
 
   public resetNewGame(): void {
     this.data = createDefaultState();
+    this.save();
+  }
+
+  /** A new subject, for the same people. What they have already seen stays seen. */
+  public beginAgain(): void {
+    const { endings, toldAboutTone } = this.data;
+    this.data = { ...createDefaultState(), endings, toldAboutTone };
     this.save();
   }
 

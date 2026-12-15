@@ -71,10 +71,14 @@ interface ActiveLoop {
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  public limiter: DynamicsCompressorNode | null = null;
   private sfxGain: GainNode | null = null;
   private ambienceGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private voiceGain: GainNode | null = null;
+  /** The earpiece. Kept off the sfx bus so the room's reverb never touches it. */
+  private radioGain: GainNode | null = null;
+  private ambienceDuck: GainNode | null = null;
 
   private buffers: Map<SoundId, AudioBuffer> = new Map();
   private loading: Map<SoundId, Promise<AudioBuffer | null>> = new Map();
@@ -97,12 +101,25 @@ export class AudioEngine {
       this.ambienceGain = this.ctx.createGain();
       this.musicGain = this.ctx.createGain();
       this.voiceGain = this.ctx.createGain();
+      this.radioGain = this.ctx.createGain();
+      this.radioGain.connect(this.masterGain);
+      this.ambienceDuck = this.ctx.createGain();
+      this.ambienceDuck.connect(this.masterGain);
 
       this.sfxGain.connect(this.masterGain);
-      this.ambienceGain.connect(this.masterGain);
-      this.musicGain.connect(this.masterGain);
+      this.ambienceGain.connect(this.ambienceDuck);
+      this.musicGain.connect(this.ambienceDuck);
       this.voiceGain.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
+      // The loud moments stack a bellow, a sub drop and a hit. Catch the peaks so they never clip.
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.threshold.value = -5;
+      limiter.knee.value = 3;
+      limiter.ratio.value = 18;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.16;
+      this.masterGain.connect(limiter);
+      limiter.connect(this.ctx.destination);
+      this.limiter = limiter;
       this.applySettings(this.settings);
     }
     if (this.ctx.state === 'suspended') {
@@ -123,6 +140,8 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     this.masterGain.gain.setTargetAtTime(settings.masterVolume, now, 0.04);
     this.sfxGain.gain.setTargetAtTime(settings.sfxVolume, now, 0.04);
+    // A radio in your ear, not a narrator: it has to sit under the things that want to hurt you
+    this.radioGain?.gain.setTargetAtTime(settings.sfxVolume * 0.62, now, 0.04);
     this.ambienceGain.gain.setTargetAtTime(settings.ambienceVolume, now, 0.04);
     this.musicGain.gain.setTargetAtTime(settings.musicVolume, now, 0.04);
     if (this.voiceGain) {
@@ -132,6 +151,32 @@ export class AudioEngine {
 
   public getContext(): AudioContext | null {
     return this.ctx;
+  }
+
+  public getSfxBus(): GainNode | null {
+    return this.sfxGain;
+  }
+
+  public getMasterBus(): GainNode | null {
+    return this.masterGain;
+  }
+
+  public getAmbienceBus(): GainNode | null {
+    return this.ambienceGain;
+  }
+
+  public getBuffer(id: SoundId): Promise<AudioBuffer | null> {
+    return this.loadBuffer(id);
+  }
+
+  /** Cut wind, hum and music to nothing for a while, then let them creep back. */
+  public duckAmbience(sec: number): void {
+    if (!this.ctx || !this.ambienceDuck) return;
+    const g = this.ambienceDuck.gain;
+    const now = this.ctx.currentTime;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(0.0001, now, 0.06);
+    g.setTargetAtTime(1, now + sec, 0.9);
   }
 
   public getVoiceBus(): GainNode | null {
@@ -198,7 +243,7 @@ export class AudioEngine {
 
   public async playUrlRadioVoice(
     url: string,
-    opts?: { volume?: number; urgent?: boolean; isControl?: boolean }
+    opts?: { volume?: number; urgent?: boolean; isControl?: boolean; ghost?: boolean; stillWanted?: () => boolean }
   ): Promise<number | null> {
     if (!this.ctx || !this.sfxGain) return null;
     let buffer = this.radioUrlCache.get(url);
@@ -218,8 +263,10 @@ export class AudioEngine {
       }
     }
     if (!buffer) return null;
+    // The line may have been cut off while its recording was still loading
+    if (opts?.stillWanted && !opts.stillWanted()) return null;
     this.playAnalogMissionControlVoice(buffer, opts);
-    return buffer.duration;
+    return opts?.ghost ? buffer.duration / 0.94 : buffer.duration;
   }
 
   /**
@@ -231,25 +278,28 @@ export class AudioEngine {
    */
   private playAnalogMissionControlVoice(
     buffer: AudioBuffer,
-    opts?: { volume?: number; urgent?: boolean; isControl?: boolean }
+    opts?: { volume?: number; urgent?: boolean; isControl?: boolean; ghost?: boolean }
   ): void {
-    if (!this.ctx || !this.sfxGain) return;
+    if (!this.ctx || !this.radioGain) return;
     this.stopActiveRadio();
 
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const dur = buffer.duration;
     const isControl = opts?.isControl !== false;
+    const ghost = !!opts?.ghost;
     const vol = (opts?.volume ?? 0.75) * (opts?.urgent ? 1.1 : 1.0);
 
     // Master radio bus for this transmission
     const outGain = ctx.createGain();
     outGain.gain.setValueAtTime(vol, now);
-    outGain.connect(this.sfxGain);
+    outGain.connect(this.radioGain);
 
     // 1. Voice source -> Subtle 1974 Tape Wow/Flutter LFO -> HP -> Mid Peak -> LP -> Carbon-Mic Saturation -> Room Slapback -> outGain
     const src = ctx.createBufferSource();
     src.buffer = buffer;
+    // The imitation is the same voice, a little slow, with no radio between you and it
+    if (ghost) src.playbackRate.value = 0.94;
 
     // Subtle analog magnetic tape wow/flutter (breaks clean digital TTS sheen!)
     const wowLfo = ctx.createOscillator();
@@ -262,18 +312,18 @@ export class AudioEngine {
 
     const hp = ctx.createBiquadFilter();
     hp.type = 'highpass';
-    hp.frequency.value = isControl ? 420 : 300;
+    hp.frequency.value = ghost ? 120 : isControl ? 420 : 300;
     hp.Q.value = 1.25;
 
     const peak = ctx.createBiquadFilter();
     peak.type = 'peaking';
     peak.frequency.value = isControl ? 1320 : 1080;
     peak.Q.value = 1.4;
-    peak.gain.value = isControl ? 6.0 : 3.2;
+    peak.gain.value = ghost ? 0 : isControl ? 6.0 : 3.2;
 
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = isControl ? 2100 : 2650;
+    lp.frequency.value = ghost ? 5200 : isControl ? 2100 : 2650;
     lp.Q.value = 1.05;
 
     const shaper = ctx.createWaveShaper();
@@ -328,12 +378,13 @@ export class AudioEngine {
         osc.stop(tStart + tLen + 0.02);
         this.activeRadioNodes.push(osc);
       };
-      addQuindar(2525, now, 0.12, 0.055);
-      addQuindar(2475, now + startOffset + dur + 0.04, 0.11, 0.045);
+      addQuindar(2525, now, 0.14, 0.12);
+      addQuindar(2475, now + startOffset + dur + 0.04, 0.11, 0.07);
     }
 
     // 3. Subtle recorded static bed under the keyed transmission ONLY
     const staticBuf = this.buffers.get('amb_static');
+    if (ghost) return;
     if (staticBuf) {
       const stSrc = ctx.createBufferSource();
       stSrc.buffer = staticBuf;
@@ -363,7 +414,7 @@ export class AudioEngine {
     id: 'voice_nasa_1' | 'voice_nasa_2',
     opts?: { volume?: number; offset?: number; maxDuration?: number; muffled?: boolean }
   ): Promise<void> {
-    if (!this.ctx || !this.sfxGain) return;
+    if (!this.ctx || !this.radioGain) return;
     const buffer = await this.loadBuffer(id);
     if (!buffer) return;
     const src = this.ctx.createBufferSource();
@@ -385,7 +436,7 @@ export class AudioEngine {
     src.connect(hp);
     hp.connect(lp);
     lp.connect(gain);
-    gain.connect(this.sfxGain);
+    gain.connect(this.radioGain);
     src.start(now, opts?.offset ?? 1.4, dur);
     this.activeRadioNodes.push(src);
   }
@@ -466,6 +517,33 @@ export class AudioEngine {
     }
   }
 
+  private seamlessBeds = new Map<SoundId, AudioBuffer>();
+
+  /**
+   * The long drones are recordings with a slow fade at both ends, so looping them whole drops the room to silence.
+   * Keep the body and fold its last seconds over its first.
+   */
+  private seamless(id: SoundId, src: AudioBuffer): AudioBuffer {
+    const done = this.seamlessBeds.get(id);
+    if (done) return done;
+    const sr = src.sampleRate;
+    const from = 14 * sr;
+    const fold = 8 * sr;
+    const len = src.length - 44 * sr - from - fold;
+    const out = this.ctx!.createBuffer(src.numberOfChannels, len, sr);
+    for (let c = 0; c < src.numberOfChannels; c++) {
+      const a = src.getChannelData(c);
+      const b = out.getChannelData(c);
+      b.set(a.subarray(from, from + len));
+      for (let i = 0; i < fold; i++) {
+        const t = (i / fold) * Math.PI * 0.5;
+        b[i] = a[from + i] * Math.sin(t) + a[from + len + i] * Math.cos(t);
+      }
+    }
+    this.seamlessBeds.set(id, out);
+    return out;
+  }
+
   public async startLoop(
     key: string,
     id: SoundId,
@@ -485,14 +563,15 @@ export class AudioEngine {
       this.setLoopVolume(key, opts.volume, opts.fadeInSec ?? 0.6);
       return;
     }
-    const buffer = await this.loadBuffer(id);
+    let buffer = await this.loadBuffer(id);
     if (!buffer || !this.ctx || this.loops.has(key)) return;
+    if (buffer.duration > 120) buffer = this.seamless(id, buffer);
 
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = true;
     // Trim tiny silence/seam at very start/end of ogg files to avoid loop pops
-    if (buffer.duration > 3.0) {
+    if (buffer.duration > 3.0 && buffer.duration < 120) {
       src.loopStart = 0.2;
       src.loopEnd = buffer.duration - 0.25;
     }

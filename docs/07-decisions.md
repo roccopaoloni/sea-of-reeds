@@ -381,3 +381,89 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
   - **Expressway Climax & Found-Footage Epilogue:** Leaving X.E.A. triggers the colossal crawling torso Unclean (`violet_unclean_torso.glb`) on the raised South expressway turning, bellowing skyward, dripping evaporating brown gel, and stretching its elastic arm down to street level for an interactive sprint to the wireless receiver (shootable facial craters + brown liquid spray + stagger; VHS absorption fail + instant sprint retry if caught). Successfully extracting plays the canon recovered found-footage epilogue of the left-behind escort member firing into the descending face before darkness and the creature's retreat back onto the expressway.
 - Rationale: Locks down every major narrative/interactive fork from the SCP-093 Violet Test log while bringing Level Blue's atmospheric depth, custom shaders, and tactile analog-horror pacing into Act 2.
 - Consequences: Added `models/scripts/build_violet_test.py`, `models/blend/violet_test.blend`, 6 exported GLBs in `models/assets/` & `public/models/`, 8 EEVEE renders in `docs/reference/violet-test/`, `docs/04c-violet-test-world-sketch.md`, `src/game/violetTestWorld.ts`, `uVioletGrade` in `ps1Pipeline.ts`, Violet procedural SFX in `audio.ts`, 3 canon documents in `documents.ts`, Faithful OS / Elevator / Violet debrief modals in `uiManager.ts`, and full Hub/Title/Co-op integration in `protocol.ts`, `networkManager.ts`, and `gameApp.ts`.
+
+## D-053 - Horror overhaul: the whole campaign, rebuilt around one voice
+- Date: 2026-12-15
+- Status: Accepted & Implemented
+- Decision: The five crossings and the endings are playable start to finish, with one story under all of them. The subject was a night watchman. There was a fire and a locked door, and thirty-seven people were behind it. Nothing says so before Red. The Watchers are those thirty-seven, and the subject is the thirty-eighth.
+- PS1 geometry: every Three.js material gets integer vertex snapping and semi-affine UVs (`src/engine/ps1Materials.ts`), on top of the existing dither and tape pass.
+- Characters: Watchers, escorts, hands and Unclean are sculpted as signed-distance fields and rigged from Blender (`sdf_sculpt.py`, `character_rig.py`, `build_horrors.py`, `build_props.py`).
+- Rationale: The old build had good set pieces but no reason for them to belong together, and the story was told in report prose.
+- Consequences: Supersedes the copy, documents and end reports in D-050 to D-052. Docs 02, 03, 05 and 06 updated.
+
+## D-054 - The tone rule
+- Date: 2026-12-15
+- Status: Accepted & Implemented
+- Decision: The real Control always opens with a carrier tone, and the caption shows a blue square. Something else uses the same voice and the same name without the tone. The player is told once, in the first minute. Obeying a voice with no tone is punished.
+- Rationale: It turns the safest thing in the game, the guide in your ear, into something to check. It costs no UI and no meter.
+- Consequences: All dialogue lives in `src/content/script.ts`, where `ghost` lines have no tone. Captions must always carry the mark, or the rule is unfair to anyone playing without sound.
+
+## D-055 - Being caught puts you inside
+- Date: 2026-12-15
+- Status: Accepted & Implemented (solo; co-op goes to spectator mode)
+- Decision: An Unclean does not kill you. You wake up in its throat with everyone else and crawl for the light, holding on when it swallows (`insideWorld.ts`). Then you retry from the last checkpoint. The first crawl is the longest.
+- Rationale: Follows D-009. Failure becomes a scene instead of a menu, and there is no permanent penalty.
+
+## D-056 - The land camera
+- Date: 2026-12-15
+- Status: Accepted & Implemented
+- Decision: Hold right mouse to raise an instant camera. The film sees what the player cannot: a figure in a harness, closer in each picture it appears in. Photographs are pinned up in the Annex between crossings. They change when nobody is looking at them, and they are the evidence for one of the Red choices.
+- Rationale: The player frightens themselves at a moment they chose. It also gives looking closely a cost and a use.
+
+## D-057 - Yellow: the hymn
+- Date: 2026-12-15
+- Status: Accepted & Implemented (`yellowTestWorld.ts`)
+- Decision: An office floor with a hymn playing. The Unclean sleeps while it plays. The terminal you need is the one that stops it. Then: elevator, floor -54 safe with the rail revolver, -110 tanks, and the observation deck.
+- Rationale: One clear rule, taught by sound, then taken away. Being quiet and still is the whole skill.
+
+## D-058 - Red and the three endings
+- Date: 2026-12-15
+- Status: Accepted & Implemented (`redTestWorld.ts`, `endingWorld.ts`)
+- Decision: The disc chamber plays the fire back in three parts, then the mirror makes an offer. Accept, stay, or (with enough photographs) put the evidence on the glass. Every choice costs something. Endings are `unclean`, `lost` and `clean`. Their title-screen names only appear once seen.
+- Rationale: Fulfils D-025. He is still never explained.
+
+## D-059 - The Annex decays
+- Date: 2026-12-15
+- Status: Accepted & Implemented (`hubHaunt.ts`)
+- Decision: Every return makes the hub a little less right. It dims, reeds come up through the floor, the phone rings, the photographs move, and in the end the Watchers stand facing the wall. Nobody on the radio mentions any of it.
+- Rationale: The safe room should stop being safe without ever attacking the player.
+
+## D-060 - A director that mostly does nothing
+- Date: 2026-12-15
+- Status: Accepted & Implemented (`director.ts`)
+- Decision: Tension rises while the player is left alone and is spent by scares. Quiet earns loud. Ambient scares are local to each player, so in co-op nobody else saw it.
+- Rationale: Random jump scares become noise. "Did you see that?" is the best co-op scare available.
+
+## D-061 - Paper has two sides
+- Date: 2026-12-15
+- Status: Accepted & Implemented (`documents.ts`, `showDocument`)
+- Decision: Six documents, each short enough to read in a few seconds. Each has a TURN IT OVER button, and the back is where the truth is. Replaces the disc-layer idea in D-010. Control reports and debrief screens are gone: co-op ends on one line, "5 went in. 2 came out."
+- Rationale: 02-story already said no note longer than a screen. Now none of them is.
+
+## D-062 - Fixed light budget, static batching, shader warm-up
+- Date: 2026-12-15
+- Status: Accepted & Implemented (`lightBudget.ts`, `batchStatic.ts`, `GameApp.warmEverything`)
+- Decision: Every frame renders with exactly 8 point, 2 spot, 1 directional and 1 hemisphere light, chosen by how much they matter. Static meshes sharing a material are merged per cell at load. All shaders compile behind the title screen.
+- Rationale: Three.js recompiles every material when the light count changes. Turning the lantern on froze the game for 4 to 14 seconds, always at the worst moment.
+- Consequences: Never add lights expecting more than the budget to show at once. Worlds must keep a reference to any mesh they intend to move or hide, or it will be merged. Green and Violet went from 32-57 fps to the 144 fps cap on the development machine.
+
+## D-063 - Synthesised voices, and a limiter
+- Date: 2026-12-15
+- Status: Accepted & Implemented. **Reverses the recorded-voice plan in `CHATTERBOX_BATCH_SHEET.md`.**
+- Decision: All 194 lines are generated locally with Kokoro-82M by `tools/voice/generate_lines.py` and credited as synthesised. The radio sits below the scares in the mix, the master bus has a limiter, and the long drones loop on their body instead of their fades.
+- Rationale: 194 lines needed two consistent voices. Any line can be replaced by an actor: drop a `.wav` with the same id into the folder and it wins.
+- Consequences: The 10 earlier `.wav` recordings were removed because their words no longer match the script. They are in git history.
+
+## D-064 - Set pieces for the walks nobody was watching
+- Date: 2026-12-15
+- Status: Accepted & Implemented (`setPieces.ts`, `greenTestWorld.ts`, `yellowTestWorld.ts`, `redTestWorld.ts`)
+- Decision: The game was replayed at walking speed and every long empty stretch was given something to fear:
+  - **Blue, the hall:** locked doors answer a few seconds after you leave them. On the way back a dead lamp is lit with a man under it. Then the lamp in your hand cuts out and he is walking ahead of you, in step, with his back to you. The last time, he has turned round.
+  - **Green, the shelter:** while you hide, the Unclean's face comes down to the door and looks in. Moving or light brings it through. A voice without the tone says to come up. Coming up gets you caught.
+  - **Violet, floor 74:** after the panic, wet bare footprints run from the tanks to your heels, and keep being made as you walk.
+  - **Violet, the ride down:** the lift stops at thirteen, which does not exist. The doors open on darkness with a woman in it, and shut. Control says to count yourselves. She is in the lift, at the back.
+  - **Yellow, the second ride:** the passengers from the first ride have left greasy outlines on the walls, and one of them is yours. The light goes, and only yours is left.
+  - **Yellow, the last run:** on the final leg the Unclean goes under the walkway, comes up in front of the exit and lays its face across the path. A shot from the gun in the safe makes it say "Mother" and lift. With no bullets left, it lifts by itself after about eight seconds, if the walkway lasts that long.
+  - **Red, the mirror:** the reflection stops copying you when you move. If you stand still for long enough, it moves first.
+- Rationale: Quiet is only frightening when it pays off. Each of these uses something the player is already doing: walking, hiding, looking.
+- Consequences: Figures on these walks must be placed where the player is facing. The first version of the Blue walk put one behind a player who had no reason to turn, and nobody would have seen it.

@@ -1,6 +1,6 @@
 # 06 - Tech
 
-Status: Core engine, PS1/analog-horror render pipeline, Web Audio + 1974 radio DSP, Hub scene, and Blue Test world **Implemented** (`npm run dev` / `npm run build`, updated 2026-12-14).
+Status: **Implemented** (updated 2026-12-15).
 
 ## Platform & Stack (Implemented — D-037)
 
@@ -21,52 +21,33 @@ Status: Core engine, PS1/analog-horror render pipeline, Web Audio + 1974 radio D
   - Analog VHS stress effects driven by `dreadLevel`, `glitchLevel`, `flashLevel`, and `blueGrade` (chromatic aberration, horizontal tape jitter, scanlines, vignette, color grading, and hard black tape dropouts).
   - Smooth fade overlay (`setFade`) for scene transitions and VHS dropout splices.
 
-## Current Repository Structure
+- **Geometry:** `ps1Materials.ts` patches `THREE.ShaderChunk` before anything compiles, adding vertex snapping and semi-affine UVs to every built-in material (D-053).
+- **Lights:** `budgetLights(scene, camera)` runs before every render and keeps the visible light count constant (D-062).
+- **Geometry count:** worlds call `batchStatic(scene, this)` once loaded (D-062).
+- **Warm-up:** `GameApp.warmEverything()` compiles every world's shaders behind the title screen.
+
+## Where things are
 
 ```text
 src/
-  main.ts                    Bootstrap & GameApp mount
-  style.css                  Minimal PS1/1974 camcorder HUD & modal styling
-  engine/
-    assetLoader.ts           GLB loader enforcing PS1 NearestFilter & no mipmaps
-    audio.ts                 Web Audio mixer, spatial loops, procedural FX & radio DSP
-    input.ts                 Pointer lock, keyboard edge-presses, mouse delta
-    ps1Pipeline.ts           Low-res render target + Bayer dither + analog VHS post pass
-    radioVoice.ts            Queued radio voice engine (drop-in .wav/.ogg/.mp3 + NASA fallback)
-    settings.ts              Persisted user settings & pub/sub
-  game/
-    gameApp.ts               Main loop, player controller, sequences (shaft, mirror placement, Giant kill) & story triggers
-    hubScene.ts              Site-19 Annex 093 Hub, pedestal disc tinting, mirror placed disc & liquid-portal ripple shader
-    blueTestWorld.ts         Playable Blue Test world (plains, barn, 48m shaft, 7-door bunker, Door 07 blackout, R-2 hand, 37 tracking Watchers, Watching Giant)
-    bluePrologueScene.ts     Earlier GLB-based Blue Prologue prototype scene (kept for reference)
-    firstPersonRig.ts        First-person lantern, 5-round .38 revolver, and left-hand SCP-093 disc with placement animation
-    collision.ts             Horizontal AABB collision resolution & terrain helpers
-    interactable.ts          Focus-based interactable lookup
-    ps1Textures.ts           Procedural 64-128px PS1 canvas textures & door stencils
-    remotePlayerAvatar.ts    3D masked explorer avatars (player.glb) with tinted discs, aimed lantern beams & muzzle flashes
-    state.ts                 SavedGameState & localStorage persistence
-  net/
-    protocol.ts              Typed host-authoritative lobby, pose, world-action & Giant sync messages
-    networkManager.ts        PeerJS / WebRTC lobby host/client lifecycle, 6-char codes, ?join= links & voice mesh
-    voiceAudio.ts            WebRTC mic capture (PTT/Open/Mute) + dual 3D proximity / 1974 tether-radio DSP
-  content/
-    intake.ts                5-color canon order (Blue -> Green -> Violet -> Yellow -> Red) & unique lobby assignment
-    dialogue.ts              Planned hub/debrief dialogue data for future campaign acts
-    documents.ts             Planned multi-layer document data for future campaign acts
-    evidenceBoard.ts         Planned evidence wall deduction pairs
-    memories.ts              Planned memory echo definitions
-  ui/
-    uiManager.ts             Title screen, camcorder HUD, pause, settings, clipping viewer, complete & Signal Lost screens
-public/
-  models/                    hub.glb, player.glb, blue_prologue.glb
-  audio/                     music/, ambience/, sfx/, voice/ (lines/ + CHATTERBOX_BATCH_SHEET.md)
-models/                      Blender source files, generation scripts, and standalone preview viewers
-docs/                        Design & technical documentation
+  content/   script.ts (every spoken line), documents.ts, intake.ts (disc colours and order)
+  engine/    ps1Pipeline, ps1Materials, worldFx (shared uniforms), lightBudget, batchStatic,
+             audio (mixer, loops, radio), horrorAudio (rooms, dread, hymn), radioVoice (queue), input, settings
+  game/      gameApp (loop, player, sequences), director (when to scare), photoSystem, firstPersonRig
+             hubScene + hubHaunt, blue/green/violet TestWorld
+             level.ts (interface) -> yellowTestWorld, redTestWorld, endingWorld, insideWorld
+             watchers (instanced crowd), crawler (Unclean), figure (posed humans), reedField
+  net/       protocol, networkManager, voiceAudio
+  ui/        uiManager
+models/scripts/   Blender builders; sdf_sculpt.py and character_rig.py make the bodies
+tools/voice/      generate_lines.py records script.ts with Kokoro
 ```
+
+New places should implement `Level` rather than add another branch to `gameApp.ts`. `dialogue.ts`, `memories.ts`, `evidenceBoard.ts` and `bluePrologueScene.ts` are unused leftovers.
 
 ## Debug / Playtest Hooks (`window.__SEA_DEBUG__`)
 
-`GameApp` exposes lightweight playtest helpers on `window.__SEA_DEBUG__` (`enterBlue`, `enterHub`, `setLook`, `teleport`, `gotoCorridor`, `triggerReturnClimax`, `triggerWatchersView`, `fireShot`, `getState`) for rapid verification of scenes and horror sequences.
+`GameApp` exposes lightweight playtest helpers on `window.__SEA_DEBUG__` (`enterHub`, `enterBlue` ... `enterRed`, `enterInside`, `enterEnding(id)`, `setStage(n)`, `tp(x,y,z)`, `look(yaw,pitch)`, `act(action)`, `shoot()`, `level()`, `getState()`) for rapid verification of scenes and horror sequences.
 
 ## Multiplayer & Lobbies (Implemented — D-034, D-038, D-043, D-050)
 
@@ -77,4 +58,4 @@ docs/                        Design & technical documentation
 
 ## Licensing
 
-The project adapts **SCP-093** by NekoChris (CC BY-SA 3.0). Non-AI audio sources are credited in `AUDIO_CREDITS.md`. Confirm full CC BY-SA 3.0 compliance before public release.
+The project adapts **SCP-093** by NekoChris (CC BY-SA 3.0). Recordings and synthesised voices are credited in `AUDIO_CREDITS.md`. Confirm full CC BY-SA 3.0 compliance before public release.

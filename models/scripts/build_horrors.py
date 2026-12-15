@@ -1,35 +1,30 @@
 """
-Sea of Reeds (SCP-093) — Shared Nightmare Horror Entities Sculptor (Blender 5.3+)
-================================================================================
-Sculpts high-craft PS1-dithered organic horror anatomy shared across Levels Blue,
-Green, and Violet:
-  1. watcher_horror.glb      — Emaciated stooped void-humanoid with sunken orbital
-                               hollows, jutting clavicles/spine, tattered frayed
-                               shroud hem, and long spindly 5-fingered clawed arms
-                               (separate Body, Head, ArmL, ArmR pivots!).
-  2. green_unclean_torso.glb — Grotesque half-body crawling Unclean with sculpted
-                               sunken ribcage, protruding spinal vertebrae, ragged
-                               severed lower abdomen with viscera tendrils,
-                               stretched-skin sealed-feature oval head, and
-                               3-segment sinewy elastic arms with 5-fingered
-                               splayed grasping hands!
-  3. violet_unclean_torso.glb — Same horrific Unclean sculpt with V_Unclean_* node
-                               names & dripping brown gel globs for Level Violet.
-  4. blue_unclean_colossus.glb — Towering hunched mist-shrouded Blue Test colossus
-                               with sculpted sunken ribs, dorsal vertebrae ridge,
-                               stubby grasping arms, and pivoted featureless head.
+Sea of Reeds (SCP-093): creature sculptor (Blender 5.3+)
+========================================================
+Every creature is a signed-distance sculpt (see sdf_sculpt.py), decimated to a PS1 budget with occlusion
+baked into vertex colours.
+
+  unclean_giant.glb    Colossal half-body. Starved, too many elbows, a head that is one long scream under
+                       sealed skin, and the people it absorbed still pressing out through its chest and arms.
+  watcher_horror.glb   The man in the long coat. No face, only where one was wiped away.
+  watcher_woman.glb    Sunday dress and hat.
+  watcher_child.glb    Small. Head slightly too large.
+  flesh_throat.glb     One ring of the throat inside an Unclean, lined with the absorbed.
+
+Node names and pivots are a contract with src/game/horrorModels.ts:
+  Giant_Torso, Giant_Head, Giant_Arm{L,R}_{Upper,Fore,Hand}, Giant_Viscera
+  Watcher_Body, Watcher_Head, Watcher_ArmL, Watcher_ArmR
 
 Run headless:
   blender --background --python models/scripts/build_horrors.py
 """
+import math
 import os
 import sys
-import math
-import random
-import bpy
+
 import bmesh
+import bpy
 import numpy as np
-from mathutils import Vector, Euler
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -38,728 +33,422 @@ if SCRIPT_DIR not in sys.path:
 from ps1_kit import (
     reset_scene,
     make_collection,
-    create_mesh_obj,
-    add_cyl,
     make_ps1_material,
     _hash_noise,
-    paint_gradient_vcol,
     export_collection_glb,
-    add_light,
-    render_shot,
 )
+from sdf_sculpt import Field
 
 PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 ASSETS_DIR = os.path.join(PROJECT_ROOT, "models", "assets")
 BLEND_DIR = os.path.join(PROJECT_ROOT, "models", "blend")
 PUBLIC_MODELS_DIR = os.path.join(PROJECT_ROOT, "public", "models")
-HORROR_REF_DIR = os.path.join(PROJECT_ROOT, "docs", "reference", "horrors")
 
 
 # ---------------------------------------------------------------------------
-# Procedural Horror Textures (Stretched Mottled Flesh, Dark Viscera, Void Ash)
+# Textures
 # ---------------------------------------------------------------------------
 
-def tex_horror_flesh(w=128, h=128, seed=9311):
-    """Taut stretched mottled pale-gray/sickly-ochre skin with dark veins, pores & amber seepage."""
-    n1 = _hash_noise(w, h, seed, 6) * 0.55 + _hash_noise(w, h, seed + 1, 2) * 0.45
-    n2 = _hash_noise(w, h, seed + 17, 4)
-    vein = np.abs(_hash_noise(w, h, seed + 31, 3) - 0.5)
-    vein_mask = np.clip(1.0 - vein * 18.0, 0.0, 1.0)
-    ys = np.linspace(0, 1, h)[:, None]
-    drip = np.clip((1.0 - ys) * 1.45 - n2 * 0.65, 0.0, 1.0)
-
-    r = np.clip(0.38 + (n1 - 0.5) * 0.16 - vein_mask * 0.11 - drip * 0.16, 0.06, 0.80)
-    g = np.clip(0.35 + (n1 - 0.5) * 0.14 - vein_mask * 0.12 - drip * 0.18, 0.05, 0.76)
-    b = np.clip(0.31 + (n2 - 0.5) * 0.13 - vein_mask * 0.07 - drip * 0.21, 0.04, 0.72)
-
-    img = np.zeros((h, w, 4), dtype=np.float32)
-    img[:, :, 0] = r
-    img[:, :, 1] = g
-    img[:, :, 2] = b
-    img[:, :, 3] = 1.0
-    return img
+def tex_tallow_skin(w=128, h=128, seed=9311):
+    """Drowned tallow: grey-yellow skin, thin enough to see veins and old bruising through."""
+    n1 = _hash_noise(w, h, seed, 16) * 0.5 + _hash_noise(w, h, seed + 1, 4) * 0.3 + _hash_noise(w, h, seed + 2, 1) * 0.2
+    bruise = np.clip((_hash_noise(w, h, seed + 17, 24) - 0.52) * 3.2, 0, 1)
+    vein = np.abs(_hash_noise(w, h, seed + 31, 12) - 0.5) + 0.35 * np.abs(_hash_noise(w, h, seed + 32, 5) - 0.5)
+    vein = np.clip(1.0 - vein * 13.0, 0, 1)
+    pore = (_hash_noise(w, h, seed + 40, 1) > 0.94).astype(np.float32)
+    base = np.stack([0.60 + (n1 - 0.5) * 0.34, 0.55 + (n1 - 0.5) * 0.34, 0.44 + (n1 - 0.5) * 0.30], -1)
+    base = base * (1 - bruise[..., None] * np.array([0.34, 0.50, 0.34]))
+    base = base * (1 - vein[..., None] * np.array([0.42, 0.30, 0.16]))
+    base = base * (1 - pore[..., None] * 0.22)
+    return np.dstack([np.clip(base, 0.02, 1), np.ones((h, w))]).astype(np.float32)
 
 
-def tex_horror_viscera(w=64, h=64, seed=9322):
-    """Glistening dark amber-brown coagulated gel & torn tissue."""
-    n1 = _hash_noise(w, h, seed, 5) * 0.6 + _hash_noise(w, h, seed + 2, 2) * 0.4
-    n2 = _hash_noise(w, h, seed + 9, 10)
-    img = np.zeros((h, w, 4), dtype=np.float32)
-    img[:, :, 0] = np.clip(0.24 + n1 * 0.14 + n2 * 0.06, 0.06, 0.50)
-    img[:, :, 1] = np.clip(0.11 + n1 * 0.08 + n2 * 0.03, 0.03, 0.28)
-    img[:, :, 2] = np.clip(0.05 + n1 * 0.04, 0.01, 0.16)
-    img[:, :, 3] = 1.0
-    return img
-
-
-def tex_watcher_shroud(w=64, h=64, seed=9333):
-    """Deep achromatic charcoal-void cloth/skin grain with subtle vertical streak grime."""
-    n1 = _hash_noise(w, h, seed, 4)
-    ys = np.linspace(0, 1, h)[:, None]
-    streak = _hash_noise(w, h, seed + 5, 12) * 0.04
-    v = np.clip(0.04 + n1 * 0.05 + streak + ys * 0.02, 0.01, 0.16)
-    img = np.zeros((h, w, 4), dtype=np.float32)
-    img[:, :, 0] = v
-    img[:, :, 1] = v
-    img[:, :, 2] = v * 1.04
-    img[:, :, 3] = 1.0
-    return img
+def tex_dark_viscera(w=64, h=64, seed=9322):
+    """Brown-black gel the Unclean leave on everything."""
+    n = _hash_noise(w, h, seed, 8) * 0.6 + _hash_noise(w, h, seed + 1, 2) * 0.4
+    hi = np.clip((n - 0.62) * 5, 0, 1)
+    rgb = np.stack([0.13 + hi * 0.26, 0.065 + hi * 0.13, 0.035 + hi * 0.05], -1)
+    return np.dstack([rgb, np.ones((h, w))]).astype(np.float32)
 
 
 # ---------------------------------------------------------------------------
-# 1. NIGHTMARE WATCHER SCULPT (watcher_horror.glb)
+# Watchers: people from an old photograph, in a different film stock to everything around them
 # ---------------------------------------------------------------------------
 
-def build_watcher_horror(mats, col):
-    """
-    Emaciated, unnaturally tall (~2.08m), stooped void-humanoid facing +Y in Blender
-    (-Z in Three.js). Four cleanly pivoted parts:
-      - Watcher_Body : hunched torso, jutting clavicles/scapulae, dorsal spine ridge,
-                       clinging tattered shroud with jagged frayed hem strips.
-      - Watcher_Head : pivoted at neck (0, 0.06, 1.72) — elongated gaunt skull-like
-                       featureless face with deep sunken orbital hollows & gaunt cheeks.
-      - Watcher_ArmL : pivoted at left shoulder (-0.23, 0.02, 1.54) — long spindly
-                       crooked arm + splayed 5-fingered elongated bony claws.
-      - Watcher_ArmR : pivoted at right shoulder (+0.23, 0.02, 1.54) — mirror claw arm.
-    """
-    shroud = mats["watcher"]
-
-    # --- A. Stooped Emaciated Body + Tattered Shroud Hem (24 radial segs x 16 rings) ---
-    bm_body = bmesh.new()
-    segs = 24
-    # (z, y_shift, rx, ry, pinch_chest, ragged_amp)
-    profile = [
-        (0.00, -0.02, 0.21, 0.14, 0.0, 0.055),   # frayed irregular hem dragging near ground
-        (0.18, -0.02, 0.19, 0.13, 0.0, 0.042),
-        (0.42, -0.01, 0.175, 0.12, 0.0, 0.022),
-        (0.70, -0.01, 0.160, 0.115, 0.0, 0.012),
-        (0.95, 0.00, 0.138, 0.105, 0.04, 0.006), # emaciated pinched waist
-        (1.14, 0.01, 0.155, 0.112, 0.14, 0.004), # sunken hollow lower ribcage
-        (1.30, 0.02, 0.182, 0.125, 0.16, 0.003), # bony ribcage flare
-        (1.44, 0.04, 0.215, 0.132, 0.12, 0.002), # stooped upper chest
-        (1.55, 0.05, 0.238, 0.135, 0.08, 0.000), # hunched broad bony shoulders
-        (1.63, 0.04, 0.168, 0.112, 0.04, 0.000), # hunched trapezius / clavicle shelf
-        (1.69, 0.05, 0.072, 0.074, 0.00, 0.000), # thin sinewy neck base
-        (1.76, 0.06, 0.054, 0.058, 0.00, 0.000), # elongated forward-craned neck
-    ]
-
-    ring_verts = []
-    for r_idx, (z, yc, rx, ry, rib_pinch, rag) in enumerate(profile):
-        ring = []
-        for s in range(segs):
-            a = (2.0 * math.pi * s) / segs
-            ca, sa = math.cos(a), math.sin(a)
-            # Front = +Y (sa > 0), Back = -Y (sa < 0)
-            # Carve sunken sternum hollow on front chest & protruding spine vertebrae along back!
-            front_hollow = -0.024 * rib_pinch * max(0.0, sa) ** 3
-            rib_ridges = 0.012 * rib_pinch * math.sin(z * 38.0) * (1.0 - abs(sa))
-            spine_ridge = 0.032 * max(0.0, -sa) ** 6 * (0.5 + 0.5 * math.sin(z * 42.0)) if (1.0 < z < 1.66) else 0.0
-            clavicle = 0.022 * max(0.0, sa) * abs(ca) if (1.50 < z < 1.60) else 0.0
-            # Jagged vertical folds / tatters near the shroud hem
-            hem_fold = rag * (math.sin(a * 5.0 + 0.4) * 0.6 + math.cos(a * 9.0 - 0.8) * 0.4)
-            z_jag = -0.14 * max(0.0, math.sin(a * 7.0 + 0.6)) if r_idx == 0 else 0.0
-
-            vx = ca * (rx + rib_ridges + hem_fold)
-            vy = yc + sa * (ry + front_hollow + spine_ridge + clavicle + hem_fold * 0.6)
-            vz = max(0.0, z + z_jag)
-            ring.append(bm_body.verts.new((vx, vy, vz)))
-        ring_verts.append(ring)
-
-    for ri in range(len(ring_verts) - 1):
-        r0, r1 = ring_verts[ri], ring_verts[ri + 1]
-        for s in range(segs):
-            sn = (s + 1) % segs
-            bm_body.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
-    # Cap top & bottom cleanly
-    bm_body.faces.new(list(reversed(ring_verts[0])))
-    bm_body.faces.new(ring_verts[-1])
-
-    # Add ragged hanging shroud tatters drifting off lower hips/hem
-    for ti in range(6):
-        ta = (2.0 * math.pi * ti) / 6.0 + 0.35
-        tx = math.cos(ta) * 0.19
-        ty = math.sin(ta) * 0.13
-        ret_t = bmesh.ops.create_cube(bm_body, size=1.0)
-        bmesh.ops.scale(bm_body, vec=Vector((0.035, 0.014, 0.42 + (ti % 3) * 0.11)), verts=ret_t["verts"])
-        bmesh.ops.rotate(bm_body, cent=Vector((0, 0, 0)), matrix=Euler((0.08, 0.06, ta), 'XYZ').to_matrix(), verts=ret_t["verts"])
-        bmesh.ops.translate(bm_body, verts=ret_t["verts"], vec=Vector((tx, ty, 0.24)))
-
-    body_obj = create_mesh_obj("Watcher_Body", bm_body, shroud, col, smooth=True, uv_scale=1.5)
-    paint_gradient_vcol(body_obj, z_min=0.0, z_max=1.8, bottom_mul=0.45, top_mul=1.0)
-
-    # --- B. Gaunt Hollow-Socket Featureless Cranium (Watcher_Head, pivoted at neck (0, 0.06, 1.74)) ---
-    bm_head = bmesh.new()
-    bmesh.ops.create_uvsphere(bm_head, u_segments=24, v_segments=18, radius=1.0)
-    for v in bm_head.verts:
-        x, y, z = v.co.x, v.co.y, v.co.z
-        # Elongate into an unnaturally gaunt skull-oval leaning slightly forward
-        x *= 0.098
-        y *= 0.118
-        z *= 0.158
-        # Narrow gaunt lower jaw / slack chin taper
-        if z < -0.02:
-            jaw_t = min(1.0, (-z - 0.02) / 0.14)
-            x *= 1.0 - jaw_t * 0.36
-            y *= 1.0 - jaw_t * 0.16
-            if y > 0.02:
-                # Subtle elongated slack-jaw stretch
-                z -= jaw_t * 0.026
-        # Carve DEEP sunken dark eye-socket hollows on front face (+Y) so light dies inside them!
-        if y > 0.03:
-            for ex in (-0.038, 0.038):
-                d_eye = math.hypot((x - ex) / 0.030, (z - 0.024) / 0.028)
-                if d_eye < 1.0:
-                    indent = (1.0 - d_eye * d_eye) ** 1.5
-                    y -= indent * 0.034
-            # Subtle sharp cheekbones beneath sockets + gaunt sunken cheek hollows
-            for cx in (-0.056, 0.056):
-                d_cheek = math.hypot((x - cx) / 0.034, (z + 0.042) / 0.042)
-                if d_cheek < 1.0:
-                    y -= ((1.0 - d_cheek * d_cheek) ** 1.4) * 0.022
-            # Subtle sealed nasal bridge ridge
-            d_nose = math.hypot(x / 0.015, (z - 0.002) / 0.035)
-            if d_nose < 1.0:
-                y += (1.0 - d_nose * d_nose) * 0.012
-            # Shallow stretched vertical hollow where a mouth should be (sealed shut!)
-            d_mouth = math.hypot(x / 0.026, (z + 0.072) / 0.034)
-            if d_mouth < 1.0:
-                y -= (1.0 - d_mouth * d_mouth) * 0.016
-        # Shift cranium up above neck pivot
-        v.co = Vector((x, y + 0.015, z + 0.145))
-
-    head_obj = create_mesh_obj("Watcher_Head", bm_head, shroud, col, loc=(0.0, 0.06, 1.74), smooth=True, uv_scale=2.4)
-    paint_gradient_vcol(head_obj, z_min=1.65, z_max=2.08, bottom_mul=0.65, top_mul=1.0)
-
-    # --- C. Long Spindly Crooked Arms + Splayed 5-Fingered Bony Claws (Watcher_ArmL / Watcher_ArmR) ---
-    for sgn, tag in ((-1, "L"), (1, "R")):
-        bm_arm = bmesh.new()
-        # Local origin at shoulder joint (sgn*0.23, 0.03, 1.53); arm hangs ~1.02m down past knees!
-        arm_spine = [
-            (Vector((0.0, 0.0, 0.0)), 0.048),                 # shoulder cap
-            (Vector((sgn * 0.035, 0.015, -0.22)), 0.034),     # gaunt upper arm
-            (Vector((sgn * 0.058, -0.022, -0.44)), 0.038),    # knobby crooked elbow bent back
-            (Vector((sgn * 0.042, 0.035, -0.68)), 0.028),     # long sinewy forearm
-            (Vector((sgn * 0.026, 0.072, -0.84)), 0.024),     # twisted bony wrist
-            (Vector((sgn * 0.022, 0.088, -0.92)), 0.034),     # narrow splayed palm
-        ]
-        n_s = 8
-        a_rings = []
-        for idx, (pt, rad) in enumerate(arm_spine):
-            if idx < len(arm_spine) - 1:
-                tang = (arm_spine[idx + 1][0] - pt).normalized()
-            else:
-                tang = (pt - arm_spine[idx - 1][0]).normalized()
-            up_ref = Vector((1, 0, 0)) if abs(tang.x) < 0.8 else Vector((0, 1, 0))
-            u_ax = tang.cross(up_ref).normalized()
-            v_ax = tang.cross(u_ax).normalized()
-            ring = []
-            for s in range(n_s):
-                ang = (2.0 * math.pi * s) / n_s
-                rx = rad * (1.25 if idx == len(arm_spine) - 1 else 1.0)
-                ry = rad * (0.65 if idx == len(arm_spine) - 1 else 1.0)
-                p = pt + u_ax * (math.cos(ang) * rx) + v_ax * (math.sin(ang) * ry)
-                ring.append(bm_arm.verts.new(p))
-            a_rings.append(ring)
-        for ri in range(len(a_rings) - 1):
-            r0, r1 = a_rings[ri], a_rings[ri + 1]
-            for s in range(n_s):
-                sn = (s + 1) % n_s
-                bm_arm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
-        bm_arm.faces.new(list(reversed(a_rings[0])))
-        bm_arm.faces.new(a_rings[-1])
-
-        # Smooth rounded deltoid shoulder cap fusing arm organically into stooped body!
-        ret_sh = bmesh.ops.create_uvsphere(bm_arm, u_segments=10, v_segments=8, radius=0.054)
-        bmesh.ops.scale(bm_arm, vec=Vector((0.95, 0.90, 1.15)), verts=ret_sh["verts"])
-        bmesh.ops.translate(bm_arm, verts=ret_sh["verts"], vec=Vector((0.0, 0.0, -0.01)))
-        # Rounded bony palm mound seamlessly bridging wrist into all 5 finger roots
-        ret_pm = bmesh.ops.create_uvsphere(bm_arm, u_segments=8, v_segments=6, radius=0.036)
-        bmesh.ops.scale(bm_arm, vec=Vector((1.18, 0.68, 1.35)), verts=ret_pm["verts"])
-        bmesh.ops.translate(bm_arm, verts=ret_pm["verts"], vec=Vector((sgn * 0.022, 0.088, -0.92)))
-
-        # 5 Unnaturally Long Tapered Bony Fingers slightly curled inward like claws!
-        palm_c = Vector((sgn * 0.022, 0.088, -0.92))
-        finger_specs = [
-            (-0.026 * sgn, 0.010, 0.145, 0.25),   # thumb
-            (-0.016 * sgn, 0.015, 0.195, 0.10),   # index
-            (0.000,        0.018, 0.220, 0.02),   # middle (longest!)
-            (0.015 * sgn,  0.015, 0.205, -0.06),  # ring
-            (0.026 * sgn,  0.008, 0.170, -0.14),  # pinky
-        ]
-        for fx, fy, flen, spread in finger_specs:
-            f0 = palm_c + Vector((fx, fy, 0.018))  # anchored cleanly INSIDE palm mound!
-            f1 = f0 + Vector((spread * 0.16 * sgn, 0.032, -flen * 0.52))
-            f2 = f1 + Vector((spread * 0.10 * sgn - 0.028 * sgn, 0.010, -flen * 0.48))
-            f_pts = [(f0, 0.011), (f1, 0.008), (f2, 0.0035)]
-            f_rings = []
-            for fi, (fp, fr) in enumerate(f_pts):
-                ft = (f_pts[fi + 1][0] - fp).normalized() if fi < 2 else (fp - f_pts[fi - 1][0]).normalized()
-                ur = Vector((1, 0, 0)) if abs(ft.x) < 0.8 else Vector((0, 1, 0))
-                ua = ft.cross(ur).normalized()
-                va = ft.cross(ua).normalized()
-                frg = []
-                for s in range(5):
-                    ang = (2.0 * math.pi * s) / 5
-                    frg.append(bm_arm.verts.new(fp + ua * (math.cos(ang) * fr) + va * (math.sin(ang) * fr)))
-                f_rings.append(frg)
-            for ri in range(2):
-                r0, r1 = f_rings[ri], f_rings[ri + 1]
-                for s in range(5):
-                    sn = (s + 1) % 5
-                    bm_arm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
-            bm_arm.faces.new(f_rings[-1])
-
-        create_mesh_obj(f"Watcher_Arm{tag}", bm_arm, shroud, col, loc=(sgn * 0.202, 0.03, 1.51), smooth=True, uv_scale=2.0)
+PALE = 0.74
 
 
-# ---------------------------------------------------------------------------
-# 2. GROTESQUE SCULPTED UNCLEAN TORSO (Shared Builder for Green & Violet!)
-# ---------------------------------------------------------------------------
+def _wiped_head(f, c, r, hat=None, hair=None):
+    """An ordinary head with the face smoothed off. The sockets are still there, faintly."""
+    x, y, z = c
+    f.add(f.ellipsoid((x, y, z), (r * 0.80, r * 0.93, r * 1.22)))
+    f.add(f.ellipsoid((x, y + r * 0.18, z - r * 0.55), (r * 0.58, r * 0.62, r * 0.66)), r * 0.35)
+    for s in (-1, 1):
+        f.cut(f.ellipsoid((x + s * r * 0.34, y + r * 0.98, z + r * 0.10), (r * 0.25, r * 0.22, r * 0.20)), r * 0.28)
+        f.add(f.ellipsoid((x + s * r * 0.80, y - r * 0.05, z - r * 0.05), (r * 0.10, r * 0.17, r * 0.26)), r * 0.06)
+    f.cut(f.ellipsoid((x, y + r * 0.98, z - r * 0.64), (r * 0.30, r * 0.16, r * 0.09)), r * 0.20)
+    if hair == 'bob':
+        f.add(f.ellipsoid((x, y - r * 0.22, z + r * 0.20), (r * 1.02, r * 1.02, r * 1.18)), r * 0.05)
+        f.cut(f.ellipsoid((x, y + r * 1.05, z - r * 0.18), (r * 0.74, r * 0.78, r * 1.05)), r * 0.06)
+        f.add(f.ellipsoid((x, y + r * 0.22, z - r * 0.10), (r * 0.70, r * 0.70, r * 1.06)), r * 0.04)
+    if hat == 'fedora':
+        f.add(f.ellipsoid((x, y - r * 0.05, z + r * 0.70), (r * 1.62, r * 1.80, r * 0.13), rot_x=0.10))
+        f.add(f.ellipsoid((x, y - r * 0.10, z + r * 1.06), (r * 0.92, r * 1.06, r * 0.66)), r * 0.10)
+        f.cut(f.ellipsoid((x, y - r * 0.05, z + r * 1.78), (r * 0.26, r * 0.95, r * 0.30)), r * 0.18)
+    elif hat == 'sunday':
+        f.add(f.ellipsoid((x, y - r * 0.10, z + r * 0.74), (r * 2.05, r * 1.95, r * 0.13), rot_x=0.16, rot_y=0.10))
+        f.add(f.ellipsoid((x, y - r * 0.12, z + r * 0.98), (r * 0.90, r * 0.94, r * 0.46)), r * 0.10)
 
-def _add_tube_to_bmesh(bm, pts_rads, segs=8, cap_start=True, cap_end=True):
-    """Append a smooth organic lofted tube into an existing bmesh."""
-    rings = []
-    for idx, (pt, rad_x, rad_y) in enumerate(pts_rads):
-        if idx < len(pts_rads) - 1:
-            tang = (pts_rads[idx + 1][0] - pt).normalized()
+
+def build_watcher(col, mat, kind):
+    """kind: man | woman | child. Feet at z = 0, facing +Y."""
+    neck_z = {'man': 1.60, 'woman': 1.50, 'child': 0.92}[kind]
+    sh_w = {'man': 0.205, 'woman': 0.165, 'child': 0.125}[kind]
+    sh_z = neck_z - (0.11 if kind != 'child' else 0.075)
+
+    f = Field((-0.48, -0.40, -0.03), (0.48, 0.40, neck_z + 0.12), 0.0135)
+    if kind == 'man':
+        # Long overcoat, hem a little too low, shoes just visible
+        f.add(f.chain([(0, 0, 1.40), (0, 0.0, 1.10), (0, -0.01, 0.70), (0, -0.02, 0.24)], [0.135, 0.145, 0.165, 0.205], 0.05))
+        f.add(f.capsule((-sh_w, 0, sh_z), (sh_w, 0, sh_z), 0.085), 0.09)
+        f.d = np.maximum(f.d, 0.20 - f.Z)
+        f.cut(f.box((0, 0.22, 0.45), (0.012, 0.12, 0.40)), 0.03)
+        for s in (-1, 1):
+            f.add(f.capsule((s * 0.085, 0.0, 0.30), (s * 0.085, -0.01, 0.07), 0.062, 0.05))
+            f.add(f.ellipsoid((s * 0.095, 0.06, 0.045), (0.055, 0.135, 0.048)), 0.02)
+        f.add(f.capsule((0, 0, sh_z), (0, 0.02, neck_z + 0.08), 0.058, 0.05), 0.04)
+    elif kind == 'woman':
+        f.add(f.chain([(0, 0, 1.34), (0, 0, 1.08), (0, 0, 0.86), (0, 0, 0.46)], [0.115, 0.088, 0.16, 0.285], 0.05))
+        f.add(f.capsule((-sh_w, 0, sh_z), (sh_w, 0, sh_z), 0.066), 0.08)
+        f.add(f.ellipsoid((0, 0.06, 1.24), (0.125, 0.075, 0.085)), 0.06)
+        ang = np.arctan2(f.Y, f.X)
+        f.d = f.d + np.clip((1.0 - f.Z) * 0.022, 0, 0.016) * np.cos(ang * 11)
+        f.d = np.maximum(f.d, 0.43 - f.Z)
+        for s in (-1, 1):
+            f.add(f.capsule((s * 0.065, 0, 0.50), (s * 0.06, 0, 0.08), 0.048, 0.030))
+            f.add(f.ellipsoid((s * 0.062, 0.05, 0.035), (0.036, 0.105, 0.035)), 0.02)
+        f.add(f.capsule((0, 0, sh_z), (0, 0.02, neck_z + 0.08), 0.046, 0.040), 0.04)
+    else:
+        f.add(f.chain([(0, 0, 0.80), (0, 0, 0.62), (0, 0, 0.44)], [0.088, 0.092, 0.135], 0.04))
+        f.add(f.capsule((-sh_w, 0, sh_z), (sh_w, 0, sh_z), 0.052), 0.06)
+        f.d = np.maximum(f.d, 0.38 - f.Z)
+        for s in (-1, 1):
+            f.add(f.capsule((s * 0.052, 0, 0.44), (s * 0.055, 0, 0.06), 0.040, 0.030))
+            f.add(f.ellipsoid((s * 0.057, 0.035, 0.032), (0.036, 0.078, 0.034)), 0.015)
+        f.add(f.capsule((0, 0, sh_z), (0, 0.01, neck_z + 0.07), 0.034, 0.030), 0.03)
+    f.noise(0.004, 34, seed=5)
+
+    def body_tint(p, n):
+        g = np.full(len(p), 0.15 if kind == 'man' else 0.36 if kind == 'woman' else 0.50)
+        if kind == 'man':
+            g = np.where((np.abs(p[:, 0]) < 0.034) & (p[:, 1] > 0.05) & (p[:, 2] > 1.22), 0.58, g)
+            g = np.where(p[:, 2] < 0.20, 0.12, g)
         else:
-            tang = (pt - pts_rads[idx - 1][0]).normalized()
-        up_ref = Vector((1, 0, 0)) if abs(tang.x) < 0.8 else Vector((0, 0, 1))
-        u_ax = tang.cross(up_ref).normalized()
-        v_ax = tang.cross(u_ax).normalized()
-        ring = []
-        for s in range(segs):
-            a = (2.0 * math.pi * s) / segs
-            p = pt + u_ax * (math.cos(a) * rad_x) + v_ax * (math.sin(a) * rad_y)
-            ring.append(bm.verts.new(p))
-        rings.append(ring)
-    for ri in range(len(rings) - 1):
-        r0, r1 = rings[ri], rings[ri + 1]
-        for s in range(segs):
-            sn = (s + 1) % segs
-            bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
-    if cap_start:
-        bm.faces.new(list(reversed(rings[0])))
-    if cap_end:
-        bm.faces.new(rings[-1])
+            hem = 0.43 if kind == 'woman' else 0.38
+            g = np.where(p[:, 2] < hem, 0.60, g)
+        g = np.where(p[:, 2] < 0.075, 0.06, g)
+        g = np.where(p[:, 2] > neck_z - 0.01, PALE * 0.82, g)
+        return np.repeat(g[:, None], 3, 1)
 
+    f.to_object('Watcher_Body', {'man': 900, 'woman': 900, 'child': 620}[kind], mat, col, tint=body_tint,
+                uv_scale=2.0, ao_dist=0.05)
 
-def build_unclean_crawling_horror(mats, col, name_mode="green", add_gel_drips=True):
-    """
-    Grotesque, anatomically disturbing half-body crawling Unclean centered at (0,0,0),
-    facing +Y in Blender (-Z in Three.js).
-    name_mode == 'green'  -> TorsoBody, Head, ArmLeftUpper/Forearm/Hand, ArmRightUpper/Forearm/Hand
-    name_mode == 'violet' -> V_Unclean_Torso, V_Unclean_Head, V_Unclean_Arm{Left,Right}_{Upper,Fore,Hand}
-    """
-    skin = mats["unclean_skin"]
-    visc = mats["viscera"]
+    # Head. Pivot at the base of the skull.
+    r = {'man': 0.118, 'woman': 0.108, 'child': 0.116}[kind]
+    f = Field((-0.30, -0.30, -0.10), (0.30, 0.32, 0.42), 0.0095)
+    _wiped_head(f, (0, 0.02, r * 1.02), r, hat={'man': 'fedora', 'woman': 'sunday', 'child': None}[kind],
+                hair={'man': None, 'woman': 'bob', 'child': 'bob'}[kind])
+    f.add(f.capsule((0, 0.0, -0.07), (0, 0.01, r * 0.5), 0.046 * (r / 0.118)), 0.02)
 
-    def nm(key):
-        if name_mode == "violet":
-            return {
-                "torso": "V_Unclean_Torso",
-                "head": "V_Unclean_Head",
-                "lu": "V_Unclean_ArmLeft_Upper",
-                "lf": "V_Unclean_ArmLeft_Fore",
-                "lh": "V_Unclean_ArmLeft_Hand",
-                "ru": "V_Unclean_ArmRight_Upper",
-                "rf": "V_Unclean_ArmRight_Fore",
-                "rh": "V_Unclean_ArmRight_Hand",
-                "visc": "V_Unclean_SeveredViscera",
-                "drip": "V_Unclean_GelDrip",
-            }[key]
-        return {
-            "torso": "TorsoBody",
-            "head": "Head",
-            "lu": "ArmLeftUpper",
-            "lf": "ArmLeftForearm",
-            "lh": "ArmLeftHand",
-            "ru": "ArmRightUpper",
-            "rf": "ArmRightForearm",
-            "rh": "ArmRightHand",
-            "visc": "SeveredViscera",
-            "drip": "GelDrip",
-        }[key]
+    def head_tint(p, n):
+        z = (p[:, 2] - r * 1.02) / r
+        y = (p[:, 1] - 0.02) / r
+        g = np.full(len(p), PALE)
+        if kind == 'man':
+            g = np.where(z > 0.60, 0.10, g)
+        else:
+            rad = np.sqrt((p[:, 0] / r) ** 2 + (z + 0.12) ** 2 * 0.62)
+            g = np.where((y < 0.42) | (rad > 0.78), 0.11, g)
+            if kind == 'woman':
+                g = np.where(z > 0.66, 0.40, g)
+        return np.repeat(g[:, None], 3, 1)
 
-    # --- A. Grotesque Sculpted Hunched Upper Torso (28 segs x 16 rings!) ---
-    # Deeply sunken ribcage hollows, protruding dorsal spinal knobs, jutting collarbones,
-    # and ragged abruptly severed lower waist (ZERO rear/hips/legs!).
-    bm_t = bmesh.new()
-    segs = 28
-    # (y_center, z_center, rx, ry, tilt_x, rib_amt, spine_amt, rag_amt)
-    t_spec = [
-        (-5.1, 0.35, 2.8, 1.9, 0.50, 0.0, 0.2, 0.85),   # jagged severed lower abdomen stump
-        (-4.3, 1.40, 3.6, 2.5, 0.45, 0.2, 0.4, 0.35),   # distended torn lower gut
-        (-3.3, 2.80, 4.3, 2.9, 0.40, 0.7, 0.6, 0.00),   # floating lower ribs
-        (-2.2, 4.40, 4.8, 3.3, 0.34, 1.0, 0.8, 0.00),   # deeply grooved ribcage
-        (-1.0, 6.10, 5.4, 3.6, 0.28, 1.0, 0.9, 0.00),   # barrel chest & hollow sternum
-        (0.1,  7.80, 6.2, 3.9, 0.22, 0.6, 1.0, 0.00),   # massive hunched chest/pec bulge
-        (1.0,  9.30, 6.7, 4.1, 0.16, 0.2, 1.0, 0.00),   # colossal hunched shoulders/scapulae
-        (1.6, 10.65, 5.6, 3.7, 0.12, 0.0, 0.9, 0.00),   # hunched muscular trapezius hump
-        (2.0, 11.75, 4.0, 2.9, 0.08, 0.0, 0.6, 0.00),   # heavy collarbones & strained neck base
-        (2.3, 12.65, 2.45, 2.15, 0.04, 0.0, 0.3, 0.00), # sinewy thick neck stalk
-    ]
-    rings = []
-    for ri, (yc, zc, rx, ry, tilt, rib_a, sp_a, rag_a) in enumerate(t_spec):
-        ring = []
-        ct, st = math.cos(tilt), math.sin(tilt)
-        for s in range(segs):
-            a = (2.0 * math.pi * s) / segs
-            ca, sa = math.cos(a), math.sin(a)
-            # Front = +Y (sa > 0), Back = -Y (sa < 0)
-            # Carve anatomical sunken rib grooves + sternum cleft on front/sides
-            rib_wave = math.sin(zc * 2.55) * 0.38 * rib_a * (1.0 - 0.55 * abs(sa))
-            sternum = -0.68 * rib_a * (max(0.0, sa) ** 4) * math.exp(-((ca * 2.8) ** 2))
-            # Knobby protruding spinal vertebrae down the curved dorsal ridge!
-            vertebra = (0.72 + 0.45 * math.sin(zc * 3.1)) * sp_a * (max(0.0, -sa) ** 8)
-            # Jutting asymmetrical scapulae / shoulder blades on upper back
-            scap = 0.62 * max(0.0, -sa) * math.exp(-((abs(ca) - 0.52) / 0.22) ** 2) if (7.2 < zc < 10.8) else 0.0
-            # Clavicle ridges across front upper chest
-            clav = 0.42 * max(0.0, sa) * math.sin(abs(ca) * math.pi) if (10.5 < zc < 12.1) else 0.0
-            # Subtle organic lumpiness & torn-flesh jaggedness at severed lower waist
-            lump = 0.22 * math.sin(a * 3.0 + zc * 0.8) + 0.14 * math.cos(a * 5.0 - zc * 1.1)
-            rag_y = -rag_a * (0.65 + 0.55 * math.sin(a * 7.0 + 0.3) + 0.35 * math.cos(a * 11.0))
+    f.to_object('Watcher_Head', 620, mat, col, loc=(0, 0.0, neck_z + 0.085), tint=head_tint, uv_scale=2.0, ao_dist=0.045)
 
-            lx = ca * (rx + rib_wave + lump)
-            ly = sa * (ry + sternum + vertebra + scap + clav + lump * 0.7)
-            # Tilt ring around local X
-            wy = yc + ly * ct + rag_y
-            wz = max(0.08, zc + ly * st)
-            ring.append(bm_t.verts.new((lx, wy, wz)))
-        rings.append(ring)
+    # Arms: hanging dead straight, hands too long
+    up, fo, ha = {'man': (0.33, 0.33, 0.25), 'woman': (0.30, 0.30, 0.23), 'child': (0.19, 0.19, 0.15)}[kind]
+    k = {'man': 1.0, 'woman': 0.8, 'child': 0.6}[kind]
+    for s, tag in ((-1, 'L'), (1, 'R')):
+        L = up + fo + ha
+        f = Field((-0.16, -0.13, -L - 0.12), (0.16, 0.15, 0.10), 0.0095)
+        f.add(f.chain([(0, 0, 0), (s * 0.02, -0.01, -up), (s * 0.012, 0.02, -up - fo)],
+                      [0.064 * k, 0.052 * k, 0.046 * k], 0.02))
+        wrist = (s * 0.012, 0.022, -up - fo)
+        f.add(f.ellipsoid((wrist[0], wrist[1], wrist[2] - 0.055 * k), (0.022 * k, 0.042 * k, 0.06 * k)), 0.015)
+        for i in range(4):
+            yy = wrist[1] + (i - 1.5) * 0.021 * k
+            z0 = wrist[2] - 0.09 * k
+            ln = ha * (0.60 + 0.12 * (1.5 - abs(i - 1.4)))
+            f.add(f.chain([(wrist[0], yy, z0), (wrist[0] - s * 0.004, yy * 1.05, z0 - ln * 0.55),
+                           (wrist[0] - s * 0.014, yy, z0 - ln)], [0.0125 * k, 0.0115 * k, 0.009 * k]), 0.006)
+        f.add(f.capsule((wrist[0], wrist[1] + 0.035 * k, wrist[2] - 0.03 * k),
+                        (wrist[0] - s * 0.01, wrist[1] + 0.062 * k, wrist[2] - 0.125 * k), 0.013 * k, 0.010 * k), 0.01)
+        bare = -0.14 if kind != 'man' else -up - fo + 0.015
+        sleeve = {'man': 0.15, 'woman': 0.36, 'child': 0.50}[kind]
 
-    for ri in range(len(rings) - 1):
-        r0, r1 = rings[ri], rings[ri + 1]
-        for s in range(segs):
-            sn = (s + 1) % segs
-            bm_t.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
-    bm_t.faces.new(list(reversed(rings[0])))
-    bm_t.faces.new(rings[-1])
+        def arm_tint(p, n, bare=bare, sleeve=sleeve):
+            return np.repeat(np.where(p[:, 2] > bare, sleeve, PALE * 0.9)[:, None], 3, 1)
 
-    # Thick strained neck tendon cords connecting chest/clavicles up into skull base
-    for sgn in (-1, 1):
-        _add_tube_to_bmesh(
-            bm_t,
-            [
-                (Vector((sgn * 1.65, 3.1, 10.2)), 0.52, 0.45),
-                (Vector((sgn * 1.25, 2.95, 11.5)), 0.44, 0.38),
-                (Vector((sgn * 0.95, 2.75, 12.8)), 0.36, 0.34),
-            ],
-            segs=7,
-        )
-
-    torso_obj = create_mesh_obj(nm("torso"), bm_t, skin, col, smooth=True, uv_scale=0.16)
-    paint_gradient_vcol(torso_obj, z_min=0.0, z_max=13.0, bottom_mul=0.52, top_mul=1.0)
-
-    # Trailing glistening torn viscera & coagulated brown-amber tendrils from severed waist!
-    bm_visc = bmesh.new()
-    for vi in range(7):
-        vx = -2.4 + vi * 0.80
-        vlen = 2.6 + (vi % 3) * 1.15
-        _add_tube_to_bmesh(
-            bm_visc,
-            [
-                (Vector((vx, -4.6, 0.85 + (vi % 2) * 0.35)), 0.42, 0.35),
-                (Vector((vx * 1.08, -4.6 - vlen * 0.52, 0.38)), 0.30, 0.24),
-                (Vector((vx * 1.15, -4.6 - vlen, 0.14)), 0.14, 0.10),
-            ],
-            segs=6,
-        )
-    create_mesh_obj(nm("visc"), bm_visc, visc, col, smooth=True, uv_scale=0.35)
-
-    # --- B. Swollen Stretched-Skin Featureless Head (pivoted at neck (0, 2.4, 12.6)) ---
-    # Still 100% canonically FEATURELESS (no eyes, no nose, no mouth), BUT sculpted with
-    # terrifying taut stretched-flesh contours: subtle sunken pressure hollows where sockets
-    # & sealed jaw sit beneath the smooth pale skin, asymmetrical cranial swelling & brow ridge!
-    bm_h = bmesh.new()
-    bmesh.ops.create_uvsphere(bm_h, u_segments=24, v_segments=18, radius=1.0)
-    for v in bm_h.verts:
-        x, y, z = v.co.x, v.co.y, v.co.z
-        # Slightly oversized, unsettlingly elongated bloated oval cranium
-        x *= 2.10
-        y *= 2.55
-        z *= 3.15
-        # Subtle asymmetry & taut cranial bone ridges
-        x += 0.12 * math.sin(z * 0.9 + y * 0.5)
-        if z < -0.5:
-            # Heavy slack sealed chin/jaw taper
-            jt = min(1.0, (-z - 0.5) / 2.6)
-            x *= 1.0 - jt * 0.24
-            y += jt * 0.18 if y > 0 else 0.0
-        if y > 0.6:
-            # Faint smooth stretched-skin indentations where eye orbits & mouth are fused shut!
-            for ex in (-0.82, 0.82):
-                de = math.hypot((x - ex) / 0.68, (z - 0.55) / 0.55)
-                if de < 1.0:
-                    y -= ((1.0 - de * de) ** 1.6) * 0.42
-            # Heavy smooth brow shelf bulging slightly over the sealed hollows
-            db = math.hypot(x / 1.55, (z - 1.25) / 0.45)
-            if db < 1.0:
-                y += (1.0 - db * db) * 0.24
-            # Faint stretched vertical depression where a mouth would stretch open
-            dm = math.hypot(x / 0.72, (z + 1.15) / 0.92)
-            if dm < 1.0:
-                y -= ((1.0 - dm * dm) ** 1.6) * 0.34
-        v.co = Vector((x, y + 1.05, z + 1.95))
-    head_obj = create_mesh_obj(nm("head"), bm_h, skin, col, loc=(0.0, 2.4, 12.6), smooth=True, uv_scale=0.20)
-    paint_gradient_vcol(head_obj, z_min=11.5, z_max=18.2, bottom_mul=0.68, top_mul=1.0)
-
-    # --- C. 3-Segment Sinewy Elastic Arms + HUGE 5-Fingered Splayed Grasping Hands! ---
-    # Built extending along +Y in Blender (-Z in Three.js) with exact shoulder/elbow/wrist origins
-    # so Three.js hierarchical attachment & stretching keeps joints 100% seamless!
-    for sgn, side in ((-1, "Left"), (1, "Right")):
-        # 1. Sculpted Upper Arm (shoulder (sgn*6.1, 1.0, 9.3) -> elbow at local (0, 8.2, -2.1))
-        bm_u = bmesh.new()
-        ret_us = bmesh.ops.create_uvsphere(bm_u, u_segments=12, v_segments=10, radius=2.25)
-        bmesh.ops.scale(bm_u, vec=Vector((1.05, 1.15, 1.08)), verts=ret_us["verts"])
-        bmesh.ops.translate(bm_u, verts=ret_us["verts"], vec=Vector((-sgn * 0.65, -0.35, 0.15)))
-        _add_tube_to_bmesh(
-            bm_u,
-            [
-                (Vector((0.0, 0.0, 0.0)), 2.05, 1.95),     # massive hunched deltoid bulge
-                (Vector((sgn * 0.35, 2.2, -0.5)), 1.68, 1.55),
-                (Vector((sgn * 0.45, 4.6, -1.1)), 1.48, 1.38), # taut biceps ridge
-                (Vector((sgn * 0.20, 6.8, -1.7)), 1.26, 1.18),
-                (Vector((0.0, 8.2, -2.1)), 1.38, 1.28),     # knotted bony elbow joint!
-            ],
-            segs=12, cap_start=False, cap_end=False,
-        )
-        ret_ue = bmesh.ops.create_uvsphere(bm_u, u_segments=10, v_segments=8, radius=1.42)
-        bmesh.ops.translate(bm_u, verts=ret_ue["verts"], vec=Vector((0.0, 8.2, -2.1)))
-        create_mesh_obj(nm("lu" if sgn < 0 else "ru"), bm_u, skin, col, loc=(sgn * 6.1, 1.0, 9.3), smooth=True, uv_scale=0.18)
-
-        # 2. Gaunt Sinewy Elastic Forearm (elbow (sgn*6.1, 9.2, 7.2) -> wrist at local (0, 9.2, -3.2))
-        bm_f = bmesh.new()
-        _add_tube_to_bmesh(
-            bm_f,
-            [
-                (Vector((0.0, 0.0, 0.0)), 1.32, 1.24),
-                (Vector((sgn * 0.18, 2.8, -0.9)), 1.16, 1.04), # forearm muscle taper
-                (Vector((sgn * 0.12, 5.8, -2.0)), 0.94, 0.86), # emaciated sinewy wrist stalk
-                (Vector((0.0, 9.2, -3.2)), 1.06, 0.82),     # flared bony wrist knuckles
-            ],
-            segs=12,
-        )
-        create_mesh_obj(nm("lf" if sgn < 0 else "rf"), bm_f, skin, col, loc=(sgn * 6.1, 9.2, 7.2), smooth=True, uv_scale=0.18)
-
-        # 3. Massive Splayed 5-Fingered Grasping Hand (wrist origin at (sgn*6.1, 18.4, 4.0)!)
-        bm_hand = bmesh.new()
-        # Broad gnarled palm
-        _add_tube_to_bmesh(
-            bm_hand,
-            [
-                (Vector((0.0, -0.2, 0.0)), 1.08, 0.72),
-                (Vector((0.0, 1.2, -0.35)), 1.62, 0.68),
-                (Vector((0.0, 2.4, -0.65)), 1.85, 0.56),
-            ],
-            segs=10,
-        )
-        # 5 Articulated Splayed Grasping Fingers curling downward to claw into earth/asphalt!
-        f_specs = [
-            # (base_x, spread_x, length_y, curl_z, thick)
-            (-1.55 * sgn, -1.25 * sgn, 2.4, -1.65, 0.36),  # wide opposable thumb
-            (-0.95 * sgn, -0.55 * sgn, 3.5, -2.25, 0.32),  # index finger
-            (-0.12 * sgn,  0.00,       3.9, -2.45, 0.33),  # middle finger (longest!)
-            (0.68 * sgn,   0.45 * sgn, 3.6, -2.30, 0.31),  # ring finger
-            (1.38 * sgn,   0.95 * sgn, 2.9, -1.95, 0.27),  # pinky finger
-        ]
-        for bx, sx, ly, cz, th in f_specs:
-            p0 = Vector((bx, 2.15, -0.55))
-            p1 = Vector((bx + sx * 0.55, 2.15 + ly * 0.48, -0.55 + cz * 0.25))  # first knuckle arch
-            p2 = Vector((bx + sx * 0.90, 2.15 + ly * 0.85, -0.55 + cz * 0.72))  # bent claw joint
-            p3 = Vector((bx + sx * 0.82, 2.15 + ly * 0.98, -0.55 + cz * 1.18))  # hooked fingertip
-            _add_tube_to_bmesh(
-                bm_hand,
-                [
-                    (p0, th, th * 0.85),
-                    (p1, th * 0.88, th * 0.78),
-                    (p2, th * 0.72, th * 0.66),
-                    (p3, th * 0.36, th * 0.32),
-                ],
-                segs=7,
-            )
-        create_mesh_obj(nm("lh" if sgn < 0 else "rh"), bm_hand, skin, col, loc=(sgn * 6.1, 18.4, 4.0), smooth=True, uv_scale=0.22)
-
-    if add_gel_drips:
-        drip_locs = [(-2.6, 1.5, 4.2), (0.4, 2.4, 3.4), (2.8, 1.2, 4.8), (-5.8, 6.2, 6.8), (5.8, 6.5, 6.5), (0.0, 3.2, 1.8)]
-        for di, (dx, dy, dz) in enumerate(drip_locs):
-            add_cyl(f"{nm('drip')}_{di}", 0.52, 0.12, 2.4, segs=8, loc=(dx, dy, dz), mat=visc, col=col, smooth=True)
+        f.to_object(f'Watcher_Arm{tag}', 330, mat, col, loc=(s * (sh_w + 0.045 * k), 0.0, sh_z), tint=arm_tint,
+                    uv_scale=2.0, ao_dist=0.035)
 
 
 # ---------------------------------------------------------------------------
-# 3. BLUE TEST TOWERING MIST-SHROUDED COLOSSUS (blue_unclean_colossus.glb)
+# The Unclean
 # ---------------------------------------------------------------------------
 
-def build_blue_unclean_colossus(mats, col):
+def _skin_tint(lo, hi, stain=0.0):
+    def fn(p, n):
+        t = np.clip((p[:, 2] - lo) / max(hi - lo, 1e-3), 0, 1)
+        warm = np.stack([0.86 + 0.14 * t, 0.72 + 0.24 * t, 0.60 + 0.28 * t], 1)
+        if stain > 0:
+            wet = np.clip(1.0 - t * 2.4, 0, 1)[:, None] * stain
+            warm = warm * (1 - wet) + np.array([0.16, 0.07, 0.04]) * wet
+        return warm
+    return fn
+
+
+def build_giant(mats, col):
+    skin, visc = mats['skin'], mats['viscera']
+
+    # --- Torso: a starved ribcage dragging what is left of itself ---
+    f = Field((-9.4, -9.0, -2.6), (9.4, 7.2, 15.2), 0.155)
+    f.add(f.ellipsoid((0, 0.0, 8.4), (4.7, 3.1, 4.4), rot_x=0.25))
+    f.add(f.ellipsoid((0, -2.2, 4.2), (3.1, 2.3, 3.8), rot_x=0.42), 1.5)
+    f.add(f.ellipsoid((0, -4.4, 1.0), (2.2, 1.9, 2.4), rot_x=0.6), 1.2)
+    # Uneven shoulder girdle, blades like something folded wrong
+    f.add(f.capsule((-5.9, 0.9, 9.5), (5.9, 0.9, 9.1), 1.15, 1.15), 1.5)
+    for s in (-1, 1):
+        f.add(f.ellipsoid((s * 2.9, -2.3, 10.2), (1.9, 0.62, 2.7), rot_x=0.30, rot_z=s * 0.25, rot_y=s * 0.25), 0.55)
+        f.add(f.capsule((s * 0.9, 2.0, 10.8), (s * 5.6, 1.5, 10.3), 0.34), 0.38)
+    # Ribs stand proud so the skin sinks between them
+    for i in range(8):
+        z = 4.1 + i * 0.92
+        w = 4.75 - abs(i - 4.6) * 0.34
+        for s in (-1, 1):
+            f.add(f.chain([(s * 0.55, 2.75 - (7 - i) * 0.16, z - 0.55), (s * w * 0.62, 2.35 - (7 - i) * 0.17, z - 0.35),
+                           (s * w, 0.2 - (7 - i) * 0.22, z + 0.35), (s * w * 0.72, -2.5 - (7 - i) * 0.2, z + 1.0)],
+                          [0.20, 0.24, 0.25, 0.20], 0.2), 0.34)
+    f.cut(f.ellipsoid((0, 3.5, 6.7), (0.95, 1.2, 3.0)), 0.9)
+    f.cut(f.ellipsoid((0, 1.5, 2.3), (2.3, 2.1, 2.0)), 1.1)
+    # Spine, pushed out until it nearly splits the skin
+    for i in range(15):
+        t = i / 14
+        y = -5.4 + 3.4 * t + math.sin(t * 2.6) * -1.3
+        f.add(f.ellipsoid((math.sin(i * 1.9) * 0.16, y - 0.55, -0.6 + 12.6 * t), (0.52, 0.85, 0.40), rot_x=-0.5), 0.32)
+    f.add(f.chain([(0, -0.2, 11.0), (0, 1.4, 12.2), (0, 2.5, 12.9)], [1.9, 1.35, 1.2], 0.7), 0.9)
+    # What it ate
+    for c, n, sz, sc, roll in [
+        ((-2.3, 3.0, 8.6), (-0.35, 1, 0.12), 2.3, 1.0, 0.25), ((2.0, 3.1, 9.3), (0.3, 1, 0.2), 2.1, 0.7, -0.4),
+        ((2.9, 2.1, 6.3), (0.65, 1, -0.1), 2.2, 1.15, 0.5), ((-3.4, 1.4, 5.6), (-0.9, 0.85, -0.1), 2.0, 1.0, -0.6),
+        ((-4.9, -0.8, 8.1), (-1, 0.1, 0.1), 2.1, 0.8, 0.2), ((4.9, -0.9, 7.4), (1, 0.05, 0.0), 2.1, 1.2, 0.9),
+        ((0.2, 0.3, 3.6), (0.1, 1, -0.2), 1.8, 1.1, 2.6), ((-1.9, -3.9, 6.8), (-0.5, -1, 0.2), 2.0, 0.9, 0.1),
+        ((2.1, -3.8, 5.0), (0.6, -1, 0.1), 1.9, 1.1, -0.8),
+    ]:
+        f.press_face(c, n, sz, k=0.10 * sz, scream=sc, roll=roll)
+    # Hands pushing outward from inside the belly and flanks
+    for cx, cy, cz, dx, dy in ((-1.7, 0.6, 4.5, -0.25, 1.0), (1.4, 0.5, 4.9, 0.2, 1.0),
+                               (3.9, -0.6, 4.9, 1.0, 0.3), (-4.0, 0.6, 7.0, -1.0, 0.5)):
+        for q in range(5):
+            a = -0.7 + q * 0.35
+            f.add(f.capsule((cx, cy, cz), (cx + dx * 0.95 + math.sin(a) * 0.75 * abs(dy),
+                                          cy + dy * 1.05 - math.sin(a) * 0.6 * abs(dx),
+                                          cz + math.cos(a) * 0.95), 0.24, 0.11), 0.16)
+    f.noise(0.14, 1.3, seed=11).noise(0.05, 4.2, seed=12)
+    f.to_object('Giant_Torso', 7000, skin, col, uv_scale=0.15, tint=_skin_tint(-1.5, 7.5, 0.85), ao_dist=0.8)
+
+    # --- Trailing viscera ---
+    f = Field((-4.2, -15.5, -2.8), (4.2, -2.2, 3.4), 0.145)
+    f.add(f.ellipsoid((0, -4.8, 0.6), (2.1, 1.9, 1.7)))
+    rng = np.random.default_rng(44)
+    for i in range(11):
+        x = rng.uniform(-1.5, 1.5)
+        ln = rng.uniform(4.0, 10.0)
+        pts, rad = [], []
+        for j in range(6):
+            t = j / 5
+            pts.append((x * (1 + t * 1.4) + math.sin(i * 2.1 + t * 5) * 0.5 * t, -4.6 - ln * t,
+                        0.9 * (1 - t) - 1.35 * min(1, t * 2.2)))
+            rad.append(0.50 * (1 - t) + 0.12)
+        f.add(f.chain(pts, rad, 0.2), 0.35)
+    for i in range(6):
+        f.add(f.ellipsoid((0.12 * math.sin(i), -5.6 - i * 0.95, 0.5 - i * 0.28), (0.42, 0.40, 0.42)), 0.2)
+    f.noise(0.12, 2.6, seed=21)
+    f.to_object('Giant_Viscera', 1300, visc, col, uv_scale=0.3, ao_dist=0.5)
+
+    # --- Head: one long scream under sealed skin. Pivot at the base of the neck ---
+    f = Field((-3.2, -3.6, -1.8), (3.2, 5.2, 8.0), 0.085)
+    f.add(f.chain([(0, -0.2, -0.9), (0, 0.25, 0.8), (0, 0.55, 2.0)], [1.35, 0.95, 0.92], 0.5))
+    for s in (-1, 1):
+        f.add(f.capsule((s * 1.1, 0.2, -1.0), (s * 0.62, 0.95, 2.3), 0.24, 0.17), 0.28)
+    f.add(f.ellipsoid((0, 0.55, 4.8), (1.72, 2.05, 2.35), rot_x=-0.18), 0.55)
+    f.add(f.ellipsoid((0, 1.75, 2.75), (1.12, 1.15, 1.95), rot_x=-0.10), 0.70)
+    f.add(f.ellipsoid((0, 2.35, 5.15), (1.35, 0.50, 0.40)), 0.45)
+    for s in (-1, 1):
+        f.cut(f.ellipsoid((s * 0.72, 2.75, 4.45), (0.60, 0.85, 0.56)), 0.42)
+        f.add(f.ellipsoid((s * 1.12, 1.95, 3.65), (0.42, 0.52, 0.36)), 0.35)
+        f.cut(f.ellipsoid((s * 1.45, 1.6, 2.6), (0.46, 0.8, 1.15)), 0.45)
+    # The mouth: a stretched hollow with skin drawn taut across it in strings
+    f.cut(f.ellipsoid((0, 3.35, 2.35), (0.66, 1.25, 1.45)), 0.36)
+    for i in range(7):
+        x = -0.54 + i * 0.18
+        f.add(f.capsule((x * 0.8, 2.72 - abs(x) * 0.3, 3.75), (x + 0.05 * math.sin(i * 3), 2.50 - abs(x) * 0.3, 1.0), 0.052, 0.07), 0.12)
+    f.noise(0.085, 2.6, seed=31).noise(0.035, 8.5, seed=32)
+
+    def head_tint(p, n):
+        base = _skin_tint(-1, 4)(p, n)
+        fr = np.clip((p[:, 1] - 1.2) / 0.7, 0, 1)
+        mouth = np.exp(-((p[:, 0] / 0.62) ** 2 + ((p[:, 2] - 2.35) / 1.45) ** 2)) * fr
+        eyes = sum(np.exp(-(((p[:, 0] - s * 0.72) / 0.5) ** 2 + ((p[:, 2] - 4.45) / 0.48) ** 2)) for s in (-1, 1)) * fr
+        k = np.clip(mouth * 0.9 + eyes * 0.75, 0, 0.92)[:, None]
+        return base * (1 - k) + np.array([0.10, 0.045, 0.035]) * k
+
+    f.to_object('Giant_Head', 2400, skin, col, loc=(0.0, 2.55, 12.7), uv_scale=0.26, tint=head_tint, ao_dist=0.45)
+
+    # --- Arms: elastic, an extra joint in each segment, with people along them ---
+    for s, tag in ((-1, 'L'), (1, 'R')):
+        e = (s * 0.15, 8.2, -2.1)
+        f = Field((-2.3, -1.9, -4.6), (2.3, 10.2, 2.6), 0.105)
+        f.add(f.ellipsoid((0, 0, 0), (1.35, 1.5, 1.35)))
+        f.add(f.chain([(0, 0, 0), (s * 0.35, 2.6, 0.35), (s * -0.1, 4.3, 0.1), (s * 0.3, 6.4, -1.2), e],
+                      [1.10, 0.66, 0.84, 0.58, 0.86], 0.4), 0.5)
+        f.add(f.ellipsoid((s * -0.1, 4.3, 0.35), (0.80, 0.72, 0.80)), 0.35)
+        f.add(f.ellipsoid((e[0], e[1] - 0.1, e[2] + 0.45), (0.95, 0.85, 0.75)), 0.35)
+        for q in range(3):
+            a = q * 2.1 + 0.5
+            f.add(f.chain([(math.cos(a) * 0.7, 0.8, math.sin(a) * 0.7),
+                           (math.cos(a) * 0.48 + s * 0.3, 3.0, math.sin(a) * 0.48 + 0.25),
+                           (math.cos(a) * 0.5, 6.0, math.sin(a) * 0.5 - 0.9)], [0.16, 0.14, 0.12]), 0.14)
+        f.press_face((s * 0.75, 2.3, 0.5), (s * 1.0, 0.1, 0.45), 1.05, scream=1.1, roll=1.2)
+        f.noise(0.08, 2.4, seed=51 + s)
+        f.to_object(f'Giant_Arm{tag}_Upper', 900, skin, col, loc=(s * 6.2, 0.9, 9.2), uv_scale=0.2,
+                    tint=_skin_tint(-4, 1), ao_dist=0.5)
+
+        f = Field((-1.7, -1.4, -5.0), (1.7, 11.0, 2.0), 0.098)
+        f.add(f.ellipsoid((0, 0, 0.1), (0.95, 1.0, 0.95)))
+        f.add(f.chain([(0, 0, 0), (s * -0.3, 3.1, -0.5), (s * 0.2, 5.4, -1.2), (s * -0.1, 7.6, -2.5), (0.0, 9.4, -3.2)],
+                      [0.86, 0.56, 0.72, 0.46, 0.60], 0.35), 0.4)
+        for q in range(2):
+            a = q * 3.1 + 1.1
+            f.add(f.chain([(math.cos(a) * 0.55, 0.5, math.sin(a) * 0.55),
+                           (math.cos(a) * 0.42, 4.0, math.sin(a) * 0.42 - 0.8),
+                           (math.cos(a) * 0.38, 8.6, math.sin(a) * 0.38 - 2.9)], [0.14, 0.12, 0.10]), 0.12)
+        f.press_face((s * -0.45, 4.9, -0.75), (s * -0.9, 0.2, 0.6), 0.92, scream=0.8, roll=-1.1)
+        f.noise(0.07, 2.6, seed=61 + s)
+        f.to_object(f'Giant_Arm{tag}_Fore', 820, skin, col, loc=(s * 6.2, 9.1, 7.1), uv_scale=0.2,
+                    tint=_skin_tint(-4, 1), ao_dist=0.45)
+
+        # Hand: seven fingers
+        f = Field((-4.0, -1.4, -5.4), (4.0, 8.8, 1.8), 0.098)
+        f.add(f.ellipsoid((0, 1.0, -0.35), (1.35, 1.75, 0.66)))
+        f.add(f.ellipsoid((0, 0, 0), (0.78, 0.9, 0.72)), 0.4)
+        spec = [(-1.45, 3.2, -2.3), (-0.95, 5.2, -3.0), (-0.40, 6.3, -3.2), (0.18, 6.6, -3.2), (0.72, 5.9, -3.1),
+                (1.20, 4.6, -2.7), (1.7, 2.4, -2.0)]
+        for i, (bx, ln, dz) in enumerate(spec):
+            bx = bx * s
+            thumb = i in (0, 6)
+            spread = bx * (1.75 if thumb else 1.45)
+            p = [(bx * 0.75, 0.5 if thumb else 1.6, -0.35), (bx + spread * 0.18, 1.6 + ln * 0.36, 0.15),
+                 (spread, 1.6 + ln * 0.70, dz * 0.42), (spread * 1.05, 1.6 + ln * 0.86, dz * 1.15)]
+            f.add(f.chain(p, [0.42, 0.33, 0.26, 0.12], 0.12), 0.22)
+            for j in (1, 2):
+                f.add(f.ellipsoid(p[j], (0.40 - j * 0.03, 0.38, 0.38 - j * 0.03)), 0.16)
+        f.press_face((s * 0.1, 1.2, 0.22), (0, 0.15, 1.0), 1.15, scream=1.2, roll=0.3 * s)
+        f.noise(0.05, 3.4, seed=71 + s)
+        f.to_object(f'Giant_Arm{tag}_Hand', 1200, skin, col, loc=(s * 6.2, 18.5, 3.9), uv_scale=0.24,
+                    tint=_skin_tint(-4, 0.6, 0.5), ao_dist=0.4)
+
+
+def build_flesh_throat(mats, col):
     """
-    Monumental ~34m tall towering hunched Unclean Colossus for Level Blue's plains!
-    Facing +Y in Blender (-Z in Three.js).
-    Separate pivoted `Colossus_Head` so it silently tilts and tracks you across the reeds!
+    One 4 m ring of the inside of an Unclean, axis along Y, tileable. The absorbed line the walls.
+    Their eyes are closed. Their mouths are not.
     """
-    skin = mats["unclean_skin"]
-    bm_b = bmesh.new()
-    segs = 28
-    # Towering vertical hunched upper torso rising from the blue mist (Z = 0 .. 27.5m)
-    col_spec = [
-        (0.0,  -2.2, 9.8, 7.2, 0.0, 0.2),   # massive torn lower trunk emerging from mist
-        (4.5,  -1.8, 9.2, 6.8, 0.4, 0.4),
-        (9.5,  -1.1, 8.8, 6.4, 0.9, 0.7),   # sunken ribcage hollows
-        (14.5, -0.1, 9.8, 7.0, 1.0, 0.9),   # huge barrel chest + sternum cleft
-        (19.0,  1.2, 11.4, 7.8, 0.5, 1.0),  # colossal hunched shoulders
-        (22.8,  2.1, 9.6, 6.8, 0.1, 0.9),   # monstrous trapezius hump
-        (25.4,  2.4, 5.2, 4.2, 0.0, 0.5),   # thick hunched neck base
-        (27.2,  2.6, 3.6, 3.2, 0.0, 0.2),
-    ]
-    rings = []
-    for zc, yc, rx, ry, rib_a, sp_a in col_spec:
-        ring = []
-        for s in range(segs):
-            a = (2.0 * math.pi * s) / segs
-            ca, sa = math.cos(a), math.sin(a)
-            rib_w = math.sin(zc * 1.15) * 0.62 * rib_a * (1.0 - 0.5 * abs(sa))
-            sternum = -1.15 * rib_a * (max(0.0, sa) ** 4) * math.exp(-((ca * 2.6) ** 2))
-            spine = (1.10 + 0.65 * math.sin(zc * 1.5)) * sp_a * (max(0.0, -sa) ** 8)
-            lump = 0.35 * math.sin(a * 3.0 + zc * 0.35)
-            vx = ca * (rx + rib_w + lump)
-            vy = yc + sa * (ry + sternum + spine + lump * 0.7)
-            ring.append(bm_b.verts.new((vx, vy, zc)))
-        rings.append(ring)
-    for ri in range(len(rings) - 1):
-        r0, r1 = rings[ri], rings[ri + 1]
-        for s in range(segs):
-            sn = (s + 1) % segs
-            bm_b.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
-    bm_b.faces.new(list(reversed(rings[0])))
-    bm_b.faces.new(rings[-1])
+    f = Field((-2.3, -2.25, -2.2), (2.3, 2.25, 2.2), 0.055)
+    ang = np.arctan2(f.Z, f.X)
+    per = np.pi / 2.0  # one full wave over the 4 m tile
+    rad = np.sqrt(f.X ** 2 + (f.Z * 1.06) ** 2)
+    f.d = (1.50 + 0.15 * np.sin(ang * 3 + np.sin(f.Y * per) * 0.8) + 0.13 * np.cos(f.Y * per * 2)
+           + 0.05 * np.sin(ang * 9 + f.Y * per * 2)) - rad
+    rng = np.random.default_rng(808)
+    for i in range(9):
+        a = i * 0.70 + 0.4
+        y = -1.45 + (i * 1.27) % 2.9
+        f.press_face((math.cos(a) * 1.52, y, math.sin(a) * 1.42), (-math.cos(a), rng.uniform(-0.45, 0.1), -math.sin(a)),
+                     rng.uniform(0.46, 0.60), scream=rng.uniform(0.5, 1.3), roll=rng.uniform(-0.9, 0.9))
+    for i in range(6):
+        a = i * 1.08 + 0.15
+        y = -1.3 + (i * 1.71) % 2.6
+        b = np.array([math.cos(a) * 1.55, y, math.sin(a) * 1.45])
+        t = b * np.array([0.60, 1, 0.60]) + np.array([0, rng.uniform(-0.5, -0.2), 0.08])
+        m = (b + t) / 2 + rng.normal(size=3) * 0.12
+        f.add(f.chain([tuple(b), tuple(m), tuple(t)], [0.11, 0.072, 0.058], 0.05), 0.12)
+        dirv = (t - m) / np.linalg.norm(t - m)
+        for q in range(5):
+            side = np.cross(dirv, [0, 0, 1.0]) * (q - 2) * 0.034
+            f.add(f.capsule(tuple(t + side), tuple(t + side * 1.9 + dirv * (0.19 - abs(q - 2) * 0.02)), 0.024, 0.018), 0.02)
+    f.noise(0.030, 7.0, seed=91)
+    f.d = np.maximum(f.d, np.maximum(np.abs(f.Y) - 2.0, rad - 2.05))
 
-    # Stubby gnarled hanging arms with smooth deltoid shoulder caps & huge crooked grasping fingers!
-    for sgn in (-1, 1):
-        ret_cs = bmesh.ops.create_uvsphere(bm_b, u_segments=12, v_segments=10, radius=3.55)
-        bmesh.ops.scale(bm_b, vec=Vector((1.0, 1.05, 1.18)), verts=ret_cs["verts"])
-        bmesh.ops.translate(bm_b, verts=ret_cs["verts"], vec=Vector((sgn * 9.8, 0.9, 19.3)))
-        _add_tube_to_bmesh(
-            bm_b,
-            [
-                (Vector((sgn * 10.6, 0.8, 19.0)), 3.0, 2.7),
-                (Vector((sgn * 12.0, 2.2, 14.5)), 2.45, 2.25),
-                (Vector((sgn * 11.4, 3.8, 10.2)), 2.1, 1.9),
-                (Vector((sgn * 10.6, 4.8, 7.6)), 2.3, 1.4),
-            ],
-            segs=10,
-        )
-        # 4 thick hooked grasping fingers anchored cleanly inside stubby palm
-        for fi in range(4):
-            fx = sgn * 10.6 + (fi - 1.5) * 0.95
-            _add_tube_to_bmesh(
-                bm_b,
-                [
-                    (Vector((fx, 4.8, 8.1)), 0.48, 0.44),
-                    (Vector((fx * 0.99, 5.4, 5.6)), 0.36, 0.34),
-                    (Vector((fx * 0.96, 4.8, 4.0)), 0.20, 0.18),
-                ],
-                segs=6,
-            )
+    def tint(p, n):
+        z = np.clip((p[:, 2] + 1.6) / 3.0, 0, 1)
+        return np.stack([0.95 - 0.25 * (1 - z), 0.62 - 0.30 * (1 - z), 0.48 - 0.28 * (1 - z)], 1)
 
-    body_obj = create_mesh_obj("Colossus_Body", bm_b, skin, col, smooth=True, uv_scale=0.10)
-    paint_gradient_vcol(body_obj, z_min=0.0, z_max=28.0, bottom_mul=0.50, top_mul=1.0)
+    obj = f.to_object('Throat_Ring', 6200, mats['skin'], col, uv_scale=0.55, tint=tint, ao_dist=0.22)
+    # Keep only the inner surface
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    kill = []
+    for fc in bm.faces:
+        c = fc.calc_center_median()
+        if c.x ** 2 + (c.z * 1.06) ** 2 > 1.96 ** 2 or abs(c.y) > 1.985:
+            kill.append(fc)
+    bmesh.ops.delete(bm, geom=kill, context='FACES')
+    bm.to_mesh(obj.data)
+    bm.free()
 
-    # Pivoted Featureless Stretched-Skin Cranium (Colossus_Head at (0, 2.6, 27.0))
-    bm_ch = bmesh.new()
-    bmesh.ops.create_uvsphere(bm_ch, u_segments=24, v_segments=18, radius=1.0)
-    for v in bm_ch.verts:
-        x, y, z = v.co.x * 3.6, v.co.y * 4.2, v.co.z * 5.2
-        if z < -0.8:
-            jt = min(1.0, (-z - 0.8) / 4.2)
-            x *= 1.0 - jt * 0.24
-        if y > 1.0:
-            for ex in (-1.35, 1.35):
-                de = math.hypot((x - ex) / 1.1, (z - 0.8) / 0.9)
-                if de < 1.0:
-                    y -= ((1.0 - de * de) ** 1.6) * 0.65
-            dm = math.hypot(x / 1.1, (z + 1.8) / 1.5)
-            if dm < 1.0:
-                y -= ((1.0 - dm * dm) ** 1.6) * 0.55
-        v.co = Vector((x, y + 1.4, z + 3.2))
-    create_mesh_obj("Colossus_Head", bm_ch, skin, col, loc=(0.0, 2.6, 27.0), smooth=True, uv_scale=0.12)
-
-
-# ---------------------------------------------------------------------------
-# Main Build, Export & EEVEE Inspection Render
-# ---------------------------------------------------------------------------
 
 def main():
-    os.makedirs(ASSETS_DIR, exist_ok=True)
-    os.makedirs(PUBLIC_MODELS_DIR, exist_ok=True)
-    os.makedirs(HORROR_REF_DIR, exist_ok=True)
-    os.makedirs(BLEND_DIR, exist_ok=True)
-
+    for d in (ASSETS_DIR, PUBLIC_MODELS_DIR, BLEND_DIR):
+        os.makedirs(d, exist_ok=True)
     reset_scene()
-
     mats = {
-        "unclean_skin": make_ps1_material("Horror_UncleanSkin", tex_horror_flesh(), roughness=0.62, use_vcol=True),
-        "viscera": make_ps1_material("Horror_Viscera", tex_horror_viscera(), roughness=0.18, metallic=0.06, use_vcol=False),
-        "watcher": make_ps1_material("Horror_Watcher", tex_watcher_shroud(), roughness=0.88, use_vcol=True),
+        'skin': make_ps1_material('Horror_UncleanSkin', tex_tallow_skin(), roughness=0.62, use_vcol=True),
+        'viscera': make_ps1_material('Horror_Viscera', tex_dark_viscera(), roughness=0.18, metallic=0.05, use_vcol=True),
+        'watcher': make_ps1_material('Horror_Watcher', np.ones((8, 8, 4), np.float32), roughness=0.9, use_vcol=True),
     }
 
-    col_watcher = make_collection("Watcher_Horror")
-    col_unclean_g = make_collection("Green_Unclean_Horror")
-    col_unclean_v = make_collection("Violet_Unclean_Horror")
-    col_colossus = make_collection("Blue_Colossus_Horror")
-    col_prev = make_collection("Preview_Stage")
+    def finish(col, fname):
+        for folder in (ASSETS_DIR, PUBLIC_MODELS_DIR):
+            export_collection_glb(col, os.path.join(folder, fname))
+        # Free the plain part names so the next creature can use them
+        for o in col.objects:
+            o.name = f'{col.name}__{o.name}'
 
-    build_watcher_horror(mats, col_watcher)
-    build_unclean_crawling_horror(mats, col_unclean_g, name_mode="green", add_gel_drips=True)
-    build_unclean_crawling_horror(mats, col_unclean_v, name_mode="violet", add_gel_drips=True)
-    build_blue_unclean_colossus(mats, col_colossus)
+    for kind, fname in (('man', 'watcher_horror.glb'), ('woman', 'watcher_woman.glb'), ('child', 'watcher_child.glb')):
+        c = make_collection(f'Watcher_{kind}')
+        build_watcher(c, mats['watcher'], kind)
+        finish(c, fname)
+    c = make_collection('Unclean_Giant_Unified')
+    build_giant(mats, c)
+    finish(c, 'unclean_giant.glb')
+    c = make_collection('Flesh_Throat')
+    build_flesh_throat(mats, c)
+    finish(c, 'flesh_throat.glb')
 
-    # Export all 4 GLBs to BOTH models/assets/ and public/models/
-    exports = [
-        (col_watcher, "watcher_horror.glb"),
-        (col_unclean_g, "green_unclean_torso.glb"),
-        (col_unclean_v, "violet_unclean_torso.glb"),
-        (col_colossus, "blue_unclean_colossus.glb"),
-    ]
-    for col, fname in exports:
-        export_collection_glb(col, os.path.join(ASSETS_DIR, fname))
-        export_collection_glb(col, os.path.join(PUBLIC_MODELS_DIR, fname))
-
-    # Save master .blend
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BLEND_DIR, "horrors_master.blend"))
-
-    # Render quick EEVEE inspection turnarounds for visual QA!
-    scene = bpy.context.scene
-    bg = scene.world.node_tree.nodes.get("Background")
-    if bg:
-        bg.inputs[0].default_value = (0.08, 0.11, 0.10, 1.0)
-        bg.inputs[1].default_value = 0.85
-    add_light("Key", 'POINT', 420, (0.88, 0.95, 0.90), (1.8, 3.2, 2.4), radius=0.4, col=col_prev)
-    add_light("Rim", 'POINT', 520, (0.78, 0.85, 1.0), (-1.4, -2.0, 2.2), radius=0.3, col=col_prev)
-    add_light("FrontFill", 'AREA', 260, (0.85, 0.92, 0.88), (0.0, 3.6, 1.5), rot=(1.45, 0, 0), radius=2.5, col=col_prev)
-
-    # 1. Watcher Close-up & Full Silhouette
-    col_unclean_g.hide_render = True
-    col_unclean_v.hide_render = True
-    col_colossus.hide_render = True
-    render_shot(os.path.join(HORROR_REF_DIR, "01_watcher_horror.png"),
-                (0.75, 2.55, 1.48), (0.0, 0.04, 1.25), lens=42, res=(768, 576))
-
-    # 2. Crawling Unclean Horror (3/4 hero angle showing ribcage, head, 5-fingered grasping hands!)
-    col_watcher.hide_render = True
-    col_unclean_g.hide_render = False
-    add_light("BigKey", 'SUN', 3.2, (0.88, 0.96, 0.88), (0, 0, 30), rot=(0.65, 0.2, -0.45), col=col_prev)
-    add_light("BigKey2", 'AREA', 45000, (0.88, 0.96, 0.88), (16.0, 28.0, 22.0), rot=(0.6, 0, -0.5), radius=12.0, col=col_prev)
-    add_light("BigRim", 'AREA', 32000, (0.76, 0.68, 0.95), (-18.0, -14.0, 18.0), rot=(-0.7, 0, 0.6), radius=12.0, col=col_prev)
-    render_shot(os.path.join(HORROR_REF_DIR, "02_unclean_crawling_horror.png"),
-                (17.0, 31.0, 15.0), (0.0, 6.5, 7.2), lens=32, res=(768, 576))
-
-    # 3. Blue Colossus
-    col_unclean_g.hide_render = True
-    col_colossus.hide_render = False
-    render_shot(os.path.join(HORROR_REF_DIR, "03_blue_colossus_horror.png"),
-                (18.0, 46.0, 19.0), (0.0, 1.5, 16.5), lens=32, res=(768, 576))
-
-    print("[build_horrors] Sculpted, exported & rendered all nightmare horror entities cleanly!")
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BLEND_DIR, 'horrors_master.blend'))
+    print('[build_horrors] done')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

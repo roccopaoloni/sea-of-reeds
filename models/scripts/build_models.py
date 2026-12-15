@@ -29,9 +29,17 @@ from ps1_kit import (
     tex_crt_screen, tex_fabric, tex_tape_cabinet, tex_brass, tex_wood_paneling,
     tex_visor_glass, tex_wall_clock_0400, tex_residue_decal
 )
+from character_rig import (
+    create_humanoid_armature,
+    skin_explorer_collection,
+    bake_explorer_animations,
+    export_rigged_collection_glb,
+)
 
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
+PROJECT_ROOT = os.path.dirname(BASE_DIR)
 ASSETS_DIR = os.path.join(BASE_DIR, "assets")
+PUBLIC_MODELS_DIR = os.path.join(PROJECT_ROOT, "public", "models")
 BLEND_DIR = os.path.join(BASE_DIR, "blend")
 RENDER_DIR = os.environ.get("RENDER_DIR", os.path.join(BASE_DIR, "renders_ac"))
 
@@ -85,15 +93,16 @@ def build_materials_ac():
         tex_tarnished_mirror(128, 128, tint=(0.30, 0.42, 0.40), ripple=(0.70, 0.86, 0.82), seed=230),
         roughness=0.16, metallic=0.62, emission_strength=0.38, use_vcol=False
     )
+    # Neutral pale carved-stone albedo so Three.js dynamically tints SCP-093 cleanly to ANY canon color!
     mats["disc"] = make_ps1_material(
         "AC_SCP093Disc",
-        tex_scp093_disc(128, 128, hue=(0.76, 0.10, 0.05)),
-        roughness=0.45, metallic=0.05, emission_strength=0.58, use_vcol=False
+        tex_scp093_disc(128, 128, hue=(0.94, 0.94, 0.94)),
+        roughness=0.42, metallic=0.06, emission_strength=0.0, use_vcol=False
     )
     mats["disc_pedestal"] = make_ps1_material(
         "AC_SCP093DiscPed",
-        tex_scp093_disc(128, 128, hue=(0.74, 0.09, 0.05)),
-        roughness=0.52, metallic=0.04, emission_strength=0.34, use_vcol=False
+        tex_scp093_disc(128, 128, hue=(0.94, 0.94, 0.94)),
+        roughness=0.48, metallic=0.05, emission_strength=0.0, use_vcol=False
     )
     mats["tape_mask"] = make_ps1_material(
         "AC_MaskingTape",
@@ -650,27 +659,29 @@ def build_player_ac(col, m):
     """
     Option AC Playable Character (Pass 2): 1974 Cold War Anomaly Field Explorer
     """
-    # --- Heavy Lace-Up Leather Mountain Boots + Strapped Canvas Gaiters ---
-    for side, sx, sy, rz in [("L", -0.14, -0.07, 0.10), ("R", 0.14, 0.07, -0.13)]:
-        add_box(f"PAC_Sole_{side}", (0.12, 0.27, 0.044), loc=(sx, sy - 0.04, 0.022), rot=(0, 0, rz),
+    # --- Heavy Lace-Up Leather Mountain Boots + Strapped Canvas Gaiters (symmetrical rest pose for clean rigging) ---
+    for side, sx, rz in [("L", -0.135, 0.04), ("R", 0.135, -0.04)]:
+        add_box(f"PAC_Sole_{side}", (0.12, 0.27, 0.044), loc=(sx, -0.045, 0.022), rot=(0, 0, rz),
                 mat=m["iron_dark"], col=col, bevel=0.008)
-        add_box(f"PAC_Boot_{side}", (0.11, 0.19, 0.095), loc=(sx, sy - 0.06, 0.082), rot=(0.08, 0, rz),
+        add_box(f"PAC_Boot_{side}", (0.11, 0.19, 0.095), loc=(sx, -0.055, 0.082), rot=(0.06, 0, rz),
                 mat=m["leather"], col=col, bevel=0.016)
-        add_cyl(f"PAC_Gaiter_{side}", 0.068, 0.062, 0.24, segs=8, loc=(sx, sy + 0.005, 0.21),
+        add_cyl(f"PAC_Gaiter_{side}", 0.068, 0.062, 0.24, segs=8, loc=(sx, 0.0, 0.21),
                 mat=m["gaiters"], col=col)
-        add_cyl(f"PAC_GaiterStrap_{side}", 0.072, 0.072, 0.024, segs=8, loc=(sx, sy + 0.005, 0.30),
+        add_cyl(f"PAC_GaiterStrap_{side}", 0.072, 0.072, 0.024, segs=8, loc=(sx, 0.0, 0.30),
                 mat=m["leather"], col=col)
 
-    # --- Worn Field Wool Trousers ---
+    # --- Worn Field Wool Trousers (aligned cleanly along Thigh -> Knee -> Shin bones) ---
     add_limb_tube("PAC_LegL", [
-        ((-0.14, -0.06, 0.31), 0.068, 0.072),
-        ((-0.14, -0.08, 0.54), 0.078, 0.082),
-        ((-0.12, -0.02, 0.84), 0.092, 0.095),
+        ((-0.135, 0.0, 0.30), 0.068, 0.072),
+        ((-0.135, -0.01, 0.48), 0.076, 0.080),
+        ((-0.135, 0.0, 0.66), 0.085, 0.088),
+        ((-0.125, 0.0, 0.86), 0.094, 0.096),
     ], segs=8, mat=m["wool_pants"], col=col)
     add_limb_tube("PAC_LegR", [
-        ((0.14, 0.06, 0.31), 0.068, 0.072),
-        ((0.14, 0.03, 0.54), 0.078, 0.082),
-        ((0.12, 0.02, 0.84), 0.092, 0.095),
+        ((0.135, 0.0, 0.30), 0.068, 0.072),
+        ((0.135, -0.01, 0.48), 0.076, 0.080),
+        ((0.135, 0.0, 0.66), 0.085, 0.088),
+        ((0.125, 0.0, 0.86), 0.094, 0.096),
     ], segs=8, mat=m["wool_pants"], col=col)
 
     # --- Weathered 1960s Waxed-Canvas Field Parka / Expedition Anorak ---
@@ -745,40 +756,41 @@ def build_player_ac(col, m):
     # --- Masked Explorer Head (no exposed skin!) ---
     build_explorer_head(col, m)
 
-    # --- Arms, Worn Leather Gloves & Hero Explorer Props ---
-    add_shoulder_ball("PAC_ShldL", (-0.212, -0.01, 1.348), radius=0.076, mat=m["parka"], col=col)
-    add_shoulder_ball("PAC_ShldR", (0.212, -0.01, 1.348), radius=0.076, mat=m["parka"], col=col)
-    add_shoulder_ball("PAC_ElbowL", (-0.285, -0.04, 1.12), radius=0.064, mat=m["parka"], col=col)
-    add_shoulder_ball("PAC_ElbowR", (0.285, 0.01, 1.10), radius=0.064, mat=m["parka"], col=col)
+    # --- Arms, Worn Leather Gloves & Hero Explorer Props (neutral downward rest pose aligned to Armature) ---
+    add_shoulder_ball("PAC_ShldL", (-0.215, -0.01, 1.355), radius=0.076, mat=m["parka"], col=col)
+    add_shoulder_ball("PAC_ShldR", (0.215, -0.01, 1.355), radius=0.076, mat=m["parka"], col=col)
+    add_shoulder_ball("PAC_ElbowL", (-0.255, -0.02, 1.095), radius=0.062, mat=m["parka"], col=col)
+    add_shoulder_ball("PAC_ElbowR", (0.255, -0.02, 1.095), radius=0.062, mat=m["parka"], col=col)
 
-    # Left Arm: cradling the glowing cinnabar SCP-093 red stone disc!
+    # Left Arm + Held Glowing SCP-093 Stone Disc (bound to HandL)
     add_limb_tube("PAC_ArmL", [
-        ((-0.215, -0.01, 1.36), 0.072, 0.074),
-        ((-0.285, -0.04, 1.12), 0.062, 0.064),
-        ((-0.24, -0.22, 1.12), 0.056, 0.058),
-        ((-0.18, -0.34, 1.17), 0.048, 0.046),
+        ((-0.215, -0.01, 1.355), 0.072, 0.074),
+        ((-0.255, -0.02, 1.095), 0.062, 0.064),
+        ((-0.245, -0.035, 0.965), 0.056, 0.058),
+        ((-0.235, -0.05, 0.845), 0.048, 0.046),
     ], segs=8, mat=m["parka"], col=col)
-    add_box("PAC_HandL", (0.09, 0.105, 0.054), loc=(-0.16, -0.39, 1.18), rot=(-0.22, 0.15, -0.22),
+    add_box("PAC_HandL", (0.085, 0.095, 0.095), loc=(-0.228, -0.068, 0.785), rot=(0.0, 0.0, 0.0),
             mat=m["leather"], col=col, bevel=0.012)
-    add_cyl("PAC_HeldDisc", 0.095, 0.095, 0.026, segs=16, loc=(-0.15, -0.43, 1.24),
-            rot=(math.pi / 2 - 0.36, 0.12, -0.20), mat=m["disc"], col=col, planar_uv='Z')
+    # Held disc sits clearly visible on left palm (faces outward when ForeArmL bends forward in Idle/Walk!)
+    add_cyl("PAC_HeldDisc", 0.11, 0.11, 0.030, segs=18, loc=(-0.225, -0.115, 0.745),
+            rot=(0.35, 0.0, 0.0), mat=m["disc"], col=col, planar_uv='Z')
 
-    # Right Arm: holding classic 1960s chunky boxy expedition battery lantern
+    # Right Arm + Chunky 1960s Battery Lantern (bound to HandR)
     add_limb_tube("PAC_ArmR", [
-        ((0.215, -0.01, 1.36), 0.072, 0.074),
-        ((0.285, 0.01, 1.10), 0.062, 0.064),
-        ((0.255, -0.14, 0.99), 0.056, 0.058),
-        ((0.215, -0.25, 1.00), 0.048, 0.046),
+        ((0.215, -0.01, 1.355), 0.072, 0.074),
+        ((0.255, -0.02, 1.095), 0.062, 0.064),
+        ((0.245, -0.035, 0.965), 0.056, 0.058),
+        ((0.235, -0.05, 0.845), 0.048, 0.046),
     ], segs=8, mat=m["parka"], col=col)
-    add_box("PAC_HandR", (0.085, 0.10, 0.062), loc=(0.205, -0.30, 1.01), rot=(0.12, 0, 0.15),
+    add_box("PAC_HandR", (0.085, 0.095, 0.095), loc=(0.228, -0.068, 0.785), rot=(0.0, 0.0, 0.0),
             mat=m["leather"], col=col, bevel=0.012)
-    add_box("PAC_LanternHandle", (0.03, 0.14, 0.025), loc=(0.205, -0.30, 1.045), rot=(0.12, 0, 0.15), mat=m["iron_dark"], col=col)
-    add_box("PAC_LanternBox", (0.11, 0.18, 0.13), loc=(0.205, -0.31, 0.94), rot=(0.12, 0, 0.15),
+    add_box("PAC_LanternHandle", (0.03, 0.14, 0.025), loc=(0.228, -0.08, 0.735), rot=(0.0, 0.0, 0.0), mat=m["iron_dark"], col=col)
+    add_box("PAC_LanternBox", (0.11, 0.18, 0.13), loc=(0.228, -0.10, 0.655), rot=(0.0, 0.0, 0.0),
             mat=m["crate"], col=col, bevel=0.014)
-    add_cyl("PAC_LanternBezel", 0.062, 0.052, 0.045, segs=12, loc=(0.190, -0.41, 0.955),
-            rot=(math.pi / 2 + 0.12, 0, 0.15), mat=m["brass_old"], col=col)
-    add_cyl("PAC_LanternLens", 0.052, 0.052, 0.015, segs=12, loc=(0.186, -0.435, 0.952),
-            rot=(math.pi / 2 + 0.12, 0, 0.15), mat=m["tungsten"], col=col)
+    add_cyl("PAC_LanternBezel", 0.062, 0.052, 0.045, segs=12, loc=(0.228, -0.20, 0.655),
+            rot=(math.pi / 2, 0.0, 0.0), mat=m["brass_old"], col=col)
+    add_cyl("PAC_LanternLens", 0.052, 0.052, 0.015, segs=12, loc=(0.228, -0.225, 0.655),
+            rot=(math.pi / 2, 0.0, 0.0), mat=m["tungsten"], col=col)
 
 
 def main():
@@ -801,12 +813,19 @@ def main():
     ensure_collection_vcol(col_player, z_min=0.0, z_max=1.88, bottom_mul=0.56, top_mul=1.0,
                            tint_bottom=(0.86, 0.85, 0.80), tint_top=(1.0, 0.98, 0.94))
 
-    export_collection_glb(col_hub, os.path.join(ASSETS_DIR, "hub.glb"))
-    export_collection_glb(col_player, os.path.join(ASSETS_DIR, "player.glb"))
+    # Rig & animate the Explorer with full locomotion clips (Idle, Walk, Run, CrouchIdle, CrouchWalk, Jump, Climb, Sit)
+    player_arm = create_humanoid_armature("ExplorerArmature", col_player)
+    skin_explorer_collection(col_player, player_arm)
+    bake_explorer_animations(player_arm)
 
-    for o in col_player.all_objects:
-        o.location.x -= 0.78
-        o.location.y -= 1.38
+    os.makedirs(PUBLIC_MODELS_DIR, exist_ok=True)
+    export_collection_glb(col_hub, os.path.join(ASSETS_DIR, "hub.glb"))
+    export_collection_glb(col_hub, os.path.join(PUBLIC_MODELS_DIR, "hub.glb"))
+    export_rigged_collection_glb(col_player, os.path.join(ASSETS_DIR, "player.glb"))
+    export_rigged_collection_glb(col_player, os.path.join(PUBLIC_MODELS_DIR, "player.glb"))
+
+    player_arm.location.x -= 0.78
+    player_arm.location.y -= 1.38
 
     add_light("DimFluor", 'POINT', 95, (0.76, 0.94, 0.78), (0.85, 0.70, 2.95), radius=0.45, col=col_lights)
     add_light("WorkLamp", 'POINT', 145, (1.0, 0.72, 0.36), (0.11, 0.30, 2.08), radius=0.22, col=col_lights)

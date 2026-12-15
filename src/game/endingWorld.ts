@@ -1,0 +1,340 @@
+import * as THREE from 'three';
+import { ps1ifyStatic } from '../engine/ps1Materials';
+import { Figure } from './figure';
+import { LevelHost, LevelWorld, loadProps, propClone, slab, speckle, surface, swatch } from './level';
+import { ReedField } from './reedField';
+import { WatcherCrowd } from './watchers';
+
+export type EndingId = 'unclean' | 'lost' | 'clean';
+
+/** What is left after Red. You can turn your head. That is all you can do. */
+export class EndingWorld extends LevelWorld {
+  public readonly spawnPos = new THREE.Vector3();
+  private t = 0;
+  private fog: THREE.FogExp2;
+  private lamp = new THREE.PointLight(0xffdca8, 0, 12, 1.4);
+  private reeds: ReedField | null = null;
+  private crowd: WatcherCrowd | null = null;
+  private people: Figure[] = [];
+  private shots = 0;
+  private muzzle = new THREE.PointLight(0xffc070, 0, 9, 1.6);
+  private walker: Figure | null = null;
+  private walkerLamp = new THREE.PointLight(0xffc878, 9, 12, 1.5);
+  private dial: THREE.PointLight | null = null;
+  private ghostSaid = false;
+  private stood = 0;
+  private done = false;
+
+  constructor(host: LevelHost, public readonly ending: EndingId) {
+    super(host);
+    this.locked = true;
+    this.hush = true;
+    this.objective = '';
+    this.fog = new THREE.FogExp2(0x0a0908, 0.05);
+    this.scene.fog = this.fog;
+    this.scene.add(this.lamp, this.muzzle);
+    if (ending === 'unclean') this.buildDebrief();
+    else if (ending === 'lost') this.buildPlains();
+    else this.buildShattered();
+    this.scene.background = this.fog.color.clone();
+  }
+
+  private buildDebrief(): void {
+    this.label = 'DEBRIEF · ANNEX 093';
+    this.space = 'annex';
+    this.eyeHeight = 1.12;
+    const wall = surface(swatch(64, 64, 41, (c, w, h, r) => {
+      speckle('#6b6a60', ['#5b5a51', '#7a796e'], 0.8)(c, w, h, r);
+      c.fillStyle = '#3f4a44';
+      c.fillRect(0, 38, w, 26);
+      c.fillStyle = '#23211d';
+      c.fillRect(0, 37, w, 1);
+    }));
+    const floor = surface(swatch(32, 32, 42, speckle('#4d4a44', ['#3d3a35', '#5d5a53'], 0.9)));
+    const s = this.scene;
+    s.add(slab(floor, 0, -0.1, 0, 6, 0.2, 7, 1.5), slab(wall, 0, 2.9, 0, 6, 0.2, 7, 2.8));
+    s.add(slab(wall, -3, 1.4, 0, 0.2, 2.8, 7, 2.8), slab(wall, 3, 1.4, 0, 0.2, 2.8, 7, 2.8), slab(wall, 0, 1.4, 3.5, 6, 2.8, 0.2, 2.8));
+    // The observation window, and Control's side of it
+    s.add(slab(wall, 0, 0.5, -3.5, 6, 1, 0.2, 2.8), slab(wall, 0, 2.5, -3.5, 6, 0.7, 0.2, 2.8));
+    s.add(slab(wall, -2.4, 1.6, -3.5, 1.2, 1.3, 0.2, 2.8), slab(wall, 2.4, 1.6, -3.5, 1.2, 1.3, 0.2, 2.8));
+    const glass = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 1.2),
+      new THREE.MeshBasicMaterial({ color: 0x4a5a58, transparent: true, opacity: 0.22, depthWrite: false })
+    );
+    glass.position.set(0, 1.58, -3.42);
+    s.add(glass, slab(wall, 0, 1.4, -6.4, 6, 2.8, 0.2, 2.8));
+    s.add(new THREE.HemisphereLight(0x8f9488, 0x1d1b17, 0.35));
+    this.lamp.position.set(0, 2.35, -0.6);
+    this.lamp.intensity = 12;
+    const booth = new THREE.PointLight(0x9fd0b0, 3, 6, 1.5);
+    booth.position.set(0.9, 1.3, -5);
+    s.add(booth);
+    const shade = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.2, 10, 1, true), new THREE.MeshStandardMaterial({ color: 0x2c3a33, side: THREE.DoubleSide }));
+    shade.position.set(0, 2.45, -0.6);
+    s.add(shade);
+    ps1ifyStatic(s);
+    for (const x of [-1.5, 1.5]) {
+      const g = new Figure('./models/violet_escort.glb');
+      g.group.position.set(x, 0, -2.55);
+      g.group.rotation.y = -x * 0.28;
+      this.people.push(g);
+      s.add(g.group);
+    }
+    // Control. You have never seen them before.
+    const control = new Figure('./models/player.glb', {
+      hide: ['Pack', 'Bedroll', 'Rope', 'Lantern', 'HeldDisc', 'Canteen', 'Mask', 'Filter', 'Hose', 'Headlamp', 'Harn', 'Shoulder', 'Frame', 'Whip', 'EyeGasket', 'LampStrap', 'Cam'],
+      glow: 0,
+    });
+    control.group.position.set(0.2, 0, -4.7);
+    this.people.push(control);
+    s.add(control.group);
+    void loadProps().then((src) => {
+      const desk = propClone(src, 'P_Desk');
+      desk.position.set(0, 0, -1.25);
+      const disc = propClone(src, 'P_Disc');
+      disc.position.set(0.25, 0.77, -1.2);
+      disc.rotation.x = -Math.PI / 2;
+      disc.scale.setScalar(1.4);
+      const phone = propClone(src, 'P_Phone');
+      phone.position.set(-0.52, 0.752, -1.3);
+      const reel = propClone(src, 'P_Reel');
+      reel.position.set(1.3, 1.5, -3.36);
+      s.add(desk, disc, phone, reel);
+      this.reel = reel;
+    });
+  }
+
+  private reel: THREE.Object3D | null = null;
+
+  private buildPlains(): void {
+    this.label = 'SCP-093 // BLUE TEST · 1974';
+    this.space = 'plains';
+    this.outdoors = true;
+    this.grade = [1, 0, 0];
+    this.fog.color.setHex(0x0d1a26);
+    this.fog.density = 0.034;
+    this.scene.add(new THREE.HemisphereLight(0x5b7f9c, 0x10171a, 0.85));
+    const tex = swatch(64, 64, 43, speckle('#2a2f24', ['#1f241b', '#3a4030'], 1.2));
+    tex.repeat.set(50, 50);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), surface(tex));
+    ground.rotation.x = -Math.PI / 2;
+    this.scene.add(ground);
+    ps1ifyStatic(this.scene);
+    this.reeds = new ReedField({
+      count: 7000, minX: -42, maxX: 42, minZ: -60, maxZ: 14,
+      heightAt: () => 0,
+      // A path for the next one, and a trodden line where you all stand
+      density: (x, z) => (Math.abs(x) < 1.5 && z < -2 ? 0 : Math.abs(z) < 1.6 ? 0.18 : z > -7 ? 0.55 : 1),
+      tint: new THREE.Color(0x9aa694),
+      fogColor: this.fog.color,
+      fogDensity: this.fog.density,
+    });
+    this.scene.add(this.reeds.mesh);
+    this.crowd = new WatcherCrowd({ farFadeStart: 60, farFadeEnd: 120 });
+    this.crowd.turnRate = 0;
+    this.crowd.headLead = 0;
+    for (let i = 0; i < 37; i++) {
+      const k = i < 18 ? -(i + 1) : i - 17;
+      this.crowd.add(k * 0.98, 0, Math.sin(i * 2.3) * 0.25 + Math.abs(k) * -0.06, Math.PI, 0.97, ((i * 5) % 5 - 2) * 0.04);
+    }
+    this.crowd.build(false);
+    this.scene.add(this.crowd.group);
+    this.walker = new Figure('./models/player.glb', { glow: 0.5 });
+    this.walker.group.position.set(0, 0, -38);
+    this.walker.play('Walk', 0.8);
+    this.scene.add(this.walker.group, this.walkerLamp);
+  }
+
+  private buildShattered(): void {
+    this.label = 'NO SIGNAL';
+    this.space = 'chamber';
+    this.fog.color.setHex(0x070303);
+    this.fog.density = 0.12;
+    this.eyeHeight = 0.95;
+    const wall = surface(swatch(64, 64, 44, speckle('#4a4340', ['#3a3431', '#59524e'], 0.9)));
+    const s = this.scene;
+    s.add(slab(wall, 0, -0.1, 0, 9, 0.2, 12, 1.6), slab(wall, 0, 3.3, 0, 9, 0.2, 12, 2));
+    for (const x of [-4.5, 4.5]) s.add(slab(wall, x, 1.6, 0, 0.2, 3.4, 12, 2));
+    s.add(slab(wall, 0, 1.6, -2.7, 9, 3.4, 0.2, 2), slab(wall, 0, 1.6, 6, 9, 3.4, 0.2, 2));
+    s.add(new THREE.HemisphereLight(0x5a3a30, 0x0a0505, 0.25));
+    const black = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.7), new THREE.MeshBasicMaterial({ color: 0x020202 }));
+    black.position.set(0, 1.35, -2.58);
+    s.add(black);
+    // What is left of the glass
+    const shard = new THREE.MeshStandardMaterial({ color: 0x9fb0b2, roughness: 0.15, metalness: 0.7, side: THREE.DoubleSide });
+    for (let i = 0; i < 34; i++) {
+      const size = 0.06 + ((i * 37) % 11) * 0.03;
+      const m = new THREE.Mesh(new THREE.CircleGeometry(size, 3), shard);
+      if (i < 14) {
+        const a = (i / 14) * Math.PI * 2;
+        m.position.set(Math.cos(a) * 2.1, 1.35 + Math.sin(a) * 1.28, -2.54);
+        m.rotation.z = a;
+        m.scale.setScalar(2.2);
+      } else {
+        m.position.set(Math.sin(i * 7.7) * 2.2, 0.02, -2.2 + ((i * 13) % 17) * 0.11);
+        m.rotation.set(-Math.PI / 2, 0, i);
+      }
+      s.add(m);
+    }
+    this.lamp.position.set(0.6, 0.35, -1.1);
+    this.lamp.intensity = 9;
+    this.dial = new THREE.PointLight(0xffb050, 2.2, 3, 1.5);
+    this.dial.position.set(-0.75, 0.3, -1.3);
+    s.add(this.dial);
+    const radio = slab(surface(swatch(16, 16, 45, speckle('#3a3f32', ['#2c3026', '#4a5040'], 0.8))), -0.75, 0.13, -1.5, 0.34, 0.26, 0.14, 0.4);
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.06), new THREE.MeshBasicMaterial({ color: 0xffc060 }));
+    face.position.set(-0.75, 0.19, -1.425);
+    s.add(radio, face);
+    ps1ifyStatic(s);
+    this.crowd = new WatcherCrowd({ farFadeStart: 20, farFadeEnd: 40 });
+    for (let i = 0; i < 37; i++) {
+      const row = Math.floor(i / 9);
+      this.crowd.add(-4 + (i % 9) + (row % 2) * 0.3, 0, 5.2 - row * 0.8, Math.PI, 0.97, ((i * 5) % 5 - 2) * 0.05);
+    }
+    this.crowd.build();
+    this.crowd.group.visible = false;
+    s.add(this.crowd.group);
+  }
+
+  public override enter(): void {
+    const h = this.host;
+    h.rig.setPistolDrawn(false);
+    h.rig.setLanternOn(false);
+    h.player.yaw = 0;
+    h.player.pitch = this.ending === 'clean' ? -0.12 : 0;
+    if (this.ending === 'lost') h.player.pos.set(0, 0, 0);
+  }
+
+  public override stand(): number | null {
+    return null;
+  }
+
+  public update(dt: number, elapsed: number): void {
+    const t0 = this.t;
+    this.t += dt;
+    const t = this.t;
+    const past = (a: number): boolean => t0 < a && t >= a;
+    const p = this.host.player;
+    for (const f of this.people) f.update(dt);
+    if (this.ending === 'unclean') this.unclean(dt, elapsed, past);
+    else if (this.ending === 'lost') this.lost(dt, elapsed, past);
+    else this.clean(dt, elapsed, past);
+    p.pitch = THREE.MathUtils.clamp(p.pitch, -0.9, 0.7);
+  }
+
+  private end(): void {
+    if (this.done) return;
+    this.done = true;
+    this.host.leave(this.ending);
+  }
+
+  private unclean(dt: number, elapsed: number, past: (a: number) => boolean): void {
+    const h = this.host;
+    const p = h.player;
+    this.dread = 0.25;
+    this.readout = 'PULSE 72';
+    if (this.reel) this.reel.rotation.z += dt * 1.4;
+    const away = Math.atan2(Math.sin(p.yaw), Math.cos(p.yaw));
+    if (Math.abs(away) > 0.9) p.yaw = Math.sign(away) * 0.9;
+    if (past(1.6)) h.voice.line('end_unclean_1', true);
+    if (past(10.4)) h.voice.line('end_unclean_2');
+    if (past(15.6)) {
+      // The line that has no tone, and it is coming from your own chest
+      h.horror.holdBreath(9);
+      h.voice.line('end_unclean_3', true);
+      this.ghostSaid = true;
+    }
+    if (past(18.6)) h.voice.line('end_unclean_4', true);
+    const aim = THREE.MathUtils.smoothstep(this.t, 18.6, 20.6);
+    this.people.slice(0, 2).forEach((g) => {
+      g.reach = aim * 0.72;
+      const want = Math.atan2(p.pos.x - g.group.position.x, p.pos.z - g.group.position.z);
+      g.group.rotation.y = THREE.MathUtils.lerp(g.group.rotation.y, want, dt * 3);
+    });
+    if (aim > 0) this.dread = 0.6;
+    this.muzzle.intensity = Math.max(0, this.muzzle.intensity - dt * 260);
+    if (this.t > 23.4 && this.shots < 11) {
+      const due = 23.4 + this.shots * 0.21 + (this.shots > 5 ? 0.5 : 0);
+      if (this.t > due) {
+        this.shots++;
+        const g = this.people[this.shots % 2].group.position;
+        this.muzzle.position.set(g.x * 0.8, 1.4, g.z + 0.7);
+        this.muzzle.intensity = 40;
+        h.audio.playGunshot(this.muzzle.position);
+        h.shake(0.05);
+        h.flash(0.28);
+        p.pitch += 0.03;
+        if (this.shots === 7) this.lamp.intensity = 0;
+      }
+    }
+    if (past(27.2)) {
+      h.horror.holdBreath(10);
+      h.blackout(0.9);
+    }
+    if (this.t > 28.2) {
+      // You do not fall. You stand up.
+      this.stood = Math.min(1, this.stood + dt * 0.3);
+      p.pitch = THREE.MathUtils.lerp(p.pitch, -0.22, dt * 1.6);
+      this.eyeHeight = 1.12 + THREE.MathUtils.smoothstep(this.stood, 0, 1) * 0.95;
+      this.lamp.intensity = Math.sin(elapsed * 31) * Math.sin(elapsed * 7) > 0.1 ? 8 : 1;
+      this.lamp.color.setHex(0xff7a55);
+      this.dread = 0.85;
+      this.stamp = 'CLEAN';
+    }
+    if (past(33)) h.horror.hymn({ power: 2, slow: 1, detune: -500 });
+    if (past(36)) h.blackout(3);
+    if (this.t > 37) this.end();
+  }
+
+  private lost(dt: number, elapsed: number, past: (a: number) => boolean): void {
+    const h = this.host;
+    const p = h.player;
+    this.reeds?.update(elapsed, this.fog.color, this.fog.density);
+    this.crowd?.update(new THREE.Vector3(0, 1.4, -60), elapsed);
+    this.dread = 0.15;
+    this.readout = '';
+    const w = this.walker!;
+    const z = w.group.position.z;
+    if (past(5)) h.voice.line('end_lost_1', true);
+    // The next one comes up the cable, stops, and is told
+    const stopAt = -8.5;
+    if (z < stopAt) {
+      w.group.position.z = Math.min(stopAt, z + dt * 1.75);
+      w.play('Walk', 0.95);
+    } else w.play('Idle');
+    if (past(24)) {
+      h.horror.holdBreath(9);
+      h.voice.line('end_lost_2', true);
+    }
+    // Walking sideways to us until then, looking anywhere else
+    const face = this.t > 26.5 ? 0 : this.t > 18 ? 2.2 : 0;
+    w.group.rotation.y = THREE.MathUtils.lerp(w.group.rotation.y, face, dt * 2.4);
+    w.update(dt);
+    this.walkerLamp.position.set(w.group.position.x + 0.3, 1.05, w.group.position.z + 0.5);
+    this.walkerLamp.intensity = 9 + Math.sin(elapsed * 9) * 0.6;
+    p.pos.y = 0;
+    if (this.t > 27) this.dread = 0.7;
+    if (past(29)) h.horror.stinger(0.9, 3);
+    if (past(30.5)) h.blackout(4);
+    if (this.t > 31.5) this.end();
+  }
+
+  private clean(dt: number, elapsed: number, past: (a: number) => boolean): void {
+    const h = this.host;
+    this.dread = 0.2;
+    this.readout = '';
+    this.crowd?.update(h.camera.position, elapsed);
+    const fade = 1 - THREE.MathUtils.smoothstep(this.t, 14, 34);
+    this.lamp.intensity = 9 * fade * (Math.sin(elapsed * 19) * Math.sin(elapsed * 4.3) > 0.6 ? 0.5 : 1);
+    if (this.dial) this.dial.intensity = 2.2 + Math.sin(elapsed * 3) * 0.3;
+    if (past(3)) h.voice.line('end_clean_1', true);
+    if (past(10)) h.voice.line('end_clean_2');
+    if (past(23)) h.voice.line('end_clean_3');
+    if (past(16) && this.crowd) this.crowd.group.visible = true;
+    if (past(29)) h.horror.breath(0.4, 0.8);
+    if (past(31)) h.horror.hymn({ power: 0.9, slow: 1.15 });
+    if (this.t > 34) this.dread = 0.4;
+    if (past(39)) h.blackout(4);
+    if (this.t > 40.5) this.end();
+  }
+}

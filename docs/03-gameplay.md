@@ -1,6 +1,6 @@
 # 03 - Gameplay
 
-Status: Hub + Blue Test vertical slice **Implemented** (updated 2026-12-14); memory overlay, Tears, evidence board, and later acts **Decided / Proposed** for the full campaign.
+Status: **Implemented** in full (updated 2026-12-15). The Blue walkthrough below is from 2026-12-14; its events still happen, but the wording, reports and fail state have changed (D-053 to D-061).
 
 ## Core loop
 
@@ -16,12 +16,12 @@ Status: Hub + Blue Test vertical slice **Implemented** (updated 2026-12-14); mem
 - **Field Lantern (`F`):** toggle chunky 1960s narrow-beam battery lantern (auto-switches on during shaft descent; essential after Door 07 blows out the bunker corridor lights).
 - **Canon `.38` Service Revolver (`R` or `1`, `LMB` fire):** 5 rounds drawn automatically during the Blue Test return climax. Does **not** kill the Watching Giant—hitting its featureless face leaves visible dark bullet craters, tilts its head, pushes back its stare timer, resets its unseen timer, and staggers its advance for `2.4s` to buy escape time.
 
-### Planned for Full Campaign (Acts 1–Finale)
-- **Hold to listen** (memory overlay).
-- **Hide, peek, break line of sight.**
-- **Handle 3D documents:** rotate and hold under colored disc light.
-- **Use Tears** (open, heal, reveal, attract).
-- **Hub evidence wall:** pin clues together to confirm deductions.
+### Added in the overhaul
+- **Land camera (hold right mouse, left click to shoot):** the film sees what you cannot. Photographs go up in the Annex and count as evidence in Red (D-056).
+- **Listen for the tone:** the main defence in the game. No blue square, no tone, not Control (D-054).
+- **Hold still:** Green's cellar, Violet's chamber and all of Yellow.
+- **Hold on:** inside an Unclean, brace when it swallows or slide back (D-055).
+- **Turn it over:** every document has a back (D-061).
 
 ## Implemented Playthrough Flow: Hub + Blue Test
 
@@ -45,11 +45,11 @@ Status: Hub + Blue Test vertical slice **Implemented** (updated 2026-12-14); mem
      3. **Silhouette reveal:** Door 07 creaks ajar, revealing a motionless achromatic Watcher silhouette standing inches away tracking you under a cold void rim-light.
      4. **Violent slam, seeping sludge & cascading blackout:** Door 07 slams shut, wet dark-brown sludge oozes out under the threshold, and every corridor fluorescent tube pops out sequentially from Door 07 back to the dirt tunnel—plunging the hall into pitch darkness so you must retreat on lantern light alone.
 4. **Involuntary Cable Surge & Return Climax:**
-   - Once all 7 doors are completed, Control orders immediate extraction. Walking back down the dirt tunnel triggers an involuntary **+100m cable surge** hauling you up to the surface.
+   - Once all 7 doors are completed, Control orders immediate extraction. On the walk back a dead lamp relights with a man under it, and then he is walking ahead of you in step (D-064). Reaching the end of the dirt tunnel triggers an involuntary **+100m cable surge** hauling you up to the surface.
    - Follow the tether back until it **bends 90 degrees** into the grass. Turning around reveals **37 smooth achromatic Watchers** untouched by the blue light, plus the colossal mist-shrouded **Watching Giant** far out in the haze, while the east cable snaps taut with a metallic twang and your `.38` revolver draws automatically.
    - **Watchers Always Watching (D-047):** All 37 Watchers continuously turn their bodies and heads to track you (pivoting faster when you walk right among them, with subtle eye-level pitch), and the front row subtly creeps closer when you look away.
    - **Watching Giant — VHS Dropout Snap-Kill (D-048):** Its featureless head silently tracks you. Looking away too long (`~3.4s`) lets it silently relocate closer behind your back; staring at it too long (`~5.4s`, or `~4.2s` at close range) triggers a 0.28s VHS black tape dropout that snaps it closer—down to a crushing **`16.5m` overhead loom** where Control screams a final warning. Letting either timer fill one more time from close range triggers a violent **VHS blackout snap-kill** where its colossal smooth featureless face (including your bullet craters) fills the lens inches away before cutting the feed to `BLUE TEST · SIGNAL LOST` (with an immediate **`RETRY RETURN SPRINT`** option).
-   - Sprinting into the floating mirror rift extracts you safely and shows the `BLUE TEST · FEED TERMINATED` debrief report (noting how many bullet marks Control saw on the Giant's face).
+   - Sprinting into the floating mirror rift takes you home to the hub.
 
 ---
 
@@ -61,29 +61,10 @@ Status: Hub + Blue Test vertical slice **Implemented** (updated 2026-12-14); mem
 
 ---
 
-## Planned Systems (Acts 1–Finale)
+## Not built
 
-### Memories: the overlay (Decided — D-006, D-007)
-- **Hold to listen** over the present room; release anytime and keep what you heard.
-- **Partial is valid:** essential clue in first ~5 seconds; deeper detail at 10–30s.
-- **Blind while listening / attention is the cost:** memory audio masks the present and attracts Unclean; no permanent debuff or sanity meter.
+Holding to listen to memories, using Tears as a resource, and pinning deductions on an evidence wall (D-006, D-023, D-028) were planned and are not in the game. The photographs and the tone rule do their job with less to explain.
 
-### The Unclean & Absorption (Decided — D-009, D-021, D-024)
-- In later acts (Green/Violet/Yellow), roaming Unclean are attracted to attention, movement, and Tears; being absorbed opens a short escape sequence inside them rather than a plain death screen. (In the Blue Test prologue climax, the colossal Giant enforces a tight VHS snap-kill fail state with instant return-sprint retry so curiosity carries real dread.)
+## Co-op
 
-### The Tears (Decided — D-023)
-- Resource that heals, opens, reveals, and transforms—attracting Unclean and shifting audible memories; heavy use becomes an ending path.
-
-### Hub Evidence Wall (Decided — D-028)
-- Documents auto-file in the field; deduction happens on the containment cell's corkboard wall between crossings.
-
-### Levels (Roadmap)
-- **Prologue — Blue Plains & Bunker:** **Implemented.**
-- **Act 1 — Green Farmhouse:** Cellar bunker, Faithful OS laptop, distant city & staring figures.
-- **Act 2 — Violet Clinic Tower:** Purification tubes, ledger, first absorption escape.
-- **Act 3 — Yellow Office Tower:** Floors -115 to 115, observation deck, six-story torso, safe with magnetic-rail revolver.
-- **Finale — Red Chamber:** Wall of discs, pillar of light, final choice where both options cost (D-025, D-026).
-
-### Co-op (Later — D-003, D-034, D-038)
-- Solo-first; drop-in 1–4 shared expedition over PeerJS/WebRTC.
-- Each player receives a random disc color; only the player placing their disc on the mirror sets the portal destination, and players in the same room perceive different color-tinted layers.
+1-5 players, host-authoritative (D-050). Doors, puzzles and set pieces are shared. Ambient scares and photographs are not. A caught player spectates until the round ends, and one survivor is enough to move on.
