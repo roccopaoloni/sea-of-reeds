@@ -4,6 +4,14 @@ import { BlueActionType, BlueWorldSnapshot, GiantSyncEvent } from '../net/protoc
 import { BoxCollider, makeBoxFromCenter } from './collision';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures, createDoorStencilTexture } from './ps1Textures';
+import {
+  computeUncannyTwitch,
+  createHorrorUncleanMistMaterial,
+  createNightmareWatcherMaterial,
+  instantiateWatcherHorror,
+  loadBlueColossusProto,
+  loadWatcherHorrorProto,
+} from './horrorModels';
 
 export const BLUE_HOLE_Z = -105.0;
 export const BLUE_SHAFT_BOTTOM_Y = -48.0;
@@ -73,7 +81,9 @@ export interface SurfacePlayerTarget {
 
 interface WatcherFigure {
   group: THREE.Group;
-  head: THREE.Mesh;
+  head: THREE.Object3D;
+  armL?: THREE.Object3D;
+  armR?: THREE.Object3D;
   baseHeadPitch: number;
   baseHeadRoll: number;
   turnSpeed: number;
@@ -135,6 +145,7 @@ export class BlueTestWorld {
   private angledEastCable: THREE.Mesh | null = null;
   private cableTwangEnergy = 0;
   private watchersGroup = new THREE.Group();
+  private watcherMat: THREE.ShaderMaterial | null = null;
   private watcherFigures: WatcherFigure[] = [];
   private watchersCreptCount = 0;
   private entryRiftMesh: THREE.Mesh | null = null;
@@ -583,21 +594,29 @@ export class BlueTestWorld {
     ctx.fillRect(0, 0, 16, 16);
     const moteTex = new THREE.CanvasTexture(c);
 
-    const count = 140;
+    const count = 180;
     const pos = new Float32Array(count * 3);
     let seed = 7711;
     const rnd = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
+    // Fixed world-space underground dust motes distributed along the dirt tunnel, concrete corridor & side rooms!
     for (let i = 0; i < count; i++) {
-      let x = (rnd() - 0.5) * 18;
-      let z = (rnd() - 0.5) * 18;
-      if (Math.hypot(x, z) < 2.8) {
-        x = x >= 0 ? x + 2.8 : x - 2.8;
+      let x: number;
+      let z: number;
+      if (i < 45) {
+        x = (rnd() - 0.5) * 2.4;
+        z = BLUE_HOLE_Z - 1.5 - rnd() * 25.5;
+      } else if (i < 135) {
+        x = (rnd() - 0.5) * 2.9;
+        z = BLUE_CORRIDOR_START_Z - rnd() * 35.0;
+      } else {
+        x = -1.8 - rnd() * 3.8;
+        z = (i % 2 === 0 ? -142 : -162) + (rnd() - 0.5) * 4.2;
       }
       pos[i * 3] = x;
-      pos[i * 3 + 1] = rnd() * 3.2 - 0.8;
+      pos[i * 3 + 1] = BLUE_SHAFT_BOTTOM_Y + 0.35 + rnd() * 2.4;
       pos[i * 3 + 2] = z;
     }
     this.dustBasePositions = new Float32Array(pos);
@@ -1683,45 +1702,13 @@ export class BlueTestWorld {
     const armGeoL = makeArmGeo(-1);
     const armGeoR = makeArmGeo(1);
 
-    // Achromatic analog-film silhouette shader (TRUE LINEAR DARKNESS — deep ink-charcoal untouched by blue light!)
-    const watcherMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: true,
-      uniforms: {
-        uFogColor: { value: this.surfaceFogColor.clone() },
-      },
-      vertexShader: `
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vDist = -mv.z;
-          vNormalView = normalize(normalMatrix * normal);
-          vViewDir = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uFogColor;
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-          // True linear-space deep charcoal/black (maps to ~sRGB 0.07..0.13 after gamma — ZERO blue tint!)
-          float coreShade = mix(0.0025, 0.0095, pow(ndv, 1.4));
-          vec3 col = vec3(coreShade);
-          // Very faint dark-ash depth cue only on the farthest back row
-          float farFade = smoothstep(65.0, 145.0, vDist) * 0.22;
-          col = mix(col, vec3(0.016, 0.017, 0.018), farFade);
-          // Soft organic film edge without clipping the head
-          float alpha = smoothstep(0.02, 0.24, ndv);
-          if (alpha < 0.04) discard;
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
+    const watcherMat = createNightmareWatcherMaterial({
+      instanced: false,
+      rimStrength: 0.28,
+      farFadeStart: 58.0,
+      farFadeEnd: 138.0,
     });
+    this.watcherMat = watcherMat;
 
     let seed = 3737;
     const rnd = () => {
@@ -1765,6 +1752,25 @@ export class BlueTestWorld {
 
     this.watchersGroup.visible = false;
     this.scene.add(this.watchersGroup);
+
+    // Upgrade all 37 Watchers + Door 07 Silhouette seamlessly to Blender-sculpted `watcher_horror.glb`!
+    void loadWatcherHorrorProto()
+      .then((proto) => {
+        for (const w of this.watcherFigures) {
+          w.group.clear();
+          const rig = instantiateWatcherHorror(proto, watcherMat);
+          w.group.add(rig.group);
+          w.head = rig.head;
+          w.armL = rig.armL;
+          w.armR = rig.armR;
+          w.head.rotation.set(w.baseHeadPitch, 0, w.baseHeadRoll);
+        }
+        this.door7Silhouette.clear();
+        const d7Rig = instantiateWatcherHorror(proto, watcherMat);
+        d7Rig.head.rotation.z = 0.14;
+        this.door7Silhouette.add(d7Rig.group);
+      })
+      .catch(() => {});
   }
 
   /**
@@ -1777,61 +1783,12 @@ export class BlueTestWorld {
    *   advances closer ONLY when unseen or during a 0.28s VHS tape dropout!
    */
   private buildWatchingColossus(): void {
-    this.giantShaderMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: true,
-      uniforms: {
-        uFogColor: { value: this.surfaceFogColor.clone() },
-        uGroundY: { value: 0.0 },
-        uVisibility: { value: 1.0 },
-        uCloseKill: { value: 0.0 },
-      },
-      vertexShader: `
-        varying vec3 vNormalWorld;
-        varying vec3 vWorldPos;
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          vNormalWorld = normalize(mat3(modelMatrix) * normal);
-          vec4 mv = viewMatrix * wp;
-          vDist = -mv.z;
-          vNormalView = normalize(normalMatrix * normal);
-          vViewDir = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uFogColor;
-        uniform float uGroundY;
-        uniform float uVisibility;
-        uniform float uCloseKill;
-        varying vec3 vNormalWorld;
-        varying vec3 vWorldPos;
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          vec3 n = normalize(vNormalWorld);
-          float skyLight = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-          // True linear-space DARK ominous shadow form (looms dark & monstrous out of the blue mist!)
-          vec3 bodyCol = mix(vec3(0.003, 0.004, 0.007), vec3(0.018, 0.026, 0.042), skyLight * 0.72);
-          // Heavy cerulean horizon mist shroud — pulls back sharply during close-up VHS snap-kill!
-          float distMist = clamp(1.0 - exp(-pow(vDist * 0.0128, 1.8)), 0.28, 0.80);
-          float heightFade = smoothstep(0.0, 9.0, vWorldPos.y - uGroundY);
-          float baseMist = clamp(mix(1.0, distMist, heightFade), 0.25, 0.86);
-          float totalMist = mix(baseMist, 0.10, uCloseKill);
-          vec3 col = mix(bodyCol, uFogColor, totalMist);
-          // Soft silhouette alpha melt at grazing edges & near ground
-          float alpha = mix(smoothstep(0.0, 4.0, vWorldPos.y - uGroundY), 1.0, uCloseKill) * smoothstep(0.02, 0.22, ndv) * uVisibility;
-          if (alpha < 0.02) discard;
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
-    });
+    this.giantShaderMat = createHorrorUncleanMistMaterial(
+      this.surfaceFogColor,
+      0.0,
+      new THREE.Color(0.09, 0.11, 0.14)
+    );
+    this.giantShaderMat.uniforms.uMistScale.value = 0.0122;
 
     // Smooth organic hunched upper torso (32 radial segments!)
     const torsoPts = [
@@ -1910,6 +1867,43 @@ export class BlueTestWorld {
 
     this.giantGroup.visible = false;
     this.scene.add(this.giantGroup);
+
+    // Swap procedural placeholder onto Blender-sculpted `blue_unclean_colossus.glb`!
+    void loadBlueColossusProto()
+      .then((proto) => {
+        const clone = proto.clone(true);
+        const body = clone.getObjectByName('Colossus_Body');
+        const head = clone.getObjectByName('Colossus_Head');
+        if (!body || !head || !this.giantShaderMat) return;
+        this.giantGroup.clear();
+        this.giantHeadPivot.clear();
+        this.giantHitMeshes = [];
+
+        const bodyWrap = new THREE.Group();
+        bodyWrap.rotation.y = Math.PI;
+        body.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh) {
+            (o as THREE.Mesh).material = this.giantShaderMat!;
+            this.giantHitMeshes.push(o as THREE.Mesh);
+          }
+        });
+        bodyWrap.add(body);
+        this.giantGroup.add(bodyWrap);
+
+        this.giantHeadPivot.position.set(0, 27.0, 2.6);
+        head.position.set(0, 0, 0);
+        head.rotation.y = Math.PI;
+        head.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh) {
+            (o as THREE.Mesh).material = this.giantShaderMat!;
+            this.giantHitMeshes.push(o as THREE.Mesh);
+          }
+        });
+        this.giantHeadPivot.add(head);
+        this.giantHeadPivot.add(this.giantBulletMarksGroup);
+        this.giantGroup.add(this.giantHeadPivot);
+      })
+      .catch(() => {});
   }
 
   /**
@@ -2391,19 +2385,26 @@ export class BlueTestWorld {
       this.grassMat.uniforms.uTime.value = elapsed;
     }
 
+    if (this.watcherMat) {
+      this.watcherMat.uniforms.uTime.value = elapsed;
+    }
+    if (this.giantShaderMat) {
+      this.giantShaderMat.uniforms.uTime.value = elapsed;
+    }
     if (this.dustPoints && this.dustBasePositions) {
       const isUnder = playerPos.y < -15;
       this.dustPoints.visible = isUnder;
       if (isUnder) {
+        // Fixed world-space drifting dust motes (NEVER follow camera/player!)
         const pAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pAttr.array as Float32Array;
         for (let i = 0; i < arr.length; i += 3) {
           const bx = this.dustBasePositions[i];
           const by = this.dustBasePositions[i + 1];
           const bz = this.dustBasePositions[i + 2];
-          arr[i] = playerPos.x + bx * 0.45 + Math.sin(elapsed * 0.45 + i) * 0.25;
-          arr[i + 1] = playerPos.y + 1.45 + (((by - elapsed * 0.12 + 3.0) % 3.2) - 1.0);
-          arr[i + 2] = playerPos.z + bz * 0.45;
+          arr[i] = bx + Math.sin(elapsed * 0.35 + i * 0.7) * 0.16;
+          arr[i + 1] = by + Math.cos(elapsed * 0.28 + i * 1.1) * 0.12;
+          arr[i + 2] = bz + Math.sin(elapsed * 0.31 + i * 1.3) * 0.16;
         }
         pAttr.needsUpdate = true;
       }
@@ -2729,9 +2730,13 @@ export class BlueTestWorld {
         const targetPitch =
           w.baseHeadPitch - THREE.MathUtils.clamp(Math.atan2(eyeDy, Math.max(1.2, horizDist)), -0.35, 0.35);
 
+        const idxSeed = this.watcherFigures.indexOf(w) + 1;
+        const twitch = computeUncannyTwitch(elapsed, idxSeed);
         w.head.rotation.x = THREE.MathUtils.lerp(w.head.rotation.x, targetPitch, Math.min(1, dt * 6.0));
         w.head.rotation.y = THREE.MathUtils.lerp(w.head.rotation.y, headLeadYaw, Math.min(1, dt * 8.0));
-        w.head.rotation.z = w.baseHeadRoll;
+        w.head.rotation.z = w.baseHeadRoll + twitch;
+        if (w.armL) w.armL.rotation.x = Math.sin(elapsed * 0.9 + idxSeed) * 0.04;
+        if (w.armR) w.armR.rotation.x = -Math.sin(elapsed * 0.85 + idxSeed * 1.4) * 0.04;
       }
     }
 

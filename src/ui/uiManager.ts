@@ -1180,6 +1180,40 @@ export class UIManager {
     });
   }
 
+  public showGreenTestKilled(uncleanShotsHit = 0): void {
+    this.mode = 'complete';
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive">
+        <div class="modal-box" style="max-width: 530px; border-color: rgba(184, 41, 29, 0.58);">
+          <div class="modal-title" style="color: #e05246;">GREEN TEST · SIGNAL LOST</div>
+          <p style="color: var(--text); margin-bottom: 12px;">
+            You broke cover during the Unclean crossing. The colossal torso whipped toward the farmhouse, lunged across the dead field, and slammed its massive grasping hand down over the camera harness.
+          </p>
+          <p style="color: var(--text); font-size: 12px; margin-bottom: 14px; opacity: 0.88;">
+            ${uncleanShotsHit > 0 ? `Telemetry logged ${uncleanShotsHit} .38 round${uncleanShotsHit === 1 ? '' : 's'} into its featureless face—staggering it briefly before it overwhelmed you.` : 'Stay crouched in the cellar shadows with your lantern OFF—or retreat deep into the dark cellar if you draw its attention.'}
+          </p>
+          <div class="modal-actions">
+            <button class="btn primary" id="gkill-retry">RETRY FROM CELLAR STEPS</button>
+            <button class="btn" id="gkill-hub">ANNEX 093 HUB</button>
+            <button class="btn" id="gkill-title">TITLE SCREEN</button>
+          </div>
+        </div>
+      </div>
+    `;
+    this.modalEl.querySelector('#gkill-retry')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onRetryReturnSprint();
+    });
+    this.modalEl.querySelector('#gkill-hub')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onReturnToHub();
+    });
+    this.modalEl.querySelector('#gkill-title')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onReturnToTitle();
+    });
+  }
+
   public showVioletTestKilled(uncleanShotsHit = 0, mpOpts?: { online: boolean; isHost: boolean }): void {
     this.mode = 'complete';
     const actionsHtml = mpOpts?.online

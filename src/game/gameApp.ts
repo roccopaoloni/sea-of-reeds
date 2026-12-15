@@ -81,14 +81,30 @@ interface VioletEpilogueSequence {
 
 interface GreenLadderSequence {
   startPos: THREE.Vector3;
+  ladderStartPos: THREE.Vector3;
+  ladderEndPos: THREE.Vector3;
   endPos: THREE.Vector3;
+  startYaw: number;
+  ladderYaw: number;
+  startPitch: number;
+  climbPitch: number;
+  rungs: number;
+  lastRungIdx: number;
   progress: number;
   duration: number;
   targetZone: GreenZone;
-  creakAccum: number;
   lightOnMidway: boolean;
   lightSwitched: boolean;
   onDone?: () => void;
+}
+
+interface GreenShaftScareSequence {
+  elapsed: number;
+  duration: number;
+  startPos: THREE.Vector3;
+  footPos: THREE.Vector3;
+  startYaw: number;
+  startPitch: number;
 }
 
 interface ShaftSequence {
@@ -207,6 +223,8 @@ export class GameApp {
 
   // Transitions & effects
   private shaftSeq: ShaftSequence | null = null;
+  private greenShaftScareSeq: GreenShaftScareSequence | null = null;
+  private climbRollOffset = 0;
   private mirrorPlaceSeq: MirrorPlaceSequence | null = null;
   private giantKillTimer = -1;
   private fadeAlpha = 0;
@@ -657,48 +675,61 @@ export class GameApp {
         );
       },
       onTunnelFigureScare: () => {
-        this.audio.playSubDrop(0.92, 1.6);
-        this.audio.playOneShot('sfx_static_burst', { volume: 0.55, lowpassHz: 2200, maxDuration: 0.35 });
-        this.glitchLevel = 0.85;
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.028);
-        // Tilt camera upward slightly so the player unmistakably sees the rim-lit figure peering down the white tunnel!
-        this.pitch = Math.max(this.pitch, 1.05);
+        this.audio.playSubDrop(0.95, 2.0);
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.58, lowpassHz: 2200, maxDuration: 0.4 });
+        this.audio.playOneShot('sfx_whisper', { volume: 0.62, rate: 0.72, maxDuration: 2.8 });
+        this.glitchLevel = 0.88;
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.032);
+        // Lock player into a forced 3.4s terrifying look-up animation straight up the illuminated concrete shaft!
+        this.greenShaftScareSeq = {
+          elapsed: 0,
+          duration: 3.4,
+          startPos: this.playerPos.clone(),
+          footPos: new THREE.Vector3(20.5, GREEN_BUNKER_Y, -14.52),
+          startYaw: this.yaw,
+          startPitch: this.pitch,
+        };
+        this.ui.setPrompt(null);
         setTimeout(() => {
           if (this.activeArea !== 'green') return;
           this.dropoutBlackTimer = 0.14;
-          this.glitchLevel = Math.max(this.glitchLevel, 0.72);
-        }, 1450);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.78);
+        }, 2150);
         this.voice.saySequence(
           [
             {
               id: 'green_tunnel_figure_ctrl',
               speaker: 'CONTROL',
-              text: 'Hold it—there is a humanoid figure peering straight down the top of the tunnel! Do you see it?!',
+              text: 'Hold it—there is something gripping the rim straight above you! Do NOT climb until it pulls back!',
               urgent: true,
             },
             {
               id: 'green_tunnel_figure_subj',
               speaker: 'SUBJECT',
-              text: 'There is nothing up there. I am climbing out.',
+              text: 'Wait—it is pulling back off the hatch... climbing out now!',
             },
           ],
           true
         );
       },
-      onAscendBunker: () => this.startGreenLadder('cellar'),
+      onAscendBunker: () => {
+        this.greenShaftScareSeq = null;
+        this.startGreenLadder('cellar');
+      },
       onUncleanStealthStart: () => {
         this.audio.playSubDrop(0.85, 2.2);
         this.audio.playWetDrag(0.55, 1.8);
         this.glitchLevel = Math.max(this.glitchLevel, 0.52);
-        // Canon Green Test beat: subject draws sidearm trembling silently while watching the two colossal torsos crawl past!
+        // Canon Green Test beat: subject draws .38 sidearm trembling while watching the two colossal torsos crawl past!
         if (!this.spectating) {
+          this.fpRig.resetAmmo();
           this.fpRig.setPistolDrawn(true);
         }
         this.voice.say(
           {
             id: 'green_unclean_stealth',
             speaker: 'CONTROL',
-            text: 'Two massive featureless forms crawling across the field—about seven hundred meters out! Do NOT fire—crouch, kill your light, and stay dead still until they pass.',
+            text: 'Two massive featureless forms crawling across the field! Stay crouched with your light off—if you step out, shine your light, or fire that revolver, they WILL come straight for you!',
             urgent: true,
           },
           true
@@ -712,11 +743,31 @@ export class GameApp {
           {
             id: 'green_unclean_warn',
             speaker: 'CONTROL',
-            text: 'Stay low and quiet! Keep your lantern off and do not step outside until they clear the ridge!',
+            text: 'It is turning its head toward you! Kill your lantern [F] and get low in the shadows!',
             urgent: true,
           },
           true
         );
+      },
+      onUncleanAggroBellow: () => {
+        this.audio.playUncleanBellow(3.4);
+        this.audio.playSubDrop(1.0, 2.4);
+        this.audio.playWetDrag(0.75, 2.2);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.048);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.85);
+        this.ui.showToast('IT HEARD YOU — GET BACK DEEP INTO THE DARK CELLAR & KILL YOUR LIGHT [F]!', 4.2);
+        this.voice.say(
+          {
+            id: 'green_unclean_aggro',
+            speaker: 'CONTROL',
+            text: 'It saw you—it is coming straight for the house! Fall back deep into the dark cellar and kill your light RIGHT NOW!',
+            urgent: true,
+          },
+          true
+        );
+      },
+      onUncleanKilledPlayer: () => {
+        this.finishLocalGreenKill();
       },
       onUncleanStealthComplete: () => {
         this.fpRig.setPistolDrawn(false);
@@ -1294,6 +1345,40 @@ export class GameApp {
   }
 
   private retryReturnSprint(): void {
+    if (this.activeArea === 'green') {
+      this.localDead = false;
+      this.localExtracted = false;
+      this.spectating = false;
+      this.spectateReason = null;
+      this.mpRoundEnded = false;
+      this.greenLadderSeq = null;
+    this.greenShaftScareSeq = null;
+    this.climbRollOffset = 0;
+      this.greenShaftScareSeq = null;
+      this.greenZone = 'cellar';
+      this.underground = false;
+      this.greenWorld.resetUncleanStealthForRetry();
+      this.playerPos.set(18.0, GREEN_CELLAR_Y, -6.2);
+      this.yaw = Math.PI;
+      this.pitch = 0.06;
+      this.fpRig.resetAmmo();
+      this.fpRig.setLanternOn(false);
+      this.fpRig.setPistolDrawn(true);
+      this.dreadLevel = 0.62;
+      this.glitchLevel = 0.35;
+      this.ui.showPlaying();
+      this.audio.playWetDrag(0.5, 1.4);
+      this.voice.say(
+        {
+          id: 'green_stealth_retry',
+          speaker: 'CONTROL',
+          text: 'Back in the cellar shadows—keep low and keep your lantern off until both crawlers pass. Do NOT provoke them.',
+          urgent: true,
+        },
+        true
+      );
+      return;
+    }
     if (this.activeArea === 'violet') {
       this.localDead = false;
       this.localExtracted = false;
@@ -1408,18 +1493,29 @@ export class GameApp {
       return;
     }
     if (this.activeArea === 'green') {
-      if (this.greenWorld.uncleanStealthActive && this.fireCooldown <= 0) {
-        this.fireCooldown = 1.6;
-        this.audio.playOneShot('sfx_switch', { volume: 0.25, rate: 0.8 });
-        this.voice.say(
-          {
-            id: 'green_hold_fire',
-            speaker: 'CONTROL',
-            text: 'Hold your fire! Stay dead still—do NOT draw their attention!',
-            urgent: true,
-          },
-          true
-        );
+      if (this.greenLadderSeq || this.greenShaftScareSeq || this.spectating || this.fireCooldown > 0) {
+        return;
+      }
+      if (!this.fpRig.pistolDrawn) return;
+      if (this.fpRig.ammo <= 0) {
+        this.fireCooldown = 0.25;
+        this.audio.playDryClick();
+        return;
+      }
+      if (this.fpRig.firePistol()) {
+        this.fireCooldown = 0.34;
+        this.audio.playGunshot();
+        this.pitch = THREE.MathUtils.clamp(this.pitch + 0.055, -1.38, 1.38);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.036);
+        this.flashLevel = 0.72;
+        this.glitchLevel = Math.max(this.glitchLevel, 0.52);
+
+        const hit = this.greenWorld.fireAtUnclean(this.camera);
+        if (hit) {
+          this.audio.playWetDrag(0.62, 0.85);
+          this.audio.playSubDrop(0.85, 1.3);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.78);
+        }
       }
       return;
     }
@@ -1966,6 +2062,8 @@ export class GameApp {
     this.underground = false;
     this.shaftSeq = null;
     this.greenLadderSeq = null;
+    this.greenShaftScareSeq = null;
+    this.climbRollOffset = 0;
     this.mirrorPlaceSeq = null;
     this.remoteMirrorSeq = null;
     this.giantKillTimer = -1;
@@ -2061,17 +2159,28 @@ export class GameApp {
   }
 
   private startGreenLadder(targetZone: GreenZone): void {
-    if (this.greenLadderSeq) return;
+    if (this.greenLadderSeq || this.greenShaftScareSeq) return;
     this.audio.playOneShot('sfx_clasp', { volume: 0.45, lowpassHz: 1100, maxDuration: 0.55 });
 
+    let ladderStartPos: THREE.Vector3;
+    let ladderEndPos: THREE.Vector3;
     let endPos: THREE.Vector3;
-    let duration = 3.2;
+    let ladderYaw = 0; // facing -Z (North iron rungs at Z = -15.02!)
+    let climbPitch = -0.25;
+    let rungs = 16;
+    let duration = 3.8;
     let lightOnMidway = false;
     let onDone: (() => void) | undefined;
 
     if (targetZone === 'bunker') {
-      endPos = new THREE.Vector3(20.5, GREEN_BUNKER_Y, -14.2);
-      duration = 3.6;
+      // Climbing DOWN the 11m white concrete shaft centered cleanly inside the hatch opening (20.5, -14.55)
+      ladderStartPos = new THREE.Vector3(20.5, GREEN_CELLAR_Y, -14.55);
+      ladderEndPos = new THREE.Vector3(20.5, GREEN_BUNKER_Y, -14.55);
+      endPos = new THREE.Vector3(20.5, GREEN_BUNKER_Y, -14.08);
+      ladderYaw = 0;
+      climbPitch = -0.34;
+      rungs = 16;
+      duration = 4.2;
       lightOnMidway = true;
       onDone = () => {
         this.greenWorld.bunkerEntered = true;
@@ -2083,11 +2192,16 @@ export class GameApp {
         });
       };
     } else if (targetZone === 'cellar' && this.greenZone === 'bunker') {
-      endPos = new THREE.Vector3(20.5, GREEN_CELLAR_Y, -12.9);
-      duration = 3.2;
+      // Climbing UP the 11m white concrete shaft centered cleanly inside the hatch opening (NEVER through the floor!)
+      ladderStartPos = new THREE.Vector3(20.5, GREEN_BUNKER_Y, -14.55);
+      ladderEndPos = new THREE.Vector3(20.5, GREEN_CELLAR_Y, -14.55);
+      endPos = new THREE.Vector3(20.5, GREEN_CELLAR_Y, -12.85);
+      ladderYaw = 0;
+      climbPitch = 0.28;
+      rungs = 16;
+      duration = 3.8;
       onDone = () => {
         this.underground = false;
-        // Close hatch behind you immediately, cough/retch, and freeze hearing 'that'!
         if (this.net.isOnline()) {
           this.net.sendGreenAction({ action: 'close_hatch_after_bunker' });
         } else {
@@ -2118,8 +2232,14 @@ export class GameApp {
         }, 1250);
       };
     } else if (targetZone === 'house1') {
+      // Climbing UP the wooden cellar ladder into the 1F Kitchen floor hatch (25.0, -10.0)
+      ladderStartPos = new THREE.Vector3(25.0, GREEN_CELLAR_Y, -10.22);
+      ladderEndPos = new THREE.Vector3(25.0, GREEN_HOUSE1_Y, -10.05);
       endPos = new THREE.Vector3(24.0, GREEN_HOUSE1_Y, -10.0);
-      duration = 2.4;
+      ladderYaw = 0;
+      climbPitch = 0.24;
+      rungs = 9;
+      duration = 2.6;
       onDone = () => {
         this.underground = false;
         this.voice.say({
@@ -2129,20 +2249,38 @@ export class GameApp {
         });
       };
     } else {
-      endPos = new THREE.Vector3(24.2, GREEN_CELLAR_Y, -10.5);
-      duration = 2.2;
+      // Climbing DOWN from 1F Kitchen floor hatch back into the Cellar
+      ladderStartPos = new THREE.Vector3(25.0, GREEN_HOUSE1_Y, -10.05);
+      ladderEndPos = new THREE.Vector3(25.0, GREEN_CELLAR_Y, -10.22);
+      endPos = new THREE.Vector3(24.2, GREEN_CELLAR_Y, -10.65);
+      ladderYaw = 0;
+      climbPitch = -0.30;
+      rungs = 9;
+      duration = 2.5;
       onDone = () => {
         this.underground = false;
       };
     }
 
+    // Wrap startYaw nearest to ladderYaw for shortest smooth alignment turn
+    let startYaw = this.yaw;
+    while (startYaw - ladderYaw > Math.PI) startYaw -= Math.PI * 2;
+    while (startYaw - ladderYaw < -Math.PI) startYaw += Math.PI * 2;
+
     this.greenLadderSeq = {
       startPos: this.playerPos.clone(),
+      ladderStartPos,
+      ladderEndPos,
       endPos,
+      startYaw,
+      ladderYaw,
+      startPitch: this.pitch,
+      climbPitch,
+      rungs,
+      lastRungIdx: -1,
       progress: 0,
       duration,
       targetZone,
-      creakAccum: 0,
       lightOnMidway,
       lightSwitched: false,
       onDone,
@@ -2153,29 +2291,104 @@ export class GameApp {
     const seq = this.greenLadderSeq;
     if (!seq) return;
     seq.progress = Math.min(1, seq.progress + dt / seq.duration);
-    const ease = seq.progress * seq.progress * (3 - 2 * seq.progress);
-    this.playerPos.lerpVectors(seq.startPos, seq.endPos, ease);
+    const p = seq.progress;
+    this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, 0, dt * 8);
 
-    if (seq.lightOnMidway && !seq.lightSwitched && seq.progress > 0.45) {
+    if (p < 0.16) {
+      // Phase 1: Step squarely onto the ladder center & orient facing the rungs!
+      const t = p / 0.16;
+      const ease = t * t * (3 - 2 * t);
+      this.playerPos.lerpVectors(seq.startPos, seq.ladderStartPos, ease);
+      this.yaw = THREE.MathUtils.lerp(seq.startYaw, seq.ladderYaw, ease);
+      this.pitch = THREE.MathUtils.lerp(seq.startPitch, seq.climbPitch, ease);
+      this.climbRollOffset = 0;
+    } else if (p < 0.86) {
+      // Phase 2: Rhythmic hand-over-hand rung-by-rung climb STRAIGHT along the shaft center!
+      const t = (p - 0.16) / 0.70;
+      const rungFloat = t * seq.rungs;
+      const rungIdx = Math.floor(rungFloat);
+      const frac = rungFloat - rungIdx;
+      // Subtle stepped climb cadence (slight pull-surge on each rung grab!)
+      const steppedT = (rungIdx + (frac * frac * (3 - 2 * frac)) * 0.72 + frac * 0.28) / seq.rungs;
+      this.playerPos.lerpVectors(seq.ladderStartPos, seq.ladderEndPos, Math.min(1, steppedT));
+      // Alternating left/right shoulder sway & micro-roll as hands grab alternating rungs
+      const handSide = rungIdx % 2 === 0 ? 1 : -1;
+      const swayEnv = Math.sin(frac * Math.PI);
+      this.playerPos.x += handSide * swayEnv * 0.038;
+      this.climbRollOffset = handSide * swayEnv * 0.032;
+      this.yaw = THREE.MathUtils.lerp(this.yaw, seq.ladderYaw + handSide * swayEnv * 0.03, dt * 8);
+      this.pitch = THREE.MathUtils.lerp(this.pitch, seq.climbPitch + swayEnv * 0.04, dt * 8);
+
+      if (rungIdx !== seq.lastRungIdx && rungIdx < seq.rungs) {
+        seq.lastRungIdx = rungIdx;
+        this.audio.playOneShot('sfx_clasp', {
+          volume: 0.24,
+          rate: 0.92 + (rungIdx % 2) * 0.12 + Math.random() * 0.06,
+          lowpassHz: 1150,
+          maxDuration: 0.18,
+        });
+      }
+    } else {
+      // Phase 3: Step cleanly off the ladder rungs onto the destination floor!
+      const t = (p - 0.86) / 0.14;
+      const ease = t * t * (3 - 2 * t);
+      this.playerPos.lerpVectors(seq.ladderEndPos, seq.endPos, ease);
+      this.pitch = THREE.MathUtils.lerp(seq.climbPitch, 0.0, ease);
+      this.climbRollOffset = THREE.MathUtils.lerp(this.climbRollOffset, 0, dt * 10);
+    }
+
+    if (seq.lightOnMidway && !seq.lightSwitched && p > 0.42) {
       seq.lightSwitched = true;
       this.fpRig.setLanternOn(true);
       this.audio.playOneShot('sfx_switch', { volume: 0.45 });
     }
 
-    seq.creakAccum += dt;
-    if (seq.creakAccum > 0.65) {
-      seq.creakAccum = 0;
-      this.audio.playOneShot('sfx_step_thud', { volume: 0.34, rate: 1.05 + Math.random() * 0.15, lowpassHz: 950 });
-    }
-
-    if (seq.progress >= 1) {
+    if (p >= 1) {
       this.playerPos.copy(seq.endPos);
       this.greenZone = seq.targetZone;
+      this.climbRollOffset = 0;
       const done = seq.onDone;
       this.greenLadderSeq = null;
+    this.greenShaftScareSeq = null;
+    this.climbRollOffset = 0;
       this.audio.playOneShot('sfx_step_thud', { volume: 0.48, rate: 0.85 });
       if (done) done();
     }
+  }
+
+  private updateGreenShaftScare(dt: number): void {
+    const sc = this.greenShaftScareSeq;
+    if (!sc) return;
+    sc.elapsed += dt;
+    const tMove = THREE.MathUtils.clamp(sc.elapsed / 0.55, 0, 1);
+    const ease = tMove * tMove * (3 - 2 * tMove);
+    this.playerPos.lerpVectors(sc.startPos, sc.footPos, ease);
+    // Force player to stare STRAIGHT UP the bright white concrete shaft at the clawed horror gripping the rim!
+    let sy = sc.startYaw;
+    while (sy > Math.PI) sy -= Math.PI * 2;
+    while (sy < -Math.PI) sy += Math.PI * 2;
+    this.yaw = THREE.MathUtils.lerp(sy, 0, ease);
+    this.pitch = THREE.MathUtils.lerp(sc.startPitch, 1.34, ease);
+    this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, 0, dt * 8);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.008);
+    if (sc.elapsed >= sc.duration) {
+      this.greenShaftScareSeq = null;
+    }
+  }
+
+  private finishLocalGreenKill(): void {
+    if (this.localDead) return;
+    this.localDead = true;
+    this.audio.playUncleanBellow(2.2);
+    this.audio.playSubDrop(1.0, 2.2);
+    this.audio.playOneShot('sfx_static_burst', { volume: 0.9, lowpassHz: 2400, maxDuration: 0.5 });
+    this.dropoutBlackTimer = 0.35;
+    this.voice.clear();
+    this.audio.stopAllLoops(0.45);
+    this.input.exitPointerLock();
+    this.input.clearMouseDelta();
+    this.ui.setAmmoDisplay(false, 0);
+    this.ui.showGreenTestKilled(this.greenWorld.uncleanShotsHit);
   }
 
   private updateGreenStoryTriggers(dt: number): void {
@@ -2287,7 +2500,7 @@ export class GameApp {
       : `TETHER ${String(tetherMeters).padStart(3, '0')}m`;
     this.ui.setCableReadout(cableText, warn, warn ? undefined : '#78d993');
     this.ui.setObjectiveHint(this.greenWorld.getCurrentObjectiveHint(this.greenZone));
-    this.ui.setAmmoDisplay(false, 0);
+    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.pistolDrawn, this.fpRig.ammo, 5);
   }
 
   private createVioletWorld(): VioletTestWorld {
@@ -2597,6 +2810,8 @@ export class GameApp {
     this.underground = false;
     this.shaftSeq = null;
     this.greenLadderSeq = null;
+    this.greenShaftScareSeq = null;
+    this.climbRollOffset = 0;
     this.violetElevSeq = null;
     this.violetEpilogueSeq = null;
     this.mirrorPlaceSeq = null;
@@ -3321,9 +3536,14 @@ export class GameApp {
       this.applyCamera(0, dx, dy, dt);
       return;
     }
+    if (this.greenShaftScareSeq) {
+      this.updateGreenShaftScare(dt);
+      this.applyCamera(0, 0, 0, dt);
+      return;
+    }
     if (this.greenLadderSeq) {
       this.updateGreenLadder(dt);
-      this.applyCamera(0, dx, dy, dt);
+      this.applyCamera(0, 0, 0, dt);
       return;
     }
     if (this.violetElevSeq) {
@@ -3494,7 +3714,7 @@ export class GameApp {
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
-    this.camera.rotation.z = sx * 0.8;
+    this.camera.rotation.z = sx * 0.8 + this.climbRollOffset;
 
     if (this.glitchLevel > 0.25 && this.fpRig.lanternOn) {
       this.fpRig.setAnomalyFlicker(Math.random() > 0.35 ? 1.0 : 0.25);
@@ -3568,11 +3788,16 @@ export class GameApp {
           this.cycleSpectateTarget(1);
         }
       } else if (this.input.consumePress('KeyF') && this.fpRig.equipped && !this.mirrorPlaceSeq) {
+        const wasOn = this.fpRig.lanternOn;
         this.fpRig.toggleLantern();
+        // Turning flashlight OFF during Green's Unclean encounter cleanly brings the .38 back up!
+        if (wasOn && this.activeArea === 'green' && this.greenWorld.uncleanStealthActive) {
+          this.fpRig.setPistolDrawn(true);
+        }
         this.audio.playOneShot('sfx_switch', { volume: 0.38 });
       } else if (
         (this.input.consumePress('KeyR') || this.input.consumePress('Digit1')) &&
-        this.activeArea === 'blue' &&
+        (this.activeArea === 'blue' || this.activeArea === 'green' || this.activeArea === 'violet') &&
         this.fpRig.equipped
       ) {
         this.fpRig.setPistolDrawn(!this.fpRig.pistolDrawn);
@@ -3639,9 +3864,10 @@ export class GameApp {
         this.updateGreenStoryTriggers(dt);
         this.updateGreenHUD();
 
-        const focused = this.greenLadderSeq
-          ? null
-          : findFocusedInteractable(this.camera, this.greenWorld.interactables);
+        const focused =
+          this.greenLadderSeq || this.greenShaftScareSeq
+            ? null
+            : findFocusedInteractable(this.camera, this.greenWorld.interactables);
         this.ui.setPrompt(focused?.label ?? null);
         if (focused && this.input.consumePress('KeyE')) {
           focused.onInteract();

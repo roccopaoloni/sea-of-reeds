@@ -584,8 +584,13 @@ def add_slab_with_hole(name, x0, x1, y0, y1, z_center, thick, mat, col, hole=Non
                 loc=(0.5 * (hx0 + hx1), 0.5 * (hy1 + y1), z_center), mat=mat, col=col, uv_scale=0.45)
 
 
-def build_skeleton(prefix, loc, yaw, mats, col, scale=1.0, pose="lying"):
-    """Build an unmistakable PS1 low-poly human skeleton (skull, ribcage, spine, pelvis, limbs)."""
+def build_skeleton(prefix, loc, yaw, mats, col, scale=1.0, pose="lying", cloth_mat=None):
+    """
+    Build genuinely disturbing, anatomically grounded desiccated/skeletal human remains:
+    carved hollow-socket skull with slack tilted jawbone, curved anatomical ribcage arcs,
+    crooked spine & joints, splayed bony fingers, tattered rotting 1950s clothing rags,
+    and dried dark decomposition stain beneath the body.
+    """
     c = Vector(loc)
     rot_m = Euler((0, 0, yaw), 'XYZ').to_matrix()
 
@@ -593,44 +598,184 @@ def build_skeleton(prefix, loc, yaw, mats, col, scale=1.0, pose="lying"):
         return c + rot_m @ (Vector((dx, dy, dz)) * scale)
 
     bone = mats["bone"]
-    # Cranium + jaw
-    add_shoulder_ball(f"{prefix}_skull", wp(0.0, 0.72, 0.11), radius=0.105 * scale, mat=bone, col=col)
-    add_box(f"{prefix}_jaw", (0.11 * scale, 0.11 * scale, 0.08 * scale),
-            loc=wp(0.0, 0.63, 0.08), rot=(0, 0, yaw), mat=bone, col=col, bevel=0.015)
-    # Spine
-    add_cyl(f"{prefix}_spine", 0.025 * scale, 0.025 * scale, 0.66 * scale, segs=6,
-            loc=wp(0.0, 0.28, 0.06), rot=(math.pi * 0.5, 0, yaw), mat=bone, col=col)
-    # Ribcage bars (5 ribs)
-    for ri in range(5):
-        ry = 0.50 - ri * 0.075
-        rw = (0.28 - abs(ri - 2) * 0.03) * scale
-        add_box(f"{prefix}_rib{ri}", (rw, 0.03 * scale, 0.09 * scale),
-                loc=wp(0.0, ry, 0.09), rot=(0, 0, yaw), mat=bone, col=col, bevel=0.008)
-    # Pelvis
-    add_box(f"{prefix}_pelvis", (0.27 * scale, 0.12 * scale, 0.10 * scale),
-            loc=wp(0.0, -0.06, 0.07), rot=(0, 0, yaw), mat=bone, col=col, bevel=0.02)
-    # Arms
-    arm_spread = 0.24 if pose == "floor" else 0.17
-    for sgn, tag in ((-1, "L"), (1, "R")):
-        add_limb_tube(
-            f"{prefix}_arm{tag}",
-            [
-                (wp(sgn * 0.17, 0.52, 0.07), 0.022 * scale),
-                (wp(sgn * (0.21 + arm_spread * 0.35), 0.26, 0.06), 0.019 * scale),
-                (wp(sgn * (0.19 + arm_spread * 0.65), 0.02, 0.05), 0.017 * scale),
-            ],
-            segs=6, mat=bone, col=col
+    dark_void = mats["iron_dark"]
+    rag_mat = mats["burlap"]  # weathered desaturated rotted fabric rags instead of bright red rectangles!
+    stain_mat = mats["spoiled_food"]
+
+    # Irregular organic splattered decomposition stain flat against the surface (NOT a geometric disc!)
+    bm_st = bmesh.new()
+    st_segs = 20
+    st_center = bm_st.verts.new(wp(0.04 if pose == "floor" else 0.0, 0.30, 0.005))
+    st_ring = []
+    for si in range(st_segs):
+        sa = (2.0 * math.pi * si) / st_segs
+        r_var = (0.34 + 0.14 * math.sin(sa * 3.0 + 0.8) + 0.09 * math.cos(sa * 5.0 - 0.4) + 0.06 * math.sin(sa * 7.0)) * scale
+        sx = math.cos(sa) * r_var * 0.95
+        sy = math.sin(sa) * r_var * 1.38
+        st_ring.append(bm_st.verts.new(wp(sx + (0.04 if pose == "floor" else 0.0), sy + 0.30, 0.005)))
+    for si in range(st_segs):
+        bm_st.faces.new((st_center, st_ring[si], st_ring[(si + 1) % st_segs]))
+    create_mesh_obj(f"{prefix}_stain", bm_st, stain_mat, col, smooth=True, uv_scale=1.5)
+
+    # --- Anatomically Carved Skull with Deep Hollow Eye Sockets, Nasal Cavity & Slack Jaw ---
+    head_tilt_x = 0.25 if pose == "floor" else -0.15
+    head_tilt_y = 0.72 if pose == "floor" else 0.38
+    head_yaw = yaw + (0.42 if pose == "floor" else -0.30)
+    head_pos = wp(0.04 if pose == "floor" else 0.0, 0.72, 0.115)
+
+    bm_sk = bmesh.new()
+    bmesh.ops.create_uvsphere(bm_sk, u_segments=18, v_segments=14, radius=1.0)
+    for v in bm_sk.verts:
+        x, y, z = v.co.x * 0.078, v.co.y * 0.098, v.co.z * 0.092
+        # Narrow upper jaw/maxilla downward & slightly forward (+Z = facing up when lying!)
+        if y < -0.01:
+            t_face = min(1.0, (-y - 0.01) / 0.088)
+            x *= 1.0 - t_face * 0.30
+        # Carve DEEP sunken eye orbits & nasal hollow on the facial side (+Z)
+        if z > 0.02:
+            for ex in (-0.032, 0.032):
+                de = math.hypot((x - ex) / 0.025, (y + 0.012) / 0.024)
+                if de < 1.0:
+                    z -= ((1.0 - de * de) ** 1.5) * 0.044
+            # Nasal piriform cavity
+            dn = math.hypot(x / 0.013, (y + 0.048) / 0.018)
+            if dn < 1.0:
+                z -= ((1.0 - dn * dn) ** 1.4) * 0.032
+            # Gaunt hollow cheeks under cheekbones
+            for cx in (-0.044, 0.044):
+                dc = math.hypot((x - cx) / 0.024, (y + 0.058) / 0.026)
+                if dc < 1.0:
+                    z -= (1.0 - dc * dc) * 0.022
+        v.co = Vector((x * scale, y * scale, z * scale))
+    create_mesh_obj(f"{prefix}_skull", bm_sk, bone, col, loc=head_pos,
+                    rot=(head_tilt_x, head_tilt_y, head_yaw), smooth=True, uv_scale=3.0)
+
+    # Dark inner orbital void core inside skull so sockets read pitch-black even under harsh flashlight!
+    skull_m = Euler((head_tilt_x, head_tilt_y, head_yaw), 'XYZ').to_matrix()
+    for ex_s, tag_e in ((-0.030, "L"), (0.030, "R")):
+        add_shoulder_ball(
+            f"{prefix}_socket{tag_e}",
+            head_pos + skull_m @ Vector((ex_s * scale, -0.014 * scale, 0.048 * scale)),
+            radius=0.022 * scale, mat=dark_void, col=col
         )
-        leg_splay = 0.06 if pose == "lying" else 0.14
+    # Slack slightly agape jawbone hanging twisted below maxilla
+    add_box(
+        f"{prefix}_jaw",
+        (0.082 * scale, 0.068 * scale, 0.042 * scale),
+        loc=head_pos + skull_m @ Vector((0.006 * scale, -0.088 * scale, 0.030 * scale)),
+        rot=(head_tilt_x + 0.24, head_tilt_y + 0.08, head_yaw + 0.12),
+        mat=bone, col=col, bevel=0.010, smooth=True
+    )
+
+    # --- Crooked Knobby Spine & Pelvis ---
+    spine_pts = [
+        (wp(0.0, 0.62, 0.06), 0.022 * scale),
+        (wp(0.02 if pose == "floor" else -0.02, 0.42, 0.065), 0.024 * scale),
+        (wp(0.03 if pose == "floor" else -0.03, 0.18, 0.058), 0.026 * scale),
+        (wp(0.0, -0.04, 0.062), 0.028 * scale),
+    ]
+    add_limb_tube(f"{prefix}_spine", spine_pts, segs=6, mat=bone, col=col)
+
+    # Curved Anatomical Ribcage Arcs (6 pairs of thin curved ribs — NOT blocky planks!)
+    for ri in range(6):
+        ry = 0.54 - ri * 0.058
+        rw = (0.145 - abs(ri - 2.2) * 0.016) * scale
+        rh = (0.115 - abs(ri - 2.0) * 0.012) * scale
+        for sgn, rtag in ((-1, "L"), (1, "R")):
+            add_limb_tube(
+                f"{prefix}_rib{ri}{rtag}",
+                [
+                    (wp(0.0, ry, 0.062), 0.010 * scale),
+                    (wp(sgn * rw * 0.85, ry - 0.01, 0.062 + rh * 0.65), 0.009 * scale),
+                    (wp(sgn * rw * 0.96, ry - 0.025, 0.062 + rh * 1.05), 0.008 * scale),
+                    (wp(sgn * rw * 0.35, ry - 0.035, 0.062 + rh * 1.15), 0.007 * scale),
+                ],
+                segs=5, mat=bone, col=col
+            )
+    # Clavicles
+    for sgn, ctag in ((-1, "L"), (1, "R")):
         add_limb_tube(
-            f"{prefix}_leg{tag}",
-            [
-                (wp(sgn * 0.10, -0.10, 0.07), 0.028 * scale),
-                (wp(sgn * (0.11 + leg_splay * 0.5), -0.48, 0.06), 0.023 * scale),
-                (wp(sgn * (0.12 + leg_splay), -0.86, 0.05), 0.019 * scale),
-            ],
-            segs=6, mat=bone, col=col
+            f"{prefix}_clav{ctag}",
+            [(wp(0.0, 0.59, 0.115), 0.010 * scale), (wp(sgn * 0.165, 0.56, 0.095), 0.011 * scale)],
+            segs=5, mat=bone, col=col
         )
+
+    # Sculpted iliac pelvis wings
+    add_box(f"{prefix}_pelvis", (0.25 * scale, 0.11 * scale, 0.085 * scale),
+            loc=wp(0.0, -0.06, 0.065), rot=(0.12, 0.08, yaw), mat=bone, col=col, bevel=0.028, smooth=True)
+
+    # Crumpled irregular tattered clothing shreds clinging around spine & hips (exposing curved ribs & skull!)
+    bm_rag = bmesh.new()
+    bmesh.ops.create_grid(bm_rag, x_segments=6, y_segments=8, size=0.5)
+    for v in bm_rag.verts:
+        lx = v.co.x * 0.56
+        ly = v.co.y * 0.84 + 0.06
+        # Pinch waist & crumple irregular organic cloth folds
+        fold = 0.032 + 0.022 * math.sin(lx * 18.0 + ly * 9.0) + 0.014 * math.cos(ly * 14.0)
+        if ly > 0.20:
+            # Tear ragged opening over upper chest so exposed ribs show through!
+            lx *= 1.0 - (ly - 0.20) * 0.95
+            fold *= 0.6
+        v.co = wp(lx, ly, max(0.015, fold))
+    create_mesh_obj(f"{prefix}_rags", bm_rag, rag_mat, col, smooth=True, uv_scale=2.2)
+
+    # Contorted Bony Limbs + Splayed Skeletal Fingers
+    if pose == "floor":
+        # Father slumped reaching out toward diary with left arm, right arm curled near revolver
+        l_arm = [
+            (wp(-0.17, 0.55, 0.08), 0.020 * scale),
+            (wp(-0.34, 0.46, 0.055), 0.017 * scale),
+            (wp(-0.52, 0.62, 0.035), 0.014 * scale),
+        ]
+        r_arm = [
+            (wp(0.17, 0.54, 0.08), 0.020 * scale),
+            (wp(0.32, 0.30, 0.05), 0.017 * scale),
+            (wp(0.42, 0.12, 0.035), 0.014 * scale),
+        ]
+        l_leg = [
+            (wp(-0.10, -0.10, 0.065), 0.026 * scale),
+            (wp(-0.24, -0.44, 0.085), 0.022 * scale),
+            (wp(-0.14, -0.82, 0.045), 0.017 * scale),
+        ]
+        r_leg = [
+            (wp(0.10, -0.10, 0.065), 0.026 * scale),
+            (wp(0.16, -0.50, 0.055), 0.021 * scale),
+            (wp(0.24, -0.88, 0.040), 0.017 * scale),
+        ]
+    else:
+        # Wife & Child curled tragically on their bunks
+        l_arm = [
+            (wp(-0.17, 0.54, 0.085), 0.019 * scale),
+            (wp(-0.23, 0.30, 0.105), 0.016 * scale),
+            (wp(-0.08, 0.22, 0.125), 0.013 * scale),
+        ]
+        r_arm = [
+            (wp(0.17, 0.54, 0.08), 0.019 * scale),
+            (wp(0.25, 0.26, 0.07), 0.016 * scale),
+            (wp(0.16, 0.04, 0.06), 0.013 * scale),
+        ]
+        l_leg = [
+            (wp(-0.09, -0.10, 0.07), 0.025 * scale),
+            (wp(-0.20, -0.42, 0.11), 0.021 * scale),
+            (wp(-0.08, -0.78, 0.055), 0.016 * scale),
+        ]
+        r_leg = [
+            (wp(0.09, -0.10, 0.07), 0.025 * scale),
+            (wp(0.02, -0.46, 0.085), 0.021 * scale),
+            (wp(0.12, -0.82, 0.050), 0.016 * scale),
+        ]
+
+    add_limb_tube(f"{prefix}_armL", l_arm, segs=6, mat=bone, col=col)
+    add_limb_tube(f"{prefix}_armR", r_arm, segs=6, mat=bone, col=col)
+    add_limb_tube(f"{prefix}_legL", l_leg, segs=6, mat=bone, col=col)
+    add_limb_tube(f"{prefix}_legR", r_leg, segs=6, mat=bone, col=col)
+
+    # Splayed bony fingers at wrist tips
+    for w_pt, f_tag in ((l_arm[-1][0], "HL"), (r_arm[-1][0], "HR")):
+        for fi in range(4):
+            fa = yaw + (fi - 1.5) * 0.28
+            tip = w_pt + Vector((math.cos(fa) * 0.075 * scale, math.sin(fa) * 0.075 * scale, -0.008))
+            add_limb_tube(f"{prefix}_{f_tag}_{fi}", [(w_pt, 0.006 * scale), (tip, 0.003 * scale)], segs=4, mat=bone, col=col)
 
 
 def build_bicycle(prefix, loc, yaw, tilt_x, frame_mat, mats, col, step_through=False):
@@ -1060,10 +1205,10 @@ def build_green_farmhouse(mats, col):
     build_bunk("G_BunkSingle1", (18.0, 13.4, zb0), width=1.05, length=2.05, mats=mats, col=col, mattress_mat=mats["cloth_blue"])
     build_bunk("G_BunkSingle2", (23.8, 17.0, zb0), width=1.05, length=2.05, mats=mats, col=col, mattress_mat=mats["cloth_pink"])
 
-    # Three Skeletons (2 on beds, 1 on the floor beside the empty six-shooter & bound diary!)
-    build_skeleton("G_SkelWife", (18.25, 16.95, zb0 + 0.58), yaw=0.05, mats=mats, col=col, scale=0.96, pose="lying")
-    build_skeleton("G_SkelChild", (18.00, 13.40, zb0 + 0.58), yaw=-0.06, mats=mats, col=col, scale=0.72, pose="lying")
-    build_skeleton("G_SkelFather", (21.4, 16.4, zb0 + 0.02), yaw=0.85, mats=mats, col=col, scale=1.0, pose="floor")
+    # Three Desiccated/Skeletal Remains (2 curled on bunks, 1 slumped on the floor beside revolver & diary!)
+    build_skeleton("G_SkelWife", (18.25, 16.95, zb0 + 0.58), yaw=0.05, mats=mats, col=col, scale=0.96, pose="lying", cloth_mat=mats["cloth_pink"])
+    build_skeleton("G_SkelChild", (18.00, 13.40, zb0 + 0.58), yaw=-0.06, mats=mats, col=col, scale=0.72, pose="lying", cloth_mat=mats["cloth_blue"])
+    build_skeleton("G_SkelFather", (21.4, 16.4, zb0 + 0.02), yaw=0.85, mats=mats, col=col, scale=1.0, pose="floor", cloth_mat=mats["cloth_plaid"])
 
     # Empty Six-Shooter Revolver + 3 Spent Brass Casings beside floor skeleton!
     add_box("G_RevolverBody", (0.24, 0.04, 0.08), loc=(22.05, 16.05, zb0 + 0.03), rot=(0, 0, -0.42), mat=mats["iron_dark"], col=col)
@@ -1165,17 +1310,49 @@ def build_green_farmhouse(mats, col):
     for bx in (26.9, 27.25):
         for by in (11.65, 12.15):
             add_cyl(f"G_Burner_{bx:.1f}_{by:.1f}", 0.11, 0.11, 0.03, segs=8, loc=(bx, by, z_f1 + 0.94), mat=mats["iron_dark"], col=col)
-    # 1950s Rounded Refrigerator STANDING WIDE OPEN with spoiled food! (X=27.0, Y=13.4)
-    add_box("G_FridgeBody", (0.90, 1.02, 1.88), loc=(27.05, 13.5, z_f1 + 0.94), mat=mats["fridge_enamel"], col=col, bevel=0.08)
-    add_box("G_FridgeCavity", (0.64, 0.84, 1.54), loc=(26.92, 13.5, z_f1 + 0.96), mat=mats["iron_dark"], col=col)
-    # Wide open fridge door swung south-west
-    add_box("G_FridgeDoor", (0.12, 0.98, 1.82), loc=(26.22, 12.72, z_f1 + 0.94), rot=(0, 0, 1.12), mat=mats["fridge_enamel"], col=col, bevel=0.04)
-    add_box("G_FridgeHandle", (0.05, 0.05, 0.34), loc=(25.84, 12.42, z_f1 + 1.15), mat=mats["chrome_50s"], col=col)
-    # Spoiled food blobs on fridge shelves
+    # 1950s Rounded Enamel Refrigerator STANDING WIDE OPEN with spoiled food! (X=27.05, Y=13.5, front opening at X=26.60)
+    # Built as a TRUE hollow 5-wall recessed cabinet (zero clipping solid box!) with physical chrome hinges!
+    fx_c, fy_c, fz0 = 27.05, 13.50, z_f1
+    fw, fd, fh = 0.88, 1.00, 1.88
+    wall_t = 0.09
+    # Back wall (East), Left wall (South, Y=13.0), Right wall (North, Y=14.0), Bottom plinth, Rounded Top crown
+    add_box("G_FridgeBack", (wall_t, fd, fh), loc=(fx_c + fw * 0.5 - wall_t * 0.5, fy_c, fz0 + fh * 0.5), mat=mats["fridge_enamel"], col=col, bevel=0.02)
+    add_box("G_FridgeSideS", (fw, wall_t, fh), loc=(fx_c, fy_c - fd * 0.5 + wall_t * 0.5, fz0 + fh * 0.5), mat=mats["fridge_enamel"], col=col, bevel=0.02)
+    add_box("G_FridgeSideN", (fw, wall_t, fh), loc=(fx_c, fy_c + fd * 0.5 - wall_t * 0.5, fz0 + fh * 0.5), mat=mats["fridge_enamel"], col=col, bevel=0.02)
+    add_box("G_FridgeBottom", (fw, fd, 0.24), loc=(fx_c, fy_c, fz0 + 0.12), mat=mats["fridge_enamel"], col=col, bevel=0.02)
+    add_box("G_FridgeTop", (fw + 0.02, fd + 0.02, 0.18), loc=(fx_c, fy_c, fz0 + fh - 0.07), mat=mats["fridge_enamel"], col=col, bevel=0.06, smooth=True)
+    # Dark stained inner cavity back liner
+    add_box("G_FridgeInnerBack", (0.03, fd - wall_t * 2.0, fh - 0.36), loc=(fx_c + fw * 0.5 - wall_t - 0.015, fy_c, fz0 + 0.98), mat=mats["iron_dark"], col=col)
+    # Chrome barrel hinges anchored physically on front-south corner (X=26.60, Y=13.00)
+    hinge_x, hinge_y = fx_c - fw * 0.5, fy_c - fd * 0.5 + 0.01
+    for hz in (0.36, 1.56):
+        add_cyl(f"G_FridgeHinge_{hz:.2f}", 0.022, 0.022, 0.09, segs=8, loc=(hinge_x, hinge_y, fz0 + hz), mat=mats["chrome_50s"], col=col)
+    # Properly hinged Door built with origin at (0, 0) on the hinge edge, swung wide open +1.85 rad (106 deg) outward into kitchen!
+    door_ang = 1.85
+    door_m = Euler((0, 0, door_ang), 'XYZ').to_matrix()
+    def fdp(lx, ly, lz):
+        return Vector((hinge_x, hinge_y, fz0)) + door_m @ Vector((lx, ly, lz))
+    # Main rounded door slab (extends along local +Y from 0..fd, thick 0.09 along -X)
+    add_box("G_FridgeDoor", (0.09, fd, fh - 0.08), loc=fdp(-0.045, fd * 0.5, fh * 0.5),
+            rot=(0, 0, door_ang), mat=mats["fridge_enamel"], col=col, bevel=0.03, smooth=True)
+    # Dark rubber gasket seal + interior butter rack bar mounted on the inside face of the door
+    add_box("G_FridgeGasket", (0.02, fd - 0.08, fh - 0.16), loc=fdp(0.005, fd * 0.5, fh * 0.5),
+            rot=(0, 0, door_ang), mat=mats["iron_dark"], col=col)
+    add_box("G_FridgeDoorShelf", (0.09, fd - 0.18, 0.05), loc=fdp(0.055, fd * 0.5, 1.12),
+            rot=(0, 0, door_ang), mat=mats["chrome_50s"], col=col)
+    # Curved 1950s chrome pull handle firmly bolted to the door's outer free edge!
+    add_box("G_FridgeHandle", (0.045, 0.05, 0.34), loc=fdp(-0.115, fd - 0.10, 1.12),
+            rot=(0, 0, door_ang), mat=mats["chrome_50s"], col=col, bevel=0.01)
+    add_box("G_FridgeHandlePostT", (0.05, 0.03, 0.04), loc=fdp(-0.095, fd - 0.10, 1.27),
+            rot=(0, 0, door_ang), mat=mats["chrome_50s"], col=col)
+    add_box("G_FridgeHandlePostB", (0.05, 0.03, 0.04), loc=fdp(-0.095, fd - 0.10, 0.97),
+            rot=(0, 0, door_ang), mat=mats["chrome_50s"], col=col)
+    # Interior wire shelves + spoiled food jars, tipped sour milk bottle & rancid crisper puddle!
     for si, fz in enumerate([0.48, 0.96, 1.40]):
-        add_box(f"G_FridgeShelf_{si}", (0.60, 0.80, 0.03), loc=(26.96, 13.5, z_f1 + fz), mat=mats["chrome_50s"], col=col)
-        add_box(f"G_Spoiled_{si}a", (0.24, 0.24, 0.14), loc=(26.90, 13.32, z_f1 + fz + 0.08), mat=mats["spoiled_food"], col=col, bevel=0.03)
-        add_cyl(f"G_Spoiled_{si}b", 0.07, 0.06, 0.22, segs=8, loc=(26.94, 13.68, z_f1 + fz + 0.12), mat=mats["cloth_cream"], col=col)
+        add_box(f"G_FridgeShelf_{si}", (0.64, fd - wall_t * 2.1, 0.025), loc=(fx_c + 0.03, fy_c, fz0 + fz), mat=mats["chrome_50s"], col=col)
+        add_box(f"G_Spoiled_{si}a", (0.22, 0.24, 0.12), loc=(fx_c - 0.04, fy_c - 0.16, fz0 + fz + 0.075), mat=mats["spoiled_food"], col=col, bevel=0.03)
+        add_cyl(f"G_Spoiled_{si}b", 0.06, 0.05, 0.21, segs=8, loc=(fx_c + 0.02, fy_c + 0.18, fz0 + fz + 0.12), mat=mats["cloth_cream"], col=col)
+    add_cyl("G_FridgeRancidPuddle", 0.24, 0.24, 0.012, segs=10, loc=(fx_c - 0.05, fy_c + 0.04, fz0 + 0.25), mat=mats["spoiled_food"], col=col)
     # Kitchen Table + 2 Chairs (one knocked crooked!) + dusty plates/mugs
     add_box("G_KitTable", (1.25, 1.65, 0.07), loc=(23.6, 12.6, z_f1 + 0.78), mat=mats["wood_old"], col=col)
     for tx in (23.08, 24.12):
@@ -1608,7 +1785,6 @@ def main():
     exports = [
         (col_farmhouse, "green_farmhouse.glb"),
         (col_props, "green_props.glb"),
-        (col_unclean, "green_unclean_torso.glb"),
     ]
     for col, fname in exports:
         out_assets = os.path.join(ASSETS_DIR, fname)

@@ -5,6 +5,13 @@ import { VioletActionType, VioletWorldSnapshot } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures } from './ps1Textures';
+import {
+  computeUncannyTwitch,
+  createHorrorUncleanMistMaterial,
+  createNightmareWatcherMaterial,
+  instantiateWatcherHorror,
+  loadWatcherHorrorProto,
+} from './horrorModels';
 
 export type VioletZone = 'street' | 'lobby' | 'floor114' | 'floor74';
 
@@ -48,7 +55,9 @@ export interface VioletTestCallbacks {
 
 interface WatcherFigure {
   group: THREE.Group;
-  head: THREE.Mesh;
+  head: THREE.Object3D;
+  armL?: THREE.Object3D;
+  armR?: THREE.Object3D;
   basePos: THREE.Vector3;
   partOffset: THREE.Vector3;
   currentPart: number;
@@ -131,6 +140,7 @@ export class VioletTestWorld {
   private sun: THREE.DirectionalLight;
   private skyDome: THREE.Mesh;
   private uncleanMistMat: THREE.ShaderMaterial | null = null;
+  private watcherMat: THREE.ShaderMaterial | null = null;
 
   // Volumetric cones & dust motes (Blue-parity!)
   private dustPoints: THREE.Points | null = null;
@@ -402,100 +412,31 @@ export class VioletTestWorld {
   }
 
   /**
-   * Blue-parity Mist-Shroud Shader for the Colossal Expressway Crawling Torso Unclean.
+   * Shared Grotesque Mist-Shroud Shader for the Colossal Expressway Crawling Torso Unclean.
    */
   private createUncleanMistMaterial(): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: true,
-      uniforms: {
-        uFogColor: { value: this.streetFogColor.clone() },
-        uGroundY: { value: 13.5 },
-        uVisibility: { value: 1.0 },
-        uCloseKill: { value: 0.0 },
-      },
-      vertexShader: `
-        varying vec3 vNormalWorld;
-        varying vec3 vWorldPos;
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          vNormalWorld = normalize(mat3(modelMatrix) * normal);
-          vec4 mv = viewMatrix * wp;
-          vDist = -mv.z;
-          vNormalView = normalize(normalMatrix * normal);
-          vViewDir = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uFogColor;
-        uniform float uGroundY;
-        uniform float uVisibility;
-        uniform float uCloseKill;
-        varying vec3 vNormalWorld;
-        varying vec3 vWorldPos;
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          vec3 n = normalize(vNormalWorld);
-          float skyLight = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-          // Dark mottled corpse-charcoal & ochre undertones matching Blue's monstrous scale & high silhouette readability
-          vec3 bodyCol = mix(vec3(0.005, 0.004, 0.007), vec3(0.036, 0.028, 0.038), skyLight * 0.78);
-          float distMist = clamp(1.0 - exp(-pow(vDist * 0.0108, 1.75)), 0.10, 0.56);
-          float heightFade = smoothstep(-2.0, 6.0, vWorldPos.y - uGroundY);
-          float baseMist = clamp(mix(0.45, distMist, heightFade), 0.10, 0.58);
-          float totalMist = mix(baseMist, 0.05, uCloseKill);
-          vec3 col = mix(bodyCol, uFogColor, totalMist);
-          float alpha = smoothstep(0.02, 0.20, ndv) * uVisibility;
-          if (alpha < 0.02) discard;
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
-    });
+    const mat = createHorrorUncleanMistMaterial(
+      this.streetFogColor,
+      13.5,
+      new THREE.Color(0.11, 0.095, 0.125)
+    );
+    mat.uniforms.uMistScale.value = 0.0102;
+    return mat;
   }
 
   /**
-   * Blue-parity Smooth 24-Segment Lathe Achromatic Watcher material (linear ink charcoal, immune to violet light!).
+   * Shared Nightmare Watcher Shader (abyssal void core + eerie chalk-smoke rim + breathing shudder).
    */
   private createWatcherMaterial(): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: true,
-      vertexShader: `
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vDist = -mv.z;
-          vNormalView = normalize(normalMatrix * normal);
-          vViewDir = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vNormalView;
-        varying vec3 vViewDir;
-        varying float vDist;
-        void main() {
-          float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-          float coreShade = mix(0.003, 0.012, pow(ndv, 1.35));
-          float rim = pow(1.0 - ndv, 2.15);
-          vec3 col = vec3(coreShade) + vec3(0.25, 0.25, 0.28) * rim * 0.42;
-          float farFade = smoothstep(24.0, 60.0, vDist) * 0.18;
-          col = mix(col, vec3(0.022, 0.022, 0.025), farFade);
-          float alpha = smoothstep(0.02, 0.22, ndv);
-          if (alpha < 0.04) discard;
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
-    });
+    if (!this.watcherMat) {
+      this.watcherMat = createNightmareWatcherMaterial({
+        instanced: false,
+        rimStrength: 0.34,
+        farFadeStart: 22.0,
+        farFadeEnd: 56.0,
+      });
+    }
+    return this.watcherMat;
   }
 
   private buildSmoothWatcherMesh(mat: THREE.Material): { group: THREE.Group; head: THREE.Mesh } {
@@ -592,6 +533,27 @@ export class VioletTestWorld {
     }
     this.chamberWatchersGroup.visible = false;
     this.scene.add(this.chamberWatchersGroup);
+
+    // Upgrade Car Peering Watcher & all 18 Chamber Watchers to Blender-sculpted `watcher_horror.glb`!
+    void loadWatcherHorrorProto()
+      .then((proto) => {
+        const wMat = this.createWatcherMaterial();
+        this.carWatcher.clear();
+        const carRig = instantiateWatcherHorror(proto, wMat);
+        carRig.head.rotation.set(0.18, 0.08, 0.12);
+        this.carWatcher.add(carRig.group);
+
+        for (const w of this.chamberWatchers) {
+          w.group.clear();
+          const rig = instantiateWatcherHorror(proto, wMat);
+          w.group.add(rig.group);
+          w.head = rig.head;
+          w.armL = rig.armL;
+          w.armR = rig.armR;
+          w.head.rotation.set(w.baseHeadPitch, 0, w.baseHeadRoll);
+        }
+      })
+      .catch(() => {});
   }
 
   private buildEntryRiftAndTether(): void {
@@ -1917,6 +1879,13 @@ export class VioletTestWorld {
     this.floor114Root.visible = zone === 'floor114';
     this.floor74Root.visible = zone === 'floor74';
 
+    if (this.watcherMat) {
+      this.watcherMat.uniforms.uTime.value = elapsed;
+    }
+    if (this.uncleanMistMat) {
+      this.uncleanMistMat.uniforms.uTime.value = elapsed;
+      this.uncleanMistMat.uniforms.uAlert.value = this.climaxActive ? 0.85 : 0.0;
+    }
     // Keep camera-anchored sky dome centered on camera
     this.skyDome.position.copy(playerPos);
     const skyMat = this.skyDome.material as THREE.ShaderMaterial;
@@ -2072,7 +2041,8 @@ export class VioletTestWorld {
 
       // Every single Watcher continuously pivots to stay locked onto the player, and parts cleanly during rescue!
       const partGoal = this.panicPhase === 'rescuing' ? 1.0 : 0.0;
-      for (const w of this.chamberWatchers) {
+      for (let wi = 0; wi < this.chamberWatchers.length; wi++) {
+        const w = this.chamberWatchers[wi];
         w.currentPart = THREE.MathUtils.lerp(w.currentPart, partGoal, dt * 2.4);
         w.group.position.copy(w.basePos).addScaledVector(w.partOffset, w.currentPart);
         const dx = playerPos.x - w.group.position.x;
@@ -2082,10 +2052,14 @@ export class VioletTestWorld {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         w.group.rotation.y += diff * Math.min(1, dt * w.turnSpeed);
+        w.head.rotation.z = w.baseHeadRoll + computeUncannyTwitch(elapsed, wi + 11);
+        if (w.armL) w.armL.rotation.x = Math.sin(elapsed * 0.95 + wi) * 0.045;
+        if (w.armR) w.armR.rotation.x = -Math.sin(elapsed * 0.88 + wi * 1.3) * 0.045;
       }
     } else if (this.watchersPanicDone && this.chamberWatchersGroup.visible) {
       // Keep Watchers steadfastly staring at the player as they exit the chamber!
-      for (const w of this.chamberWatchers) {
+      for (let wi = 0; wi < this.chamberWatchers.length; wi++) {
+        const w = this.chamberWatchers[wi];
         w.currentPart = THREE.MathUtils.lerp(w.currentPart, 0.0, dt * 2.0);
         w.group.position.copy(w.basePos).addScaledVector(w.partOffset, w.currentPart);
         const dx = playerPos.x - w.group.position.x;
@@ -2095,6 +2069,7 @@ export class VioletTestWorld {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         w.group.rotation.y += diff * Math.min(1, dt * w.turnSpeed);
+        w.head.rotation.z = w.baseHeadRoll + computeUncannyTwitch(elapsed, wi + 11);
       }
     }
 
