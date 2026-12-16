@@ -316,6 +316,7 @@ export class GameApp {
   private climbRollOffset = 0;
   private mirrorPlaceSeq: MirrorPlaceSequence | null = null;
   private giantKillTimer = -1;
+  private blueKillReason: 'giant_stare' | 'giant_close' | 'watchers' = 'giant_close';
   private fadeAlpha = 0;
   private fadeTarget = 0;
   private fadeDone: (() => void) | null = null;
@@ -813,10 +814,17 @@ export class GameApp {
         this.voice.line('green_wait_ethernet', true);
       },
       onInspectEthernet: () => {
-        const portPos = new THREE.Vector3(21.35, GREEN_BUNKER_Y + 1.0, -11.9);
-        this.audio.playWetDrag(0.68, 1.9, portPos);
-        this.horror.fleshCrunch(portPos, 0.9);
-        this.horror.seepGrab(portPos, 0.72);
+        const portPos = new THREE.Vector3(21.35, GREEN_BUNKER_Y + 1.26, -11.75);
+        // Plastic faceplate snaps off the concrete wall + long wet viscous ooze rupture out of the socket!
+        this.audio.playOneShot('sfx_clasp', { volume: 0.62, rate: 1.32, position: portPos, maxDuration: 0.35 });
+        this.audio.playWetDrag(0.76, 3.2, portPos);
+        this.horror.fleshCrunch(portPos, 0.95);
+        this.horror.seepGrab(portPos, 0.80);
+        window.setTimeout(() => {
+          if (this.activeArea === 'green' && this.greenZone === 'bunker') {
+            this.audio.playWetDrag(0.64, 2.0, portPos);
+          }
+        }, 1250);
         this.audio.playOneShot('sfx_cough', { volume: 0.56, rate: 0.96 });
         this.glitchLevel = Math.max(this.glitchLevel, 0.42);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
@@ -1025,13 +1033,19 @@ export class GameApp {
         }
       },
       onCrowdBlinkStep: (nearestDist) => {
-        const closeness = THREE.MathUtils.clamp(1 - (nearestDist - 2.2) / 16.0, 0, 1);
-        this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, 0.09 + closeness * 0.05);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.42 + closeness * 0.48);
-        this.audio.playOneShot('sfx_static_burst', { volume: 0.24 + closeness * 0.34, lowpassHz: 1800, maxDuration: 0.16 });
-        if (closeness > 0.35) {
-          this.audio.playOneShot('sfx_whisper', { volume: 0.28 + closeness * 0.42, rate: 0.66, maxDuration: 1.4 });
+        const closeness = THREE.MathUtils.clamp(1 - (nearestDist - 1.8) / 16.0, 0, 1);
+        this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, 0.07 + closeness * 0.04);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.34 + closeness * 0.42);
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.20 + closeness * 0.30, lowpassHz: 1800, maxDuration: 0.14 });
+        if (closeness > 0.32) {
+          this.audio.playOneShot('sfx_whisper', { volume: 0.26 + closeness * 0.40, rate: 0.66, maxDuration: 1.4 });
         }
+      },
+      onCrowdCloseWarning: () => {
+        this.audio.playOneShot('sfx_whisper', { volume: 0.52, rate: 0.62, maxDuration: 1.9 });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.48);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.014);
+        this.ui.showToast('THEY ARE CLOSING IN · FOLLOW THE CABLE', 3.4);
       },
       onRiftWarning: (stage) => {
         if (stage === 'degrading') {
@@ -1050,8 +1064,8 @@ export class GameApp {
           this.ui.showToast('RIFT CLOSING · RETURN NOW', 3.6);
         }
       },
-      onGreenSignalLost: (reason) => {
-        this.finishLocalGreenSignalLost(reason);
+      onGreenSignalLost: (reason, threatPos) => {
+        this.finishLocalGreenSignalLost(reason, threatPos);
       },
       onReturnTooEarly: () => {
         this.audio.playTouchKeyBeep(true);
@@ -1081,38 +1095,63 @@ export class GameApp {
         this.audio.playOneShot('sfx_step_thud', { volume: 0.36, rate: 0.78 });
       },
       onDoorR2Push: (count) => {
-        this.audio.playOneShot('sfx_step_thud', { volume: 0.72, rate: 0.68 });
+        const r2Pos = new THREE.Vector3(1.6, BLUE_SHAFT_BOTTOM_Y + 1.2, -152);
+        this.audio.playOneShot('sfx_step_thud', { volume: 0.72, rate: 0.68, position: r2Pos });
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.015);
         if (this.blueWorld.screechTriggered && count === 1) {
-          this.audio.playWetDrag(0.32, 0.5);
+          // Something alive breathes right behind the crack and violently yanks Door R-2 back shut!
+          this.audio.playWetDrag(0.42, 0.55, r2Pos);
+          this.audio.playOneShot('sfx_whisper', { volume: 0.44, rate: 0.68, lowpassHz: 1100, position: r2Pos, maxDuration: 0.65 });
+          window.setTimeout(() => {
+            if (this.activeArea === 'blue' && this.underground) {
+              this.audio.playOneShot('sfx_slam', { volume: 0.72, rate: 0.94, position: r2Pos });
+              this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
+            }
+          }, 360);
         } else if (this.blueWorld.screechTriggered && count >= 2) {
-          this.audio.playOneShot('sfx_creak', { volume: 0.58, rate: 0.78, maxDuration: 1.2 });
-          this.glitchLevel = Math.max(this.glitchLevel, 0.28);
+          this.audio.playOneShot('sfx_creak', { volume: 0.62, rate: 0.74, maxDuration: 1.3, position: r2Pos });
+          this.glitchLevel = Math.max(this.glitchLevel, 0.30);
         }
       },
       onR2HandTwitch: () => {
-        this.audio.playWetDrag(0.45, 0.85);
-        this.audio.playOneShot('sfx_whisper', { volume: 0.32, rate: 0.78, lowpassHz: 1400 });
-        this.glitchLevel = Math.max(this.glitchLevel, 0.55);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.014);
+        const r2Pos = new THREE.Vector3(2.2, BLUE_SHAFT_BOTTOM_Y + 0.4, -152.2);
+        this.audio.playWetDrag(0.54, 0.95, r2Pos);
+        this.audio.playOneShot('sfx_whisper', { volume: 0.42, rate: 0.72, lowpassHz: 1300, position: r2Pos });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.58);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.018);
+      },
+      onR2BlinkLunge: () => {
+        // Pitch-black blink frame -> crouched pale Watcher snaps inches behind Door R-2 & arm lunges out!
+        const r2Pos = new THREE.Vector3(1.85, BLUE_SHAFT_BOTTOM_Y + 1.1, -152.1);
+        this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, 0.11);
+        this.horror.fleshCrunch(r2Pos, 0.95);
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.72, lowpassHz: 2600, maxDuration: 0.24 });
+        this.audio.playOneShot('sfx_whisper', { volume: 0.76, rate: 0.56, lowpassHz: 1200, position: r2Pos, maxDuration: 0.9 });
+        this.audio.playSubDrop(0.88, 1.1);
+        this.glitchLevel = 0.96;
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.042);
       },
       onR2HandYankedAndSlam: () => {
-        this.audio.playWetDrag(0.85, 0.45);
-        this.audio.playSubDrop(0.95, 1.45);
-        this.glitchLevel = 0.95;
-        this.flashLevel = 0.22;
-        this.shakeIntensity = 0.044;
+        const r2Pos = new THREE.Vector3(2.0, BLUE_SHAFT_BOTTOM_Y + 0.9, -152.2);
+        this.audio.playWetDrag(0.92, 0.52, r2Pos);
+        this.horror.fleshCrunch(r2Pos, 1.0);
+        this.audio.playSubDrop(0.98, 1.45);
+        this.glitchLevel = 0.98;
+        this.flashLevel = 0.24;
+        this.shakeIntensity = 0.048;
         const allDone = this.blueWorld.areAllBunkerDoorsExplored();
         if (allDone) {
           this.allDoorsDoneCue = true;
         }
         setTimeout(() => {
           if (this.activeArea !== 'blue') return;
-          this.audio.playOneShot('sfx_slam', { volume: 0.92, rate: 0.88 });
-          this.shakeIntensity = Math.max(this.shakeIntensity, 0.052);
-          this.glitchLevel = 0.92;
+          this.audio.playOneShot('sfx_slam', { volume: 0.96, rate: 0.86, position: r2Pos });
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.056);
+          this.glitchLevel = 0.94;
+          // Three frantic muffled thumps pounding from INSIDE steel Door R-2 right after the slam!
+          this.horror.occludedKnock(new THREE.Vector3(1.6, BLUE_SHAFT_BOTTOM_Y + 1.25, -152.0), 3, true);
           this.voice.line(allDone ? 'blue_r2_hand' : 'blue_r2_hand_more_doors', true);
-        }, 320);
+        }, 290);
       },
       onDoorL3Open: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.54, maxDuration: 1.3 });
@@ -1121,6 +1160,18 @@ export class GameApp {
           this.glitchLevel = Math.max(this.glitchLevel, 0.25);
         }
         this.voice.line('blue_l3_melted', true);
+      },
+      onL3SludgeStep: () => {
+        this.audio.playWetDrag(0.32, 0.48, this.playerPos);
+      },
+      onL3SludgeHeave: () => {
+        const wallPos = new THREE.Vector3(-5.2, BLUE_SHAFT_BOTTOM_Y + 1.3, -162.0);
+        this.audio.playWetDrag(0.82, 1.85, wallPos);
+        this.audio.playSubDrop(0.76, 1.4);
+        this.horror.seepGrab(wallPos, 0.72);
+        this.audio.playOneShot('sfx_whisper', { volume: 0.42, rate: 0.54, lowpassHz: 850, position: wallPos, maxDuration: 1.6 });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.024);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.56);
       },
       onDoorL1Unlock: () => {
         // Pure eerie immersion: broken key snaps, door creaks, subject coughs from the stench — zero Control chatter!
@@ -1308,7 +1359,7 @@ export class GameApp {
           this.ui.showToast('STAGGERED · RUN FOR THE MIRROR', 2.6);
         }
       },
-      onGiantSnapKill: (targetId?: string) => {
+      onGiantSnapKill: (targetId?: string, reason: 'giant_stare' | 'giant_close' = 'giant_close') => {
         const isLocalTarget = !this.net.isOnline() || !targetId || targetId === this.net.myId;
         if (this.net.isHost() && targetId) {
           const g = this.blueWorld.getGiantSyncState();
@@ -1330,7 +1381,20 @@ export class GameApp {
           }
         }
         if (!isLocalTarget) return;
-        this.beginLocalGiantSnapKill();
+        this.beginLocalGiantSnapKill(reason);
+      },
+      onWatchersKill: (targetId, watcherPos) => {
+        const isLocalTarget = !this.net.isOnline() || !targetId || targetId === this.net.myId;
+        if (!isLocalTarget) return;
+        if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead) return;
+        // Whip camera straight toward the pale Watcher inches in front of you before SIGNAL LOST!
+        const dx = watcherPos.x - this.playerPos.x;
+        const dy = watcherPos.y - (this.playerPos.y + 1.56);
+        const dz = watcherPos.z - this.playerPos.z;
+        this.yaw = Math.atan2(-dx, -dz);
+        this.pitch = THREE.MathUtils.clamp(Math.atan2(dy, Math.max(0.25, Math.hypot(dx, dz))), -0.35, 0.45);
+        this.audio.playOneShot('sfx_whisper', { volume: 0.88, rate: 0.56, maxDuration: 1.5 });
+        this.beginLocalGiantSnapKill('watchers');
       },
       onReturnThroughRift: () => this.triggerExtractionSequence(),
       onNetworkAction: (action) => {
@@ -1343,16 +1407,19 @@ export class GameApp {
     });
   }
 
-  private beginLocalGiantSnapKill(): void {
+  private beginLocalGiantSnapKill(reason: 'giant_stare' | 'giant_close' | 'watchers' = 'giant_close'): void {
     if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead) return;
+    this.blueKillReason = reason;
     this.localDead = true;
     this.giantKillTimer = 0;
     this.voice.clear();
-    this.dropoutBlackTimer = 0.30;
+    this.dropoutBlackTimer = reason === 'watchers' ? 0.14 : 0.30;
     this.glitchLevel = 1.0;
     this.flashLevel = 0.32;
     this.shakeIntensity = 0.055;
-    this.pitch = 0.04;
+    if (reason !== 'watchers') {
+      this.pitch = 0.04;
+    }
     this.audio.playOneShot('sfx_static_burst', { volume: 0.92, lowpassHz: 2800, maxDuration: 0.42 });
     this.audio.playSubDrop(1.0, 2.0);
     setTimeout(() => {
@@ -2515,38 +2582,58 @@ export class GameApp {
     }
   }
 
-  private finishLocalGreenSignalLost(reason: 'watchers' | 'rift_closed'): void {
+  private finishLocalGreenSignalLost(reason: 'watchers' | 'rift_closed', threatPos?: THREE.Vector3): void {
     if (this.localDead || this.localExtracted || this.extractionTriggered || this.spectating) return;
     this.localDead = true;
     this.blobWhisperText = null;
     this.blobWhisperTimer = 0;
+
+    // If surrounded by Watchers, whip camera straight at the nearest pale figure so the player SEES what caught them!
+    if (reason === 'watchers' && threatPos) {
+      const dx = threatPos.x - this.playerPos.x;
+      const dy = threatPos.y - (this.playerPos.y + 1.56);
+      const dz = threatPos.z - this.playerPos.z;
+      this.yaw = Math.atan2(-dx, -dz);
+      this.pitch = THREE.MathUtils.clamp(Math.atan2(dy, Math.max(0.25, Math.hypot(dx, dz))), -0.35, 0.45);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.042);
+      this.glitchLevel = Math.max(this.glitchLevel, 0.92);
+      this.audio.playOneShot('sfx_whisper', { volume: 0.85, rate: 0.58, maxDuration: 1.6 });
+    }
+
     this.audio.playOneShot('sfx_static_burst', { volume: 0.95, lowpassHz: 2600, maxDuration: 0.55 });
     this.audio.playSubDrop(1.0, 1.8);
     this.horror.vacuumDrop(0.85);
-    this.dropoutBlackTimer = 0.28;
+    this.dropoutBlackTimer = reason === 'watchers' ? 0.14 : 0.28;
     this.voice.clear();
 
-    if (this.net.isOnline()) {
-      this.markLocalLobbyStatusOptimistic('dead');
-      this.net.sendGreenAction({ action: 'player_killed' });
-      const remaining = this.getAliveUnextractedPeerIds();
-      if (remaining.length > 0) {
-        // Keep world animating live while spectating surviving teammates (never stop loops or freeze crowd/rift!)
-        this.greenWorld.signalLostReason = null;
-        this.greenWorld.uncleanKilledPlayer = false;
-        this.enterSpectatorMode('dead');
-        this.ui.showToast('SIGNAL LOST · WATCHING TEAM', 3.6);
+    const showEnd = () => {
+      if (this.net.isOnline()) {
+        this.markLocalLobbyStatusOptimistic('dead');
+        this.net.sendGreenAction({ action: 'player_killed' });
+        const remaining = this.getAliveUnextractedPeerIds();
+        if (remaining.length > 0) {
+          this.greenWorld.signalLostReason = null;
+          this.greenWorld.uncleanKilledPlayer = false;
+          this.enterSpectatorMode('dead');
+          this.ui.showToast('SIGNAL LOST · WATCHING TEAM', 3.6);
+          return;
+        }
+        this.checkMultiplayerRoundEnd();
         return;
       }
-      this.checkMultiplayerRoundEnd();
-      return;
-    }
 
-    this.audio.stopAllLoops(0.18);
-    this.input.exitPointerLock();
-    this.input.clearMouseDelta();
-    this.ui.setPrompt(null);
-    this.ui.showSignalLost(reason);
+      this.audio.stopAllLoops(0.18);
+      this.input.exitPointerLock();
+      this.input.clearMouseDelta();
+      this.ui.setPrompt(null);
+      this.ui.showSignalLost(reason);
+    };
+
+    if (reason === 'watchers' && threatPos) {
+      window.setTimeout(showEnd, 480);
+    } else {
+      showEnd();
+    }
   }
 
   private finishLocalGreenKill(): void {
@@ -5796,7 +5883,12 @@ export class GameApp {
 
   private finishLocalGiantKill(): void {
     if (!this.net.isOnline()) {
-      this.pending = () => this.enterInside();
+      this.audio.stopAllLoops(0.18);
+      this.input.exitPointerLock();
+      this.input.clearMouseDelta();
+      this.ui.setPrompt(null);
+      this.ui.setAmmoDisplay(false, 0);
+      this.ui.showSignalLost(this.blueKillReason);
       return;
     }
 

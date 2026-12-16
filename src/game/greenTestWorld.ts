@@ -95,8 +95,9 @@ export interface GreenTestCallbacks {
   onWallBlobScreech: (pos: THREE.Vector3) => void;
   onLingerHouseCue: (stage: 1 | 2 | 3) => void;
   onCrowdBlinkStep: (nearestDist: number) => void;
+  onCrowdCloseWarning?: () => void;
   onRiftWarning: (stage: 'degrading' | 'cable_snap' | 'closing') => void;
-  onGreenSignalLost: (reason: 'watchers' | 'rift_closed') => void;
+  onGreenSignalLost: (reason: 'watchers' | 'rift_closed', threatPos?: THREE.Vector3) => void;
   onReturnTooEarly: () => void;
   onReturnThroughRift: () => void;
   onNetworkAction?: (action: GreenActionType) => void;
@@ -214,6 +215,10 @@ export class GreenTestWorld {
   private bookMesh: THREE.Object3D | null = null;
   private clippingsMesh: THREE.Object3D | null = null;
   private dustyWindowMesh: THREE.Object3D | null = null;
+  private ethernetPlateObj: THREE.Object3D | null = null;
+  private ethernetPortObj: THREE.Object3D | null = null;
+  private ethernetPlateOriginPos = new THREE.Vector3();
+  private ethernetPlateOriginRot = new THREE.Euler();
 
   // Dynamic world props
   private entryRiftMesh: THREE.Mesh | null = null;
@@ -256,12 +261,14 @@ export class GreenTestWorld {
   private crowd = new WatcherCrowd({ farFadeStart: 28, farFadeEnd: 88 });
   private crowdInitialPos: Array<{ x: number; z: number; yaw: number }> = [];
 
-  // Post-window lingering escalation (Option A encirclement + Option C closing rift -> Signal Lost)
+  // Post-window lingering escalation (slow visible closing-in + fair closing rift -> Signal Lost)
   public lingerElapsed = 0;
   public riftCloseProgress = 0;
   public signalLostReason: null | 'watchers' | 'rift_closed' = null;
   private houseLingerStage = 0;
   private crowdStepTimer = 6.2;
+  private watcherEncircleTimer = 0;
+  private watcherCloseWarned = false;
   private riftWarn55 = false;
   private riftWarn68 = false;
   private riftWarn84 = false;
@@ -483,6 +490,12 @@ export class GreenTestWorld {
     this.bookMesh = farmhouse.getObjectByName('G_BoundBook') ?? null;
     this.clippingsMesh = farmhouse.getObjectByName('G_NewspaperClippings') ?? null;
     this.dustyWindowMesh = farmhouse.getObjectByName('G_DustyWindowGlass') ?? null;
+    this.ethernetPlateObj = farmhouse.getObjectByName('G_EthernetPlate') ?? null;
+    this.ethernetPortObj = farmhouse.getObjectByName('G_EthernetPort') ?? null;
+    if (this.ethernetPlateObj) {
+      this.ethernetPlateOriginPos.copy(this.ethernetPlateObj.position);
+      this.ethernetPlateOriginRot.copy(this.ethernetPlateObj.rotation);
+    }
 
     this.buildSingleCrawlingUnclean(giantProto);
     batchStatic(this.scene, this);
@@ -1331,21 +1344,24 @@ export class GreenTestWorld {
     const houseCZ = -13.0;
     let placed = 0;
     let guard = 0;
-    while (placed < count && guard < 4500) {
+    while (placed < count && guard < 5500) {
       guard++;
       const westBias = rand() < 0.64;
       const angle = westBias
         ? Math.PI * 0.64 + rand() * Math.PI * 0.74
         : rand() * Math.PI * 2.0;
-      const dist = 10.4 + Math.pow(rand(), 0.76) * 26.5;
+      const dist = 12.2 + Math.pow(rand(), 0.78) * 28.5;
       const x = houseCX + Math.cos(angle) * dist;
       const z = houseCZ + Math.sin(angle) * dist;
 
-      if (x > 10.6 && x < 29.0 && z > -21.0 && z < -2.2) continue;
-      if (z > -2.5 && z < 29.0) {
+      // Keep clear of farmhouse footprint, cellar stairwell mouth, escape cable corridor & mirror rift!
+      if (x > 10.2 && x < 29.4 && z > -21.4 && z < -1.5) continue;
+      if (Math.hypot(x - 18.0, z + 3.0) < 5.8) continue;
+      if (Math.hypot(x - 0.0, z - 28.4) < 6.4) continue;
+      if (z > -3.5 && z < 30.0) {
         const t = THREE.MathUtils.clamp((28.0 - z) / 30.5, 0, 1);
         const pathX = THREE.MathUtils.lerp(0.0, 17.5, t * t);
-        if (Math.abs(x - pathX) < 2.25) continue;
+        if (Math.abs(x - pathX) < 4.4) continue;
       }
 
       const y = greenTerrainHeight(x, z);
@@ -1400,10 +1416,9 @@ export class GreenTestWorld {
       makeBoxFromCenter(27.8, 1.7, -13.0, 0.4, 3.4, 13.8),
       makeBoxFromCenter(21.0, 1.7, -19.8, 13.8, 3.4, 0.4),
       makeBoxFromCenter(21.0, 1.7, -6.2, 13.8, 3.4, 0.4),
-      makeBoxFromCenter(21.5, 1.7, -7.3, 0.28, 3.4, 2.2),
-      makeBoxFromCenter(21.5, 1.7, -12.9, 0.28, 3.4, 3.0),
-      makeBoxFromCenter(21.75, 1.7, -17.1, 0.24, 3.4, 4.6),
-      makeBoxFromCenter(23.85, 1.7, -17.1, 0.24, 3.4, 4.6),
+      makeBoxFromCenter(21.65, 1.7, -7.3, 0.28, 3.4, 2.2),
+      makeBoxFromCenter(21.65, 1.7, -15.55, 0.28, 3.4, 8.3),
+      makeBoxFromCenter(23.85, 1.7, -17.2, 0.24, 3.4, 5.0),
       makeBoxFromCenter(27.05, 1.0, -13.5, 1.1, 2.0, 1.2),
       makeBoxFromCenter(27.15, 0.7, -9.0, 0.95, 1.2, 4.8),
       makeBoxFromCenter(24.8, 0.7, -6.85, 4.8, 1.2, 0.95),
@@ -1973,6 +1988,8 @@ export class GreenTestWorld {
     this.signalLostReason = null;
     this.houseLingerStage = 0;
     this.crowdStepTimer = 6.2;
+    this.watcherEncircleTimer = 0;
+    this.watcherCloseWarned = false;
     this.riftWarn55 = false;
     this.riftWarn68 = false;
     this.riftWarn84 = false;
@@ -2003,29 +2020,82 @@ export class GreenTestWorld {
     }
   }
 
-  /** Step all 300 Watchers inward toward `goal` during a blink-frame, keeping them outside the farmhouse walls. */
-  private advanceCrowdToward(goalX: number, goalZ: number, stepMin: number, stepMax: number): number {
+  /** Step all 300 Watchers slightly inward toward `goal`, keeping them outside house, stairs & mirror rift. */
+  private advanceCrowdToward(
+    goalX: number,
+    goalZ: number,
+    stepMin: number,
+    stepMax: number,
+    keepStairsClear = false
+  ): { nearest: number; nearestX: number; nearestZ: number } {
     let nearest = Infinity;
+    let nearestX = goalX;
+    let nearestZ = goalZ;
     for (let i = 0; i < this.crowd.members.length; i++) {
       const m = this.crowd.members[i];
       const dx = goalX - m.x;
       const dz = goalZ - m.z;
       const d = Math.hypot(dx, dz);
-      if (d > 0.4) {
-        const step = Math.min(Math.max(0, d - 1.1), stepMin + ((i * 37) % 11) / 10 * (stepMax - stepMin));
+      if (d > 1.15) {
+        const step = Math.min(Math.max(0, d - 1.1), stepMin + (((i * 37) % 11) / 10) * (stepMax - stepMin));
         const nx = m.x + (dx / d) * step;
         const nz = m.z + (dz / d) * step;
-        const insideHouse = nx > 13.7 && nx < 28.3 && nz > -20.3 && nz < -5.8;
-        if (!insideHouse) {
+        const insideHouse = nx > 13.5 && nx < 28.5 && nz > -20.5 && nz < -5.6;
+        const blocksStairs = keepStairsClear && nx > 15.0 && nx < 21.0 && nz > -6.8 && nz < 1.2;
+        const blocksRift = Math.hypot(nx - 0.0, nz - 28.4) < 3.4;
+        if (!insideHouse && !blocksStairs && !blocksRift) {
           m.x = nx;
           m.z = nz;
           m.y = greenTerrainHeight(nx, nz) - 0.04;
         }
       }
       const nd = Math.hypot(goalX - m.x, goalZ - m.z);
-      if (nd < nearest) nearest = nd;
+      if (nd < nearest) {
+        nearest = nd;
+        nearestX = m.x;
+        nearestZ = m.z;
+      }
     }
-    return nearest;
+    return { nearest, nearestX, nearestZ };
+  }
+
+  /** Slowly creep nearby Watchers inward every frame so you can actually SEE them closing in! */
+  private creepCrowdToward(
+    goalX: number,
+    goalZ: number,
+    speed: number,
+    dt: number
+  ): { nearest: number; nearestX: number; nearestZ: number } {
+    let nearest = Infinity;
+    let nearestX = goalX;
+    let nearestZ = goalZ;
+    const maxRange = 36.0;
+    for (let i = 0; i < this.crowd.members.length; i++) {
+      const m = this.crowd.members[i];
+      const dx = goalX - m.x;
+      const dz = goalZ - m.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1.12 && d < maxRange) {
+        const varMul = 0.72 + ((i * 29) % 13) / 22;
+        const step = Math.min(d - 1.10, speed * varMul * dt);
+        const nx = m.x + (dx / d) * step;
+        const nz = m.z + (dz / d) * step;
+        const insideHouse = nx > 13.5 && nx < 28.5 && nz > -20.5 && nz < -5.6;
+        const blocksRift = Math.hypot(nx - 0.0, nz - 28.4) < 3.4;
+        if (!insideHouse && !blocksRift) {
+          m.x = nx;
+          m.z = nz;
+          m.y = greenTerrainHeight(nx, nz) - 0.04;
+        }
+      }
+      const nd = Math.hypot(goalX - m.x, goalZ - m.z);
+      if (nd < nearest) {
+        nearest = nd;
+        nearestX = m.x;
+        nearestZ = m.z;
+      }
+    }
+    return { nearest, nearestX, nearestZ };
   }
 
   public reset(): void {
@@ -2036,9 +2106,19 @@ export class GreenTestWorld {
     this.signalLostReason = null;
     this.houseLingerStage = 0;
     this.crowdStepTimer = 6.2;
+    this.watcherEncircleTimer = 0;
+    this.watcherCloseWarned = false;
     this.riftWarn55 = false;
     this.riftWarn68 = false;
     this.riftWarn84 = false;
+    if (this.ethernetPlateObj) {
+      this.ethernetPlateObj.position.copy(this.ethernetPlateOriginPos);
+      this.ethernetPlateObj.rotation.copy(this.ethernetPlateOriginRot);
+      this.ethernetPlateObj.visible = true;
+    }
+    if (this.ethernetPortObj) {
+      this.ethernetPortObj.visible = true;
+    }
     this.restoreCrowdPositions();
     this.scarecrowTurned = false;
     this.scarecrow?.position.set(-2.5, 0, 2);
@@ -2272,8 +2352,31 @@ export class GreenTestWorld {
     // Update Bunker Pitiful Wall-Trapped Amalgam Blob & Farmland Militia Stalker
     this.playerSlowFactor = 1.0;
     const blobRes = this.bunkerBlob.update(dt, elapsed, playerPos, camera, lanternOn, zone === 'bunker');
+    // Force the crooked Ethernet wall faceplate off the concrete & tumble it to the bunker floor as the blob oozes out!
+    if (this.ethernetPlateObj) {
+      const popT = THREE.MathUtils.clamp(this.bunkerBlob.emergeProgress / 0.26, 0, 1);
+      if (popT <= 0.001) {
+        this.ethernetPlateObj.position.copy(this.ethernetPlateOriginPos);
+        this.ethernetPlateObj.rotation.copy(this.ethernetPlateOriginRot);
+      } else {
+        const dropEase = popT * popT;
+        this.ethernetPlateObj.position.set(
+          this.ethernetPlateOriginPos.x + popT * 0.14,
+          THREE.MathUtils.lerp(this.ethernetPlateOriginPos.y, GREEN_BUNKER_Y + 0.025, dropEase),
+          this.ethernetPlateOriginPos.z - popT * 0.42
+        );
+        this.ethernetPlateObj.rotation.set(
+          this.ethernetPlateOriginRot.x - popT * 1.42,
+          this.ethernetPlateOriginRot.y + popT * 0.48,
+          this.ethernetPlateOriginRot.z + popT * 0.62
+        );
+      }
+    }
+    if (this.ethernetPortObj) {
+      this.ethernetPortObj.visible = this.bunkerBlob.emergeProgress < 0.08;
+    }
     if (zone === 'bunker') {
-      const blobPos = new THREE.Vector3(21.35, GREEN_BUNKER_Y + 0.95, -12.05);
+      const blobPos = new THREE.Vector3(21.35, GREEN_BUNKER_Y + 1.26, -12.05);
       if (blobRes.muffledTick) {
         this.cb.onWallBlobMumble(blobPos, true, null);
       } else if (blobRes.mumbleTick) {
@@ -2540,7 +2643,7 @@ export class GreenTestWorld {
 
     if (!this.uncleanStealthActive && this.shelterFace.group.visible) this.clearShelterFace();
 
-    // 11. Update ~300 Sculpted Nightmare Watchers + Post-Window Lingering (Blink-Step Encirclement + Closing Rift -> SIGNAL LOST)
+    // 11. Update ~300 Sculpted Nightmare Watchers + Post-Window Closing-In Escape
     if (this.crowdRevealed) {
       const lookUp = zone === 'house2' || zone === 'house1';
       const target = lookUp
@@ -2550,19 +2653,19 @@ export class GreenTestWorld {
 
       if (!this.signalLostReason || isSpectating) {
         this.lingerElapsed += dt;
-        // Rift collapses steadily once revealed: generous indoors (85s), urgent outdoors (42s moving / 30s idling)
-        const closeRate = zone === 'exterior' ? (speedRatio < 0.08 ? 1 / 30 : 1 / 42) : 1 / 85;
+        // Fair, well-paced rift collapse: generous indoors (150s), steady urgent outdoors (92s moving / 55s idling)
+        const closeRate = zone === 'exterior' ? (speedRatio < 0.08 ? 1 / 55 : 1 / 92) : 1 / 150;
         this.riftCloseProgress = Math.min(1, this.riftCloseProgress + dt * closeRate);
 
         const p = this.riftCloseProgress;
         if (this.entryRiftMesh) {
           this.entryRiftMesh.visible = p < 1.0;
-          this.entryRiftMesh.scale.set(Math.max(0.04, 1 - p * 0.95), Math.max(0.12, 1 - p * 0.82), 1);
+          this.entryRiftMesh.scale.set(Math.max(0.06, 1 - p * 0.90), Math.max(0.14, 1 - p * 0.78), 1);
         }
         if (this.entryRiftGlow) {
-          const flick = p > 0.52 && Math.sin(elapsed * (18 + p * 36)) > 0.65 ? 0.35 : 1.0;
+          const flick = p > 0.55 && Math.sin(elapsed * (16 + p * 30)) > 0.65 ? 0.35 : 1.0;
           this.entryRiftGlow.intensity =
-            p >= 1.0 ? 0 : Math.max(0, (5.2 * (1 - p * 0.88) + Math.sin(elapsed * (3.2 + p * 12)) * 0.7) * flick);
+            p >= 1.0 ? 0 : Math.max(0, (5.2 * (1 - p * 0.85) + Math.sin(elapsed * (3.2 + p * 12)) * 0.7) * flick);
         }
 
         if (!isSpectating) {
@@ -2570,29 +2673,30 @@ export class GreenTestWorld {
             this.riftWarn55 = true;
             this.cb.onRiftWarning('degrading');
           }
-          if (!this.riftWarn68 && p >= 0.68) {
+          if (!this.riftWarn68 && p >= 0.72) {
             this.riftWarn68 = true;
             this.cb.onRiftWarning('cable_snap');
           }
-          if (!this.riftWarn84 && p >= 0.84) {
+          if (!this.riftWarn84 && p >= 0.86) {
             this.riftWarn84 = true;
             this.cb.onRiftWarning('closing');
           }
         }
 
         if (lookUp) {
-          dreadBoost = Math.max(dreadBoost, 0.64 + p * 0.28);
-          if (this.houseLingerStage < 1 && this.lingerElapsed >= 16) {
+          dreadBoost = Math.max(dreadBoost, 0.58 + p * 0.28);
+          if (this.houseLingerStage < 1 && this.lingerElapsed >= 18) {
             this.houseLingerStage = 1;
             this.cb.onLingerHouseCue(1);
-          } else if (this.houseLingerStage < 2 && this.lingerElapsed >= 28) {
+          } else if (this.houseLingerStage < 2 && this.lingerElapsed >= 32) {
             this.houseLingerStage = 2;
-            this.advanceCrowdToward(21.0, -13.0, 2.8, 4.2);
+            // Subtle creep closer to house exterior, ALWAYS keeping the cellar stairwell exit clear!
+            this.advanceCrowdToward(21.0, -13.0, 1.1, 1.8, true);
             this.crowd.update(target, elapsed, true);
             this.cb.onLingerHouseCue(2);
-          } else if (this.houseLingerStage < 3 && this.lingerElapsed >= 42) {
+          } else if (this.houseLingerStage < 3 && this.lingerElapsed >= 48) {
             this.houseLingerStage = 3;
-            this.advanceCrowdToward(21.0, -13.0, 3.0, 4.5);
+            this.advanceCrowdToward(21.0, -13.0, 1.2, 1.9, true);
             this.crowd.update(target, elapsed, true);
             this.cb.onLingerHouseCue(3);
           }
@@ -2601,30 +2705,55 @@ export class GreenTestWorld {
             this.dispatchOrApply('groaning_vibration');
           }
 
-          // Track nearest Watcher distance and advance the 300 Watchers on blink-dropouts!
-          let nearest = Infinity;
-          for (let i = 0; i < this.crowd.members.length; i++) {
-            const m = this.crowd.members[i];
-            const d = Math.hypot(playerPos.x - m.x, playerPos.z - m.z);
-            if (d < nearest) nearest = d;
+          // Auto-extract cleanly if the player sprints straight into the open green mirror rift!
+          const distToRift = Math.hypot(playerPos.x - 0.0, playerPos.z - 28.4);
+          if (!isSpectating && this.windowWiped && p < 1.0 && distToRift < 1.65) {
+            this.cb.onReturnThroughRift();
+            return { dreadBoost };
           }
-          dreadBoost = Math.max(dreadBoost, 0.68, THREE.MathUtils.clamp(1 - (nearest - 2.2) / 14.0, 0.68, 0.98));
 
-          const idleAccel = speedRatio < 0.08 ? 1.45 : 1.0;
+          // Watchers visibly, eerily creep slightly closer every frame (slower than walk speed so you SEE them closing in!)
+          const creepSpeed = speedRatio < 0.08 ? 0.85 : 0.48;
+          let closest = this.creepCrowdToward(playerPos.x, playerPos.z, creepSpeed, dt);
+
+          // Subtle eerie blink-step nudges (0.65-1.15m, NEVER huge unfair teleports onto the player!)
+          const idleAccel = speedRatio < 0.08 ? 1.35 : 1.0;
           this.crowdStepTimer -= dt * idleAccel;
           if (this.crowdStepTimer <= 0) {
-            this.crowdStepTimer = THREE.MathUtils.lerp(5.6, 2.4, p);
-            nearest = this.advanceCrowdToward(playerPos.x, playerPos.z, 2.5, 3.8);
+            this.crowdStepTimer = THREE.MathUtils.lerp(6.4, 3.8, p);
+            closest = this.advanceCrowdToward(playerPos.x, playerPos.z, 0.65, 1.15, false);
             this.crowd.update(target, elapsed, true);
-            this.cb.onCrowdBlinkStep(nearest);
+            this.cb.onCrowdBlinkStep(closest.nearest);
           }
 
-          if (!isSpectating && nearest < 2.25) {
-            this.signalLostReason = 'watchers';
-            this.cb.onGreenSignalLost('watchers');
+          dreadBoost = Math.max(dreadBoost, 0.62, THREE.MathUtils.clamp(1 - (closest.nearest - 1.6) / 14.0, 0.62, 0.98));
+
+          if (!isSpectating && !this.watcherCloseWarned && closest.nearest < 3.6) {
+            this.watcherCloseWarned = true;
+            this.cb.onCrowdCloseWarning?.();
+          }
+
+          // Readable encirclement escalation instead of unexplained instant death:
+          // Only if you stay completely surrounded within arm's reach (~1.85m) for ~2.6s do they take you!
+          if (!isSpectating && closest.nearest < 1.85) {
+            const trapRate = speedRatio < 0.12 ? 1.25 : 0.78;
+            this.watcherEncircleTimer += dt * trapRate;
+            dreadBoost = Math.max(dreadBoost, 0.86 + THREE.MathUtils.clamp(this.watcherEncircleTimer / 2.6, 0, 1) * 0.14);
+            if (this.watcherEncircleTimer >= 2.6) {
+              this.signalLostReason = 'watchers';
+              const threatPos = new THREE.Vector3(
+                closest.nearestX,
+                greenTerrainHeight(closest.nearestX, closest.nearestZ) + 1.55,
+                closest.nearestZ
+              );
+              this.cb.onGreenSignalLost('watchers', threatPos);
+            }
+          } else {
+            this.watcherEncircleTimer = Math.max(0, this.watcherEncircleTimer - dt * 1.45);
           }
         } else {
-          dreadBoost = Math.max(dreadBoost, 0.56 + p * 0.30);
+          this.watcherEncircleTimer = Math.max(0, this.watcherEncircleTimer - dt * 2.0);
+          dreadBoost = Math.max(dreadBoost, 0.52 + p * 0.28);
         }
 
         if (!isSpectating && !this.signalLostReason && p >= 1.0) {

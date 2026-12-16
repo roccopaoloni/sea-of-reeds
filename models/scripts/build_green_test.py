@@ -142,13 +142,11 @@ def tex_wallpaper_50s(w=128, h=128, base=(0.42, 0.43, 0.34), stripe=(0.32, 0.35,
         col = np.where(st, stripe[c], base[c])
         col = np.where(dot, col * 1.18, col)
         arr[:, :, c] = col * (0.80 + 0.34 * n1) * (0.90 + 0.18 * n2)
-    # Water stains & dark dado baseboard
+    # Water stains & subtle bottom-edge dampness (real wooden baseboards are built as geometry so stripes never tile a fake band mid-wall!)
     stain = np.clip((n1 - 0.58) * 2.5, 0.0, 1.0)
     arr[:, :, 0] *= (1.0 - stain * 0.35)
     arr[:, :, 1] *= (1.0 - stain * 0.38)
     arr[:, :, 2] *= (1.0 - stain * 0.48)
-    arr[h - 14:h, :, :3] *= 0.42
-    arr[h - 15:h - 14, :, :3] *= 0.7
     return np.clip(arr, 0.0, 1.0)
 
 
@@ -1286,14 +1284,23 @@ def build_green_farmhouse(mats, col):
     create_mesh_obj("G_BunkerHatchLid", bm_hatch, mats["hatch_chipped"], col,
                     loc=(20.5, 15.22, zc0 + 0.10), uv_scale=1.2)
 
-    # Wooden cellar ladder leading up to the Kitchen ceiling hatch at (25.0, 10.0)
-    for sx in (24.55, 25.45):
-        add_box(f"G_KitchenLadderRail_{sx:.2f}", (0.07, 0.09, 3.55), loc=(sx, 10.52, zc0 + 1.78),
-                rot=(0.14, 0, 0), mat=mats["wood_old"], col=col)
+    # Straight vertical wooden cellar ladder anchored cleanly to the North rim of the Kitchen ceiling hatch at (25.0, 10.0)
+    # Framed wooden ceiling collar around the underside of the 1.24x1.24 hatch opening (X=24.38..25.62, Y=9.38..10.62)
+    add_box("G_KitchenHatchCollarN", (1.36, 0.10, 0.22), loc=(25.0, 10.65, z_f1 - 0.16), mat=mats["wood_dark"], col=col)
+    add_box("G_KitchenHatchCollarS", (1.36, 0.10, 0.22), loc=(25.0, 9.35, z_f1 - 0.16), mat=mats["wood_dark"], col=col)
+    add_box("G_KitchenHatchCollarW", (0.10, 1.24, 0.22), loc=(24.35, 10.0, z_f1 - 0.16), mat=mats["wood_dark"], col=col)
+    add_box("G_KitchenHatchCollarE", (0.10, 1.24, 0.22), loc=(25.65, 10.0, z_f1 - 0.16), mat=mats["wood_dark"], col=col)
+    # Dead-straight vertical side rails resting squarely on the cellar floor & bolted to the North hatch collar!
+    lad_h = (z_f1 - 0.06) - zc0
+    lad_zc = zc0 + lad_h * 0.5
+    for sx in (24.56, 25.44):
+        add_box(f"G_KitchenLadderRail_{sx:.2f}", (0.075, 0.085, lad_h), loc=(sx, 10.52, lad_zc),
+                rot=(0.0, 0.0, 0.0), mat=mats["wood_old"], col=col)
+        add_box(f"G_KitchenLadderBracket_{sx:.2f}", (0.09, 0.14, 0.06), loc=(sx, 10.58, z_f1 - 0.14),
+                mat=mats["iron_dark"], col=col)
     for ri in range(10):
-        rz = zc0 + 0.28 + ri * 0.32
-        ry = 10.76 - ri * 0.045
-        add_box(f"G_KitchenLadderRung_{ri}", (0.86, 0.07, 0.04), loc=(25.0, ry, rz), mat=mats["wood_plank"], col=col)
+        rz = zc0 + 0.30 + ri * 0.32
+        add_box(f"G_KitchenLadderRung_{ri}", (0.86, 0.065, 0.045), loc=(25.0, 10.52, rz), mat=mats["wood_plank"], col=col)
 
     # =======================================================================
     # D. WHITE CONCRETE SHAFT & UNDERGROUND BUNKER (Z = -14.50 .. -11.50)
@@ -1393,20 +1400,13 @@ def build_green_farmhouse(mats, col):
     add_box("G_ToyTruckBody", (0.28, 0.14, 0.11), loc=(22.55, 12.78, zb0 + 0.07), rot=(0, 0, 0.6), mat=mats["bike_boy"], col=col)
     add_box("G_ToyRobot", (0.11, 0.08, 0.24), loc=(20.85, 12.68, zb0 + 0.12), rot=(0, 0, -0.5), mat=mats["chrome_50s"], col=col)
 
-    # Anachronistic Ethernet Wall Jack forced off the wall by oozing amber substance near shaft exit!
-    # Mounted cleanly on the South-East shaft concrete cheek beside the ladder exit (X=21.25, Y=11.68, Z=zb0+1.26)
-    add_box("G_EthernetPlate", (0.14, 0.04, 0.20), loc=(21.35, 11.68, zb0 + 1.26),
-            rot=(-0.20, 0.06, 0.0), mat=mats["cloth_cream"], col=col)
-    add_box("G_EthernetPort", (0.045, 0.03, 0.045), loc=(21.35, 11.71, zb0 + 1.25), mat=mats["iron_dark"], col=col)
-    # Glossy amber-like substance pushing the faceplate off and dripping down the white wall!
-    for ai, (ax, ay, az, ar) in enumerate([
-        (21.35, 11.65, zb0 + 1.26, 0.095),
-        (21.28, 11.67, zb0 + 1.16, 0.062),
-        (21.42, 11.67, zb0 + 1.10, 0.055),
-        (21.34, 11.66, zb0 + 0.92, 0.048),
-        (21.35, 11.74, zb0 + 0.05, 0.22),
-    ]):
-        add_shoulder_ball(f"G_AmberOoze_{ai}", (ax, ay, az), radius=ar, mat=mats["amber_sludge"], col=col)
+    # Anachronistic Ethernet Wall Jack forced off the wall by oozing amber substance!
+    # Mounted cleanly on the South bunker concrete wall inner face (Y=11.63, X=21.35, Z=zb0+1.26)
+    # Recessed dark wall cavity behind the faceplate so when WallBlob forces the plate off it visibly oozes from the hole!
+    add_box("G_EthernetSocketHole", (0.11, 0.025, 0.16), loc=(21.35, 11.64, zb0 + 1.26), mat=mats["iron_dark"], col=col)
+    add_box("G_EthernetPlate", (0.15, 0.036, 0.21), loc=(21.35, 11.675, zb0 + 1.26),
+            rot=(-0.18, 0.05, 0.0), mat=mats["cloth_cream"], col=col)
+    add_box("G_EthernetPort", (0.048, 0.030, 0.048), loc=(21.35, 11.70, zb0 + 1.25), mat=mats["iron_dark"], col=col)
 
     # =======================================================================
     # E. FIRST FLOOR — 1950s KITCHEN, LIVING ROOM & STAIRCASE (Z = 0.20..3.20)
@@ -1424,10 +1424,16 @@ def build_green_farmhouse(mats, col):
     bmesh.ops.translate(bm_kh, verts=ret_kh["verts"], vec=Vector((0.0, -0.64, 0.0)))
     create_mesh_obj("G_KitchenFloorHatch", bm_kh, mats["wood_plank"], col, loc=(25.0, 10.62, z_f1 + 0.04))
 
-    # Interior partition wall separating Kitchen (East) & Living Area (West) at X = 21.5
-    # Wide open doorway at Y in [8.4, 11.4] + stairwell access at Y in [14.2, 19.6]
-    add_wall_x("G_Part1F_KitLiv", 21.5, fy0 + 0.1, 14.4, z_f1, z_f2, 0.18, mats["wallpaper_living"], col,
+    # Continuous unbroken interior partition wall separating Living Room (West) from Kitchen & Staircase (East) at X = 21.65
+    # Runs seamlessly from South exterior wall (fy0+0.1) all the way to North exterior wall (fy1-0.1) with zero gaps!
+    add_wall_x("G_Part1F_KitLiv", 21.65, fy0 + 0.1, fy1 - 0.1, z_f1, z_f2, 0.18, mats["wallpaper_living"], col,
                openings=[(8.4, 11.4, z_f1, z_f1 + 2.55)])
+    # Finished wooden archway jambs, header lintel trim & baseboards along Living/Kitchen partition wall
+    add_box("G_Part1F_ArchJambS", (0.22, 0.08, 2.58), loc=(21.65, 8.40, z_f1 + 1.29), mat=mats["wood_dark"], col=col)
+    add_box("G_Part1F_ArchJambN", (0.22, 0.08, 2.58), loc=(21.65, 11.40, z_f1 + 1.29), mat=mats["wood_dark"], col=col)
+    add_box("G_Part1F_ArchHead", (0.23, 3.12, 0.10), loc=(21.65, 9.90, z_f1 + 2.56), mat=mats["wood_dark"], col=col)
+    add_box("G_Part1F_BaseS", (0.22, 2.12, 0.14), loc=(21.65, 7.34, z_f1 + 0.07), mat=mats["wood_dark"], col=col)
+    add_box("G_Part1F_BaseN", (0.22, 8.32, 0.14), loc=(21.65, 15.56, z_f1 + 0.07), mat=mats["wood_dark"], col=col)
     # Interior wallpaper linings for 1F living room
     add_box("G_RugLiving", (3.8, 4.6, 0.02), loc=(17.6, 13.4, z_f1 + 0.01), mat=mats["cloth_plaid"], col=col)
 
@@ -1603,14 +1609,15 @@ def build_green_farmhouse(mats, col):
         bm_tmp.to_mesh(scr_obj.data)
         bm_tmp.free()
 
-    # Interior wallpaper lining on Living Room interior west & north walls (so interior looks wallpapered, not clapboard!)
+    # Interior wallpaper lining on Living Room interior west, north & south walls (connecting flush to X=21.65!)
     add_wall_x("G_IntPaper_1FW", fx0 + 0.16, fy0 + 0.15, fy1 - 0.15, z_f1, z_f2, 0.04, mats["wallpaper_living"], col, openings=[
         (8.2, 9.8, 1.15, 2.35),
         (12.1, 13.5, 0.20, 2.45),
     ])
-    add_wall_y("G_IntPaper_1FN", fy1 - 0.16, fx0 + 0.15, 21.6, z_f1, z_f2, 0.04, mats["wallpaper_living"], col, openings=[
+    add_wall_y("G_IntPaper_1FN", fy1 - 0.16, fx0 + 0.15, 21.74, z_f1, z_f2, 0.04, mats["wallpaper_living"], col, openings=[
         (16.4, 17.8, 1.25, 2.35),
     ])
+    add_wall_y("G_IntPaper_1FS", fy0 + 0.16, fx0 + 0.15, 21.74, z_f1, z_f2, 0.04, mats["wallpaper_living"], col)
 
     # --- Silent Wooden Staircase (X = 21.8..23.8, Y = 14.8 -> 19.2, Z = 0.20 -> 3.40) ---
     num_steps = 14
@@ -1618,9 +1625,8 @@ def build_green_farmhouse(mats, col):
         sy = 14.95 + i * 0.31
         sz = z_f1 + 0.11 + i * ((z_f2 - z_f1) / num_steps)
         add_box(f"G_Stair_{i}", (1.92, 0.34, 0.22), loc=(22.8, sy, sz), mat=mats["wood_floor"], col=col)
-    # Stair balustrade / handrail
-    add_box("G_StairWallW", (0.16, 4.6, 3.2), loc=(21.76, 17.1, 1.8), mat=mats["wallpaper_living"], col=col)
-    add_box("G_StairWallE", (0.16, 4.6, 3.2), loc=(23.84, 17.1, 1.8), mat=mats["wallpaper_living"], col=col)
+    # East stair wall (West stair wall is now seamlessly formed by continuous G_Part1F_KitLiv at X=21.65!)
+    add_box("G_StairWallE", (0.16, 5.0, 3.2), loc=(23.84, 17.2, 1.8), mat=mats["wallpaper_living"], col=col, uv_scale=0.5)
 
     # =======================================================================
     # F. SECOND FLOOR — HALLWAY, DUMBWAITER, MASTER & CHILDREN'S BEDROOMS

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { loadGLBModel } from '../engine/assetLoader';
 import { ReedField } from './reedField';
 import { PS1_SNAP_GLSL, ps1ifyStatic } from '../engine/ps1Materials';
+import { worldFx } from '../engine/worldFx';
 import { batchStatic } from '../engine/batchStatic';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { BlueActionType, BlueWorldSnapshot, GiantSyncEvent } from '../net/protocol';
@@ -55,9 +57,12 @@ export interface BlueTestCallbacks {
   onLockedDoor: (doorLabel: string) => void;
   onDoorR2Push: (count: number) => void;
   onR2HandTwitch: () => void;
+  onR2BlinkLunge?: () => void;
   onR2HandYankedAndSlam: () => void;
   onDoorL2Plugged: () => void;
   onDoorL3Open: () => void;
+  onL3SludgeStep?: () => void;
+  onL3SludgeHeave?: () => void;
   onDoorL1Unlock: () => void;
   onDoorL1Resist: (attempt: number) => void;
   onDoorL1SlamBehind: () => void;
@@ -75,7 +80,8 @@ export interface BlueTestCallbacks {
   onGiantStareDropout: (distToPlayer: number) => void;
   onGiantLoomClose: () => void;
   onGiantShotHit?: () => void;
-  onGiantSnapKill: (targetId?: string) => void;
+  onGiantSnapKill: (targetId?: string, reason?: 'giant_stare' | 'giant_close') => void;
+  onWatchersKill?: (targetId: string, watcherPos: THREE.Vector3) => void;
   onReturnThroughRift: () => void;
   /** Optional multiplayer hook: when set, interactions/triggers route through the network layer */
   onNetworkAction?: (action: BlueActionType) => void;
@@ -190,11 +196,15 @@ export class BlueTestWorld {
   private giantHeadTilt = 0;
   private giantHeadTiltTarget = 0;
   private giantStareTimer = 0;
+  private giantContinuousStare = 0;
   private giantUnseenTimer = 0;
   private giantStaggerTimer = 0;
   private giantStaggerDir = 1;
   private giantCloseWarned = false;
   private giantAdvanceStep = 0;
+  private watcherCloseTimer = 0;
+  private watcherStaggerTimer = 0;
+  private watcherKillTriggered = false;
 
   // Bunker animated doors, fixtures & scares
   private doors: Record<string, AnimatedDoor> = {};
@@ -223,13 +233,28 @@ export class BlueTestWorld {
   private door7BlowTimer = 0;
   public corridorBlackout = false;
 
-  // Room R2 horrifying hand scare
+  // Room L3 living sludge room horror
+  private l3SludgeMat: THREE.ShaderMaterial | null = null;
+  private l3Light: THREE.PointLight | null = null;
+  private l3FillLight: THREE.PointLight | null = null;
+  private l3SludgeDrops: Array<{ mesh: THREE.Mesh; x: number; z: number; startY: number; y: number; vy: number; wait: number; scale: number }> = [];
+  private l3SludgeBubbles: Array<{ mesh: THREE.Mesh; phase: number; speed: number; maxR: number }> = [];
+  private l3HeaveTriggered = false;
+  private l3HeavePulse = 0;
+  private l3StepCooldown = 0;
+
+  // Room R2 horrifying sculpted arm + crouched pale Watcher lunge scare
   private r2Light: THREE.PointLight | null = null;
   private r2HandGroup = new THREE.Group();
+  private r2ArmMat: THREE.ShaderMaterial | null = null;
+  private r2CrouchWatcher = new THREE.Group();
+  private r2WatcherHead: THREE.Object3D | null = null;
   private r2Fingers: THREE.Group[] = [];
   private r2HandBasePos = new THREE.Vector3();
-  private r2HandState: 'idle' | 'watching' | 'twitching' | 'yanked' | 'slammed' = 'idle';
+  private r2HandState: 'idle' | 'watching' | 'twitching' | 'lunge' | 'yanked' | 'slammed' = 'idle';
   private r2HandTimer = 0;
+  private r2BlinkDone = false;
+  private r2SlamBackTimer = -1;
 
   // Crumbling ash particles when clipping is taken
   private crumbleParticles: THREE.Points | null = null;
@@ -529,10 +554,13 @@ export class BlueTestWorld {
     this.giantHeadTiltTarget = this.giantStaggerDir * 0.48;
     // Shatters gaze paralysis immediately & buys a clean ~5.2s window to sprint away!
     this.giantStareTimer = 0;
+    this.giantContinuousStare = 0;
     this.giantGazeLock = 0;
     this.playerSlowFactor = 1.0;
     this.giantUnseenTimer = -1.6;
     this.giantStaggerTimer = 3.6;
+    this.watcherStaggerTimer = 2.4;
+    this.watcherCloseTimer = 0;
 
     // Knock the Giant slightly back north if it was looming dangerously close
     if (shooterPos) {
@@ -1528,57 +1556,152 @@ export class BlueTestWorld {
       this.clippingMeshes.push(p);
     });
 
-    // --- ROOM L3 (Thick Brown Goo / Melted Unclean Sludge Room) ---
-    this.buildRoomShell(-3.8, -162, 4.4, 4.6, y0, h, brownSludgeMat, floorMat, brownSludgeMat);
-    const l3Light = new THREE.PointLight(0xdfe6d4, 5.8, 8.8, 1.55);
-    l3Light.position.set(-3.7, y0 + h - 0.3, -162);
-    this.scene.add(l3Light);
-    const l3Fill = new THREE.PointLight(0x7c4820, 1.35, 6.2, 1.8);
-    l3Fill.position.set(-4.1, y0 + 1.15, -162);
-    this.scene.add(l3Fill);
+    // --- ROOM L3 (Living Melted Unclean Sludge Chamber) ---
+    // Custom animated living wet-sludge shader (slow gravity ooze, peristaltic heave, wet flashlight sheen)
+    this.tex.meltedBrown.wrapS = THREE.RepeatWrapping;
+    this.tex.meltedBrown.wrapT = THREE.RepeatWrapping;
+    this.l3SludgeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uPulse: { value: 0 },
+        uMap: { value: this.tex.meltedBrown },
+        uFogColor: { value: this.bunkerFogColor.clone() },
+        uFogDensity: { value: 0.056 },
+        uLampPos: worldFx.uLampPos,
+        uLampDir: worldFx.uLampDir,
+        uLamp: worldFx.uLamp,
+      },
+      vertexShader: `
+        attribute vec3 aTint;
+        uniform float uTime;
+        uniform float uPulse;
+        varying vec2 vUv;
+        varying vec3 vTint;
+        varying vec3 vN;
+        varying vec3 vNV;
+        varying vec3 vWorldPos;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vUv = uv;
+          vTint = length(aTint) > 0.001 ? aTint : vec3(1.0);
+          vec3 p = position;
+          float wave = sin(p.y * 4.4 - uTime * 2.1 + p.x * 3.1 + p.z * 2.7) * (0.012 + uPulse * 0.042);
+          p += normal * wave;
+          vec4 wp = modelMatrix * vec4(p, 1.0);
+          vWorldPos = wp.xyz;
+          vN = normalize(mat3(modelMatrix) * normal);
+          vec4 mv = viewMatrix * wp;
+          vNV = normalize(normalMatrix * normal);
+          vDist = -mv.z;
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+          ${PS1_SNAP_GLSL}
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uPulse;
+        uniform sampler2D uMap;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform vec3 uLampPos;
+        uniform vec3 uLampDir;
+        uniform float uLamp;
+        varying vec2 vUv;
+        varying vec3 vTint;
+        varying vec3 vN;
+        varying vec3 vNV;
+        varying vec3 vWorldPos;
+        varying vec3 vViewDir;
+        varying float vDist;
+        void main() {
+          vec3 n = normalize(vN);
+          vec3 nv = normalize(vNV);
+          vec3 vd = normalize(vViewDir);
+          vec2 uvSlide = vUv + vec2(sin(vUv.y * 5.0 + uTime * 0.4) * 0.015, -uTime * (0.022 + uPulse * 0.05));
+          vec3 texRaw = texture2D(uMap, uvSlide).rgb;
+          vec3 texLin = pow(max(texRaw, vec3(0.002)), vec3(1.95));
+          vec3 base = texLin * vTint * vec3(1.05, 0.92, 0.80);
 
-    // Sculpted 3D thick sagging goo curtains hugging all 3 interior walls + east doorway surround
-    // (real undulating thickness, bulging vertical lobes, and slumped heavy bases so walls read as coated in thick goo!)
+          float key = clamp(dot(n, normalize(vec3(0.45, 0.82, 0.25))), 0.0, 1.0);
+          float rim = pow(1.0 - clamp(dot(nv, vd), 0.0, 1.0), 2.2);
+          vec3 light = vec3(0.11, 0.075, 0.045) + vec3(0.56, 0.44, 0.30) * (0.16 + key * 0.58);
+
+          vec3 toLamp = uLampPos - vWorldPos;
+          float ld = length(toLamp);
+          vec3 ldir = toLamp / max(ld, 0.001);
+          float cone = smoothstep(0.75, 0.94, dot(-ldir, uLampDir));
+          float lampHit = uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * min(1.8, 7.2 / (2.2 + ld * ld * 0.22));
+          light += vec3(1.0, 0.88, 0.68) * lampHit;
+
+          float wet = pow(clamp(dot(nv, normalize(vec3(0.25, 0.85, 0.45) + vd)), 0.0, 1.0), 32.0);
+          float lampSpec = pow(clamp(dot(n, normalize(ldir + vd)), 0.0, 1.0), 28.0) * lampHit;
+          vec3 col = base * light;
+          col += vec3(0.62, 0.34, 0.14) * (wet * 0.42 + lampSpec * 0.85);
+          col += vec3(0.36, 0.15, 0.05) * rim * (0.18 + uPulse * 0.35 + lampHit * 0.25);
+
+          float fogF = 1.0 - exp(-pow(vDist * uFogDensity, 1.5));
+          col = mix(col, uFogColor, clamp(fogF, 0.0, 0.88));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+
+    const assignDefaultTint = (g: THREE.BufferGeometry) => {
+      if (!g.attributes.aTint) {
+        const n = g.attributes.position.count;
+        g.setAttribute('aTint', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+      }
+      return g;
+    };
+
+    this.buildRoomShell(-3.8, -162, 4.4, 4.6, y0, h, brownSludgeMat, floorMat, brownSludgeMat);
+    // Moody dying amber bulb + eerie warm under-glow so the wet embedded faces & hands gleam in chiaroscuro!
+    this.l3Light = new THREE.PointLight(0xc29e6c, 2.8, 8.2, 1.75);
+    this.l3Light.position.set(-3.7, y0 + h - 0.34, -162);
+    this.scene.add(this.l3Light);
+    this.l3FillLight = new THREE.PointLight(0x6e2e10, 1.45, 6.0, 1.8);
+    this.l3FillLight.position.set(-4.6, y0 + 1.15, -162);
+    this.scene.add(this.l3FillLight);
+
+    // Sculpted 3D thick sagging living sludge curtains hugging all interior walls
     const makeSludgeCurtain = (width: number, height: number, seed: number): THREE.Mesh => {
-      const geo = new THREE.PlaneGeometry(width, height, 18, 12);
+      const geo = assignDefaultTint(new THREE.PlaneGeometry(width, height, 18, 12));
       const pos = geo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {
         const px = pos.getX(i);
         const py = pos.getY(i);
-        const u = px / width + 0.5;   // 0..1 across wall
-        const v = py / height + 0.5;  // 0 at floor .. 1 at ceiling
-        const baseSlump = Math.pow(Math.max(0, 1.0 - v * 2.3), 2.0) * 0.24;
-        const ceilSag = Math.pow(Math.max(0, (v - 0.72) / 0.28), 2.0) * 0.14;
-        const cornerBulge = Math.pow(Math.max(0, Math.abs(u - 0.5) * 2.0 - 0.72) / 0.28, 2.0) * 0.14;
-        const lobe1 = Math.sin(px * 2.7 + seed + Math.sin(py * 1.9 + seed) * 0.8) * 0.065;
-        const lobe2 = Math.cos(py * 3.4 - px * 1.4 + seed * 1.7) * 0.045;
-        const dripRib = Math.pow(0.5 + 0.5 * Math.sin(px * 6.2 + seed * 2.3), 2.2) * (0.045 + (1.0 - v) * 0.05);
+        const u = px / width + 0.5;
+        const v = py / height + 0.5;
+        const baseSlump = Math.pow(Math.max(0, 1.0 - v * 2.3), 2.0) * 0.28;
+        const ceilSag = Math.pow(Math.max(0, (v - 0.72) / 0.28), 2.0) * 0.16;
+        const cornerBulge = Math.pow(Math.max(0, Math.abs(u - 0.5) * 2.0 - 0.72) / 0.28, 2.0) * 0.16;
+        const lobe1 = Math.sin(px * 2.7 + seed + Math.sin(py * 1.9 + seed) * 0.8) * 0.075;
+        const lobe2 = Math.cos(py * 3.4 - px * 1.4 + seed * 1.7) * 0.05;
+        const dripRib = Math.pow(0.5 + 0.5 * Math.sin(px * 6.2 + seed * 2.3), 2.2) * (0.05 + (1.0 - v) * 0.055);
         const edgeFade = Math.min(1, Math.min(u, 1 - u) * 14.0) * Math.min(1, Math.min(v, 1 - v) * 14.0);
         const thickness = 0.045 + (baseSlump + ceilSag + cornerBulge + Math.max(0, lobe1 + lobe2 + dripRib)) * (0.35 + 0.65 * edgeFade);
         pos.setZ(i, thickness);
       }
       geo.computeVertexNormals();
-      return new THREE.Mesh(geo, brownSludgeMat);
+      return new THREE.Mesh(geo, this.l3SludgeMat!);
     };
 
-    // Back wall (-X = -5.88 facing +X)
     const l3BackGoo = makeSludgeCurtain(4.45, h, 1.1);
     l3BackGoo.position.set(-5.87, y0 + h * 0.5, -162);
     l3BackGoo.rotation.y = Math.PI / 2;
     this.scene.add(l3BackGoo);
 
-    // North wall (z = -164.17 facing +Z)
     const l3NorthGoo = makeSludgeCurtain(4.25, h, 3.7);
     l3NorthGoo.position.set(-3.8, y0 + h * 0.5, -164.17);
     this.scene.add(l3NorthGoo);
 
-    // South wall (z = -159.83 facing -Z)
     const l3SouthGoo = makeSludgeCurtain(4.25, h, 6.4);
     l3SouthGoo.position.set(-3.8, y0 + h * 0.5, -159.83);
     l3SouthGoo.rotation.y = Math.PI;
     this.scene.add(l3SouthGoo);
 
-    // East wall segments flanking the L-3 doorway inside the room (x = -1.73 facing -X)
     const l3EastNorthGoo = makeSludgeCurtain(1.55, h, 9.2);
     l3EastNorthGoo.position.set(-1.73, y0 + h * 0.5, -163.48);
     l3EastNorthGoo.rotation.y = -Math.PI / 2;
@@ -1588,67 +1711,154 @@ export class BlueTestWorld {
     l3EastSouthGoo.rotation.y = -Math.PI / 2;
     this.scene.add(l3EastSouthGoo);
 
-    // Ceiling sagging goo sheet + hanging viscous stalactite drips with swollen bulbous tips
-    const l3CeilGooGeo = new THREE.PlaneGeometry(4.3, 4.45, 14, 14);
+    // Ceiling sagging living goo sheet
+    const l3CeilGooGeo = assignDefaultTint(new THREE.PlaneGeometry(4.3, 4.45, 14, 14));
     l3CeilGooGeo.rotateX(Math.PI / 2);
     const l3CeilPos = l3CeilGooGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < l3CeilPos.count; i++) {
       const cx = l3CeilPos.getX(i);
       const cz = l3CeilPos.getZ(i);
       const sag =
-        0.04 +
-        Math.pow(0.5 + 0.5 * Math.sin(cx * 2.1 + 0.4) * Math.cos(cz * 2.3 - 0.8), 1.6) * 0.14 +
-        Math.pow(0.5 + 0.5 * Math.sin(cx * 4.5 - cz * 3.8), 2.0) * 0.06;
+        0.05 +
+        Math.pow(0.5 + 0.5 * Math.sin(cx * 2.1 + 0.4) * Math.cos(cz * 2.3 - 0.8), 1.6) * 0.16 +
+        Math.pow(0.5 + 0.5 * Math.sin(cx * 4.5 - cz * 3.8), 2.0) * 0.07;
       l3CeilPos.setY(i, -sag);
     }
     l3CeilGooGeo.computeVertexNormals();
-    const l3CeilGoo = new THREE.Mesh(l3CeilGooGeo, brownSludgeMat);
+    const l3CeilGoo = new THREE.Mesh(l3CeilGooGeo, this.l3SludgeMat!);
     l3CeilGoo.position.set(-3.8, y0 + h, -162);
     this.scene.add(l3CeilGoo);
 
+    // Continuous undulating ankle-deep floor sludge tide slumping toward a clogged rusted center drain!
+    const l3FloorGeo = assignDefaultTint(new THREE.PlaneGeometry(4.25, 4.45, 22, 22));
+    l3FloorGeo.rotateX(-Math.PI / 2);
+    const l3FloorPos = l3FloorGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < l3FloorPos.count; i++) {
+      const fx = l3FloorPos.getX(i);
+      const fz = l3FloorPos.getZ(i);
+      const dDrain = Math.hypot(fx - 0.55, fz);
+      const wallRise = Math.pow(Math.max(0, Math.abs(fx) / 2.12 - 0.55) / 0.45, 2.0) * 0.16 +
+                       Math.pow(Math.max(0, Math.abs(fz) / 2.22 - 0.55) / 0.45, 2.0) * 0.16;
+      const swell = Math.sin(fx * 2.8 + 0.7) * Math.cos(fz * 2.6 - 0.5) * 0.032 + Math.sin(fx * 5.2 - fz * 4.1) * 0.015;
+      const dip = Math.exp(-(dDrain * dDrain) / 0.35) * 0.05;
+      l3FloorPos.setY(i, Math.max(0.012, 0.068 + wallRise + swell - dip));
+    }
+    l3FloorGeo.computeVertexNormals();
+    const l3FloorSludge = new THREE.Mesh(l3FloorGeo, this.l3SludgeMat!);
+    l3FloorSludge.position.set(-3.8, y0, -162);
+    this.scene.add(l3FloorSludge);
+
+    // Clogged rusted floor drain grate in the middle of Room L-3
+    const drainRim = new THREE.Mesh(new THREE.RingGeometry(0.24, 0.32, 16), rustMat);
+    drainRim.rotation.x = -Math.PI / 2;
+    drainRim.position.set(-3.25, y0 + 0.025, -162.0);
+    this.scene.add(drainRim);
+    for (let b = -2; b <= 2; b++) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.018, 0.024), ironMat);
+      bar.position.set(-3.25, y0 + 0.026, -162.0 + b * 0.085);
+      this.scene.add(bar);
+    }
+
+    // Half-submerged rusted metal desk/cot corner sinking at a sickening angle into the back-left sludge!
+    const sunkFrame = new THREE.Group();
+    sunkFrame.position.set(-5.05, y0 + 0.36, -160.55);
+    sunkFrame.rotation.set(0.32, 0.42, -0.38);
+    const sfTop = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.62), rustMat);
+    sunkFrame.add(sfTop);
+    for (const lx of [-0.42, 0.42]) {
+      for (const lz of [-0.26, 0.26]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.68, 0.05), ironMat);
+        leg.position.set(lx, -0.34, lz);
+        sunkFrame.add(leg);
+      }
+    }
+    this.scene.add(sunkFrame);
+
+    // Hanging viscous ceiling stalactites + animated falling amber droplets!
     const dripCoords: Array<[number, number, number, number]> = [
-      [-5.2, -163.5, 0.56, 0.095],
-      [-4.6, -161.2, 0.72, 0.11],
-      [-3.9, -163.1, 0.48, 0.085],
-      [-3.1, -160.6, 0.64, 0.095],
-      [-5.3, -160.9, 0.44, 0.08],
-      [-2.5, -163.4, 0.52, 0.09],
-      [-4.2, -162.3, 0.82, 0.105],
-      [-2.8, -161.6, 0.38, 0.075],
-      [-5.0, -162.4, 0.62, 0.09],
-      [-3.4, -163.8, 0.58, 0.095],
+      [-5.1, -163.4, 0.58, 0.085],
+      [-4.5, -161.2, 0.72, 0.095],
+      [-3.8, -163.1, 0.50, 0.080],
+      [-3.0, -160.7, 0.64, 0.090],
+      [-5.2, -160.9, 0.46, 0.075],
+      [-2.5, -163.3, 0.52, 0.082],
+      [-4.1, -162.2, 0.80, 0.095],
+      [-2.8, -161.6, 0.40, 0.070],
+      [-4.9, -162.4, 0.62, 0.085],
     ];
-    for (const [dx, dz, len, rad] of dripCoords) {
-      const stalk = new THREE.Mesh(new THREE.ConeGeometry(rad, len, 9), brownSludgeMat);
+    const dropGeo = new THREE.SphereGeometry(0.028, 7, 6);
+    const dropMat = new THREE.MeshStandardMaterial({ color: 0x3b1b09, roughness: 0.08, metalness: 0.14 });
+    dripCoords.forEach(([dx, dz, len, rad], idx) => {
+      const stalk = new THREE.Mesh(assignDefaultTint(new THREE.ConeGeometry(rad, len, 9)), this.l3SludgeMat!);
       stalk.rotation.x = Math.PI;
       stalk.position.set(dx, y0 + h - len * 0.5 - 0.02, dz);
       this.scene.add(stalk);
-      const tip = new THREE.Mesh(new THREE.SphereGeometry(rad * 0.68, 8, 8), brownSludgeMat);
-      tip.scale.set(0.85, 1.35, 0.85);
-      tip.position.set(dx, y0 + h - len - 0.01, dz);
-      this.scene.add(tip);
-    }
+      const drop = new THREE.Mesh(dropGeo, dropMat);
+      drop.visible = false;
+      drop.frustumCulled = false;
+      this.scene.add(drop);
+      this.l3SludgeDrops.push({
+        mesh: drop,
+        x: dx,
+        z: dz,
+        startY: y0 + h - len - 0.04,
+        y: y0 + h - len - 0.04,
+        vy: 0,
+        wait: 0.3 + idx * 0.55,
+        scale: 0.8 + (idx % 3) * 0.25,
+      });
+    });
 
-    // Thick slumped goo pools spreading inward from the walls across the concrete floor
-    const floorPools: Array<[number, number, number, number, number]> = [
-      [-5.15, -162.1, 1.35, 2.05, 0.12],
-      [-4.15, -163.65, 1.75, 1.05, -0.08],
-      [-4.05, -160.35, 1.65, 0.98, 0.15],
-      [-3.55, -162.15, 1.15, 1.25, 0.42],
-      [-2.45, -163.45, 0.95, 0.88, -0.25],
-      [-2.55, -160.65, 0.92, 0.84, 0.31],
-      [-4.45, -161.4, 0.82, 0.96, 0.7],
+    // Slowly swelling & popping gas bubbles across the thick floor sludge
+    const bubbleGeo = new THREE.SphereGeometry(0.11, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    const bubbleSpots: Array<[number, number, number]> = [
+      [-3.32, -161.92, 0.95],
+      [-3.18, -162.14, 0.72],
+      [-4.45, -162.85, 1.10],
+      [-4.85, -161.55, 0.88],
+      [-3.85, -160.85, 0.92],
+      [-2.65, -162.65, 0.76],
+      [-4.12, -163.42, 1.05],
     ];
-    for (const [px, pz, rx, rz, rot] of floorPools) {
-      const poolGeo = new THREE.CylinderGeometry(1.0, 1.08, 0.045, 16);
-      const pool = new THREE.Mesh(poolGeo, brownSludgeMat);
-      pool.scale.set(rx, 1.0, rz);
-      pool.rotation.y = rot;
-      pool.position.set(px, y0 + 0.012, pz);
-      this.scene.add(pool);
-    }
+    bubbleSpots.forEach(([bx, bz, maxR], idx) => {
+      const bm = new THREE.Mesh(bubbleGeo, dropMat);
+      bm.position.set(bx, y0 + 0.052, bz);
+      bm.frustumCulled = false;
+      this.scene.add(bm);
+      this.l3SludgeBubbles.push({ mesh: bm, phase: idx * 1.37, speed: 0.42 + (idx % 3) * 0.16, maxR });
+    });
 
-    // --- ROOM R2 (Articulated Hand Scare) ---
+    // Load Blender-sculpted high-detail melted faces, ribs & drowning hands into Room L-3!
+    void loadGLBModel('./models/blue_sludge_horror.glb', false)
+      .then((sludgeGlb) => {
+        sludgeGlb.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.frustumCulled = false;
+          const src = m.geometry.attributes.color as THREE.BufferAttribute | undefined;
+          const n = m.geometry.attributes.position.count;
+          const out = new Float32Array(n * 3).fill(1);
+          if (src) {
+            for (let i = 0; i < n; i++) {
+              out[i * 3] = src.getX(i);
+              out[i * 3 + 1] = src.getY(i);
+              out[i * 3 + 2] = src.getZ(i);
+            }
+          }
+          m.geometry.setAttribute('aTint', new THREE.BufferAttribute(out, 3));
+          m.material = this.l3SludgeMat!;
+          if (m.name.startsWith('Sludge_BackMass')) {
+            m.position.set(-5.88, y0, -162.0);
+            this.scene.add(m);
+          } else if (m.name.startsWith('Sludge_FloorMound')) {
+            m.position.set(-4.35, y0, -162.18);
+            this.scene.add(m);
+          }
+        });
+      })
+      .catch(() => {});
+
+    // --- ROOM R2 (Overhauled Door R-2 Horror: Sculpted Cadaver Arm + Crouched Pale Watcher Lunge!) ---
     this.buildRoomShell(3.8, -152, 4.4, 4.6, y0, h, wallMat, floorMat, ceilMat);
     this.r2Light = new THREE.PointLight(0xb2c8be, 3.6, 7.5, 1.75);
     this.r2Light.position.set(2.65, y0 + h - 0.55, -152.2);
@@ -1673,73 +1883,111 @@ export class BlueTestWorld {
     r2Cereal.rotation.y = 0.62;
     this.scene.add(r2Cereal);
 
-    const r2Pool = new THREE.Mesh(new THREE.CircleGeometry(0.82, 16), darkSmearMat);
+    const r2Pool = new THREE.Mesh(new THREE.CircleGeometry(0.95, 16), darkSmearMat);
     r2Pool.rotation.x = -Math.PI / 2;
-    r2Pool.position.set(2.45, y0 + 0.012, -152.28);
+    r2Pool.position.set(2.35, y0 + 0.012, -152.24);
     this.scene.add(r2Pool);
 
-    const skinMat = new THREE.MeshStandardMaterial({
-      map: this.tex.paleSkin,
-      roughness: 0.68,
-      metalness: 0.04,
-    });
-    const nailMat = new THREE.MeshStandardMaterial({ color: 0x3a3234, roughness: 0.55 });
-    const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x201e1c, roughness: 0.96 });
-
-    this.r2HandBasePos.set(2.26, y0 + 0.036, -152.34);
+    // Sculpted cadaver arm positioned inside R-2 reaching out toward the doorway threshold (-X)
+    this.r2HandBasePos.set(2.68, y0 + 0.01, -152.22);
     this.r2HandGroup.position.copy(this.r2HandBasePos);
-    this.r2HandGroup.rotation.y = -0.25;
-    this.r2HandGroup.scale.setScalar(1.32);
-
-    const tornSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.088, 0.55, 12), sleeveMat);
-    tornSleeve.rotation.z = Math.PI / 2;
-    tornSleeve.position.set(0.42, 0.035, 0.04);
-    this.r2HandGroup.add(tornSleeve);
-
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.056, 0.28, 12), skinMat);
-    forearm.rotation.z = Math.PI / 2;
-    forearm.position.set(0.14, 0.022, 0.0);
-    this.r2HandGroup.add(forearm);
-
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.032, 0.105), skinMat);
-    palm.position.set(-0.02, 0.016, 0);
-    this.r2HandGroup.add(palm);
-
-    const fingerSpecs = [
-      { z: -0.042, len: 0.072, spread: -0.14 },
-      { z: -0.015, len: 0.088, spread: -0.04 },
-      { z: 0.012, len: 0.094, spread: 0.03 },
-      { z: 0.038, len: 0.078, spread: 0.12 },
-    ];
-    for (const fs of fingerSpecs) {
-      const fPivot = new THREE.Group();
-      fPivot.position.set(-0.072, 0.018, fs.z);
-      fPivot.rotation.y = fs.spread;
-      const seg1 = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.011, fs.len * 0.55, 8), skinMat);
-      seg1.rotation.z = Math.PI / 2 - 0.28;
-      seg1.position.set(-fs.len * 0.26, 0.012, 0);
-      fPivot.add(seg1);
-      const seg2 = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.0095, fs.len * 0.48, 8), skinMat);
-      seg2.rotation.z = Math.PI / 2 - 0.65;
-      seg2.position.set(-fs.len * 0.66, 0.034, 0);
-      fPivot.add(seg2);
-      const nail = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.006, 0.012), nailMat);
-      nail.position.set(-fs.len * 0.85, 0.048, 0);
-      fPivot.add(nail);
-      this.r2HandGroup.add(fPivot);
-      this.r2Fingers.push(fPivot);
-    }
-    const thumbPivot = new THREE.Group();
-    thumbPivot.position.set(-0.02, 0.02, -0.055);
-    thumbPivot.rotation.y = -0.68;
-    const thumbMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.068, 8), skinMat);
-    thumbMesh.rotation.z = Math.PI / 2 - 0.38;
-    thumbMesh.position.set(-0.032, 0.014, 0);
-    thumbPivot.add(thumbMesh);
-    this.r2HandGroup.add(thumbPivot);
-    this.r2Fingers.push(thumbPivot);
-
+    this.r2HandGroup.rotation.y = -0.18;
+    this.r2HandGroup.scale.setScalar(1.38);
     this.scene.add(this.r2HandGroup);
+
+    // Custom high-contrast cadaver skin shader for blue_r2_arm.glb
+    this.r2ArmMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: this.tex.paleSkin },
+        uFogColor: { value: this.bunkerFogColor.clone() },
+        uFogDensity: { value: 0.056 },
+        uLampPos: worldFx.uLampPos,
+        uLampDir: worldFx.uLampDir,
+        uLamp: worldFx.uLamp,
+      },
+      vertexShader: `
+        attribute vec3 aTint;
+        varying vec2 vUv;
+        varying vec3 vTint;
+        varying vec3 vN;
+        varying vec3 vWorldPos;
+        varying float vDist;
+        void main() {
+          vUv = uv;
+          vTint = length(aTint) > 0.001 ? aTint : vec3(1.0);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vN = normalize(mat3(modelMatrix) * normal);
+          vec4 mv = viewMatrix * wp;
+          vDist = -mv.z;
+          gl_Position = projectionMatrix * mv;
+          ${PS1_SNAP_GLSL}
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform vec3 uLampPos;
+        uniform vec3 uLampDir;
+        uniform float uLamp;
+        varying vec2 vUv;
+        varying vec3 vTint;
+        varying vec3 vN;
+        varying vec3 vWorldPos;
+        varying float vDist;
+        void main() {
+          vec3 n = normalize(vN);
+          vec3 texLin = pow(max(texture2D(uMap, vUv).rgb, vec3(0.002)), vec3(1.9));
+          vec3 base = texLin * vTint;
+          float key = clamp(dot(n, normalize(vec3(-0.35, 0.85, 0.25))), 0.0, 1.0);
+          vec3 light = vec3(0.16, 0.19, 0.20) + vec3(0.68, 0.76, 0.74) * (0.22 + key * 0.65);
+          vec3 toLamp = uLampPos - vWorldPos;
+          float ld = length(toLamp);
+          vec3 ldir = toLamp / max(ld, 0.001);
+          float cone = smoothstep(0.75, 0.94, dot(-ldir, uLampDir));
+          float lampHit = uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * min(1.75, 7.0 / (2.0 + ld * ld * 0.25));
+          light += vec3(1.0, 0.92, 0.78) * lampHit;
+          vec3 col = base * light;
+          float fogF = 1.0 - exp(-pow(vDist * uFogDensity, 1.5));
+          col = mix(col, uFogColor, clamp(fogF, 0.0, 0.88));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+
+    void loadGLBModel('./models/blue_r2_arm.glb', false)
+      .then((armGlb) => {
+        armGlb.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.frustumCulled = false;
+          const std = m.material as THREE.MeshStandardMaterial | undefined;
+          if (std?.map && this.r2ArmMat) {
+            this.r2ArmMat.uniforms.uMap.value = std.map;
+          }
+          const src = m.geometry.attributes.color as THREE.BufferAttribute | undefined;
+          const n = m.geometry.attributes.position.count;
+          const out = new Float32Array(n * 3).fill(1);
+          if (src) {
+            for (let i = 0; i < n; i++) {
+              out[i * 3] = src.getX(i);
+              out[i * 3 + 1] = src.getY(i);
+              out[i * 3 + 2] = src.getZ(i);
+            }
+          }
+          m.geometry.setAttribute('aTint', new THREE.BufferAttribute(out, 3));
+          m.material = this.r2ArmMat!;
+          this.r2HandGroup.add(m);
+        });
+      })
+      .catch(() => {});
+
+    // Crouched pale Watcher figure lurking in Room R-2's shadows -> snaps inches from the doorway crack on light blink!
+    this.r2CrouchWatcher.position.set(3.65, y0 - 0.34, -152.52);
+    this.r2CrouchWatcher.rotation.y = -Math.PI * 0.5;
+    this.r2CrouchWatcher.visible = true;
+    this.scene.add(this.r2CrouchWatcher);
 
     // --- DOOR 07 AT CORRIDOR END ---
     const endWallL = new THREE.Mesh(new THREE.BoxGeometry(1.1, h, 0.28), wallMat);
@@ -1965,6 +2213,16 @@ export class BlueTestWorld {
         const d7Rig = instantiateWatcherHorror(protos.man, watcherMat);
         d7Rig.head.rotation.z = 0.14;
         this.door7Silhouette.add(d7Rig.group);
+
+        // Populate Room R-2's crouched pale lurking figure!
+        this.r2CrouchWatcher.clear();
+        const r2Rig = instantiateWatcherHorror(protos.woman, watcherMat);
+        r2Rig.group.rotation.x = 0.32;
+        r2Rig.head.rotation.set(-0.24, 0, 0.36);
+        r2Rig.armL.rotation.set(-0.85, 0, -0.18);
+        r2Rig.armR.rotation.set(-0.85, 0, 0.18);
+        this.r2WatcherHead = r2Rig.head;
+        this.r2CrouchWatcher.add(r2Rig.group);
       })
       .catch(() => {});
   }
@@ -2097,26 +2355,25 @@ export class BlueTestWorld {
     snapLocalFace: boolean
   ): number {
     this.giantAdvanceStep++;
-    // Never snap-kill or step onto the player once they are stepping into the mirror portal threshold!
+    // Only protect the immediate mirror contact threshold (< 2.8m) so you can't cheese immunity by standing & staring!
     const distToPortal = Math.hypot(targetPos.x, targetPos.z - 2.6);
-    if (distToPortal < 7.0) {
+    if (distToPortal < 2.8) {
       return Math.hypot(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
     }
 
     const toPlayer = new THREE.Vector3(targetPos.x - this.giantPos.x, 0, targetPos.z - this.giantPos.z);
     const dist = toPlayer.length();
 
-    // Final stage: already towering overhead (<= 15.5m) -> VHS Dropout Snap-Kill!
-    if (dist <= 15.5) {
+    // Final stage: already towering overhead (<= 17.0m) -> VHS Dropout Snap-Kill!
+    if (dist <= 17.0) {
       if (snapLocalFace) {
         this.snapGiantInFrontOfFaceDir(targetPos, targetDir);
       }
       return -1;
     }
 
-    // Proportional closing ladder so it ALWAYS threatens a sprinting player (~5.15 m/s):
-    // 65m -> 36m -> 22m (loom warning!) -> 13.5m (overhead!) -> Snap-Kill!
-    const targetDist = dist > 44.0 ? 36.0 : dist > 26.0 ? 22.0 : 13.5;
+    // Proportional closing ladder: 65m -> 36m -> 22m (loom warning!) -> 14.5m -> Snap-Kill!
+    const targetDist = dist > 44.0 ? 36.0 : dist > 26.0 ? 22.0 : 14.5;
     const step = Math.max(0, dist - targetDist);
     if (step > 1.2) {
       toPlayer.normalize();
@@ -2217,15 +2474,19 @@ export class BlueTestWorld {
     this.r2BashCount++;
     const item = this.interactables.find((i) => i.id === 'door_r2');
     if (this.screechTriggered && this.r2BashCount >= 2) {
-      this.doors['R2'].speed = 2.4;
-      this.doors['R2'].targetAngle = -0.64;
+      this.doors['R2'].speed = 2.6;
+      this.doors['R2'].targetAngle = -0.82;
       this.r2HandState = 'watching';
       this.r2HandTimer = 0;
+      this.r2BlinkDone = false;
+      this.r2SlamBackTimer = -1;
     } else {
-      this.doors['R2'].speed = 2.6;
-      this.doors['R2'].targetAngle = -0.10;
+      this.doors['R2'].speed = 3.2;
+      this.doors['R2'].targetAngle = -0.17;
+      // On first push, something inside yanks Door R-2 violently back shut after 0.36s!
+      this.r2SlamBackTimer = 0.36;
       if (item) {
-        item.label = this.screechTriggered ? 'E · AGAIN' : 'IT IS HELD SHUT';
+        item.label = this.screechTriggered ? 'E · FORCE IT' : 'IT IS HELD SHUT';
       }
     }
     this.cb.onDoorR2Push(this.r2BashCount);
@@ -2588,10 +2849,14 @@ export class BlueTestWorld {
     this.giantActive = true;
     this.giantKilledPlayer = false;
     this.giantStareTimer = 0;
+    this.giantContinuousStare = 0;
     this.giantUnseenTimer = 0;
     this.giantStaggerTimer = 0;
     this.giantCloseWarned = false;
     this.giantAdvanceStep = 0;
+    this.watcherCloseTimer = 0;
+    this.watcherStaggerTimer = 0;
+    this.watcherKillTriggered = false;
     this.giantHeadTilt = 0;
     this.giantHeadTiltTarget = 0;
     if (this.giantShaderMat) this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
@@ -2880,20 +3145,100 @@ export class BlueTestWorld {
       this.door7Figure.visible = false;
     }
 
-    // Room R2 articulated hand sequence
+    // --- Room L3 Living Sludge Chamber animation, wading slowdown, ceiling drips, floor bubbles & heave ---
+    if (this.l3SludgeMat) {
+      this.l3SludgeMat.uniforms.uTime.value = elapsed;
+      this.l3HeavePulse = Math.max(0, this.l3HeavePulse - dt * 0.55);
+      this.l3SludgeMat.uniforms.uPulse.value = this.l3HeavePulse;
+    }
+    const inL3 = playerPos.y < -40 && playerPos.x < -1.85 && Math.abs(playerPos.z + 162.0) < 2.25;
+    if (this.l3Light) {
+      const dip = this.l3HeavePulse > 0.35 ? 0.15 : Math.sin(elapsed * 19.0) * Math.sin(elapsed * 7.7) > 0.68 ? 0.65 : 1.0;
+      this.l3Light.intensity = 2.8 * dip;
+    }
+    if (this.l3FillLight) {
+      this.l3FillLight.intensity = 1.45 + this.l3HeavePulse * 1.8 + Math.sin(elapsed * 2.2) * 0.25;
+    }
+    if (playerPos.y < -38 && this.l3Opened) {
+      // Animate ceiling droplets dripping into floor sludge
+      for (const d of this.l3SludgeDrops) {
+        if (d.wait > 0) {
+          d.wait -= dt;
+          d.mesh.visible = false;
+          continue;
+        }
+        if (!d.mesh.visible) {
+          d.y = d.startY;
+          d.vy = -0.25;
+          d.mesh.visible = true;
+        }
+        d.vy -= 6.2 * dt;
+        d.y += d.vy * dt;
+        const stretch = THREE.MathUtils.clamp(1.0 + Math.abs(d.vy) * 0.45, 1.0, 2.5);
+        d.mesh.position.set(d.x, Math.max(BLUE_SHAFT_BOTTOM_Y + 0.05, d.y), d.z);
+        d.mesh.scale.set(d.scale * 0.72, d.scale * stretch, d.scale * 0.72);
+        if (d.y <= BLUE_SHAFT_BOTTOM_Y + 0.06) {
+          d.mesh.visible = false;
+          d.wait = 0.8 + Math.random() * 2.4;
+        }
+      }
+      // Animate floor gas bubbles swelling & popping
+      for (const b of this.l3SludgeBubbles) {
+        const cyc = (elapsed * b.speed + b.phase) % 1.0;
+        if (cyc < 0.86) {
+          const t = cyc / 0.86;
+          const r = b.maxR * Math.sin(t * Math.PI * 0.5);
+          b.mesh.visible = true;
+          b.mesh.scale.set(r, r * (0.65 + t * 0.55), r);
+        } else {
+          b.mesh.visible = false;
+        }
+      }
+    }
+    if (inL3) {
+      this.playerSlowFactor = Math.min(this.playerSlowFactor, 0.56);
+      this.l3StepCooldown = Math.max(0, this.l3StepCooldown - dt);
+      if (this.l3StepCooldown <= 0) {
+        this.l3StepCooldown = 1.45;
+        this.cb.onL3SludgeStep?.();
+      }
+      if (!this.l3HeaveTriggered && playerPos.x < -3.05) {
+        this.l3HeaveTriggered = true;
+        this.l3HeavePulse = 1.0;
+        this.cb.onL3SludgeHeave?.();
+      }
+    }
+
+    // Room R2 Overhauled Scare: door yank-back on 1st push -> sculpted arm + crouched pale Watcher blink-lunge -> violent drag & slam!
+    if (this.r2SlamBackTimer > 0) {
+      this.r2SlamBackTimer -= dt;
+      if (this.r2SlamBackTimer <= 0 && this.r2HandState === 'idle') {
+        this.doors['R2'].speed = 7.2;
+        this.doors['R2'].targetAngle = 0.0;
+      }
+    }
     if (this.r2Light && this.r2HandState !== 'slammed') {
-      const sputter = Math.sin(elapsed * 23.0) * Math.sin(elapsed * 9.1);
-      this.r2Light.intensity = sputter > 0.55 ? 0.55 : 3.4;
+      if (this.r2HandState === 'twitching' && this.r2HandTimer > 0.36 && this.r2HandTimer < 0.52) {
+        this.r2Light.intensity = 0.0; // Pitch-black blink frame right before Watcher & arm snap to the doorway!
+      } else {
+        const sputter = Math.sin(elapsed * 23.0) * Math.sin(elapsed * 9.1);
+        this.r2Light.intensity = sputter > 0.55 ? 0.45 : 3.4;
+      }
+    }
+    if (this.r2WatcherHead && this.r2HandState !== 'slammed') {
+      this.r2WatcherHead.rotation.z = 0.34 + computeUncannyTwitch(elapsed, 11) * (this.r2HandState === 'lunge' ? 2.4 : 1.0);
     }
 
     if (this.r2HandState === 'watching') {
-      const nearR2 = playerPos.y < -40 && Math.abs(playerPos.z - -152) < 3.0;
-      if (nearR2 && camDir.x > 0.35) {
+      const nearR2 = playerPos.y < -40 && Math.abs(playerPos.z - -152) < 3.2;
+      if (nearR2 && camDir.x > 0.30) {
         this.r2HandTimer += dt;
       } else if (nearR2) {
-        this.r2HandTimer += dt * 0.35;
+        this.r2HandTimer += dt * 0.45;
       }
-      if (this.r2HandTimer >= 1.15) {
+      // Subtle sickening tremor on the sculpted fingers
+      this.r2HandGroup.position.x = this.r2HandBasePos.x + Math.sin(elapsed * 18.0) * 0.008;
+      if (this.r2HandTimer >= 0.85) {
         this.r2HandState = 'twitching';
         this.r2HandTimer = 0;
         this.cb.onR2HandTwitch();
@@ -2901,12 +3246,38 @@ export class BlueTestWorld {
     } else if (this.r2HandState === 'twitching') {
       this.r2HandTimer += dt;
       const t = this.r2HandTimer;
-      this.r2Fingers.forEach((fp, idx) => {
-        const curl = Math.sin(t * 14.0 + idx * 1.1) * 0.25 + t * 0.85;
-        fp.rotation.z = -Math.min(1.15, Math.max(0, curl));
-      });
-      this.r2HandGroup.position.x = this.r2HandBasePos.x + Math.sin(t * 28.0) * 0.014;
-      if (t >= 0.82) {
+      // Sculpted arm crawls slowly forward across the concrete toward the threshold
+      this.r2HandGroup.position.set(
+        this.r2HandBasePos.x - t * 0.38 + Math.sin(t * 34.0) * 0.016,
+        this.r2HandBasePos.y + Math.abs(Math.sin(t * 16.0)) * 0.025,
+        this.r2HandBasePos.z + Math.cos(t * 24.0) * 0.014
+      );
+      this.r2HandGroup.rotation.z = Math.sin(t * 22.0) * 0.08;
+
+      // At the peak of the 0.14s pitch-black blink frame: SNAP crouched Watcher inches from the doorway & lunge the arm out!
+      if (!this.r2BlinkDone && t >= 0.44) {
+        this.r2BlinkDone = true;
+        this.r2CrouchWatcher.position.set(1.98, BLUE_SHAFT_BOTTOM_Y - 0.14, -152.08);
+        this.r2CrouchWatcher.rotation.y = Math.atan2(playerPos.x - 1.98, playerPos.z - -152.08);
+        this.cb.onR2BlinkLunge?.();
+      }
+      if (t >= 0.54) {
+        this.r2HandState = 'lunge';
+        this.r2HandTimer = 0;
+      }
+    } else if (this.r2HandState === 'lunge') {
+      this.r2HandTimer += dt;
+      const p = Math.min(1, this.r2HandTimer / 0.42);
+      // Arm shoots forward RIGHT across the threshold toward the player's boots while Watcher looms inches away!
+      const lungeX = THREE.MathUtils.lerp(this.r2HandBasePos.x - 0.22, 1.88, 1 - (1 - p) * (1 - p));
+      this.r2HandGroup.position.set(
+        lungeX,
+        this.r2HandBasePos.y + Math.sin(p * Math.PI) * 0.09,
+        this.r2HandBasePos.z + 0.10 * p + Math.sin(elapsed * 42.0) * 0.018
+      );
+      this.r2HandGroup.rotation.z = -0.18 * p + Math.sin(elapsed * 38.0) * 0.10;
+      this.r2CrouchWatcher.position.x = THREE.MathUtils.lerp(1.98, 1.86, p);
+      if (this.r2HandTimer >= 0.52) {
         this.r2HandState = 'yanked';
         this.r2HandTimer = 0;
         this.r2ScareCompleted = true;
@@ -2915,15 +3286,22 @@ export class BlueTestWorld {
       }
     } else if (this.r2HandState === 'yanked') {
       this.r2HandTimer += dt;
-      const p = Math.min(1, this.r2HandTimer / 0.32);
+      const p = Math.min(1, this.r2HandTimer / 0.28);
+      // Violent drag of BOTH the pale Watcher and clawing arm back into the dark shadows!
       this.r2HandGroup.position.set(
-        THREE.MathUtils.lerp(this.r2HandBasePos.x, this.r2HandBasePos.x + 1.85, p * p),
-        this.r2HandBasePos.y + Math.sin(p * Math.PI) * 0.04,
-        THREE.MathUtils.lerp(this.r2HandBasePos.z, this.r2HandBasePos.z - 0.55, p)
+        THREE.MathUtils.lerp(1.88, 4.45, p * p),
+        this.r2HandBasePos.y + Math.sin(p * Math.PI) * 0.06,
+        THREE.MathUtils.lerp(this.r2HandBasePos.z + 0.10, this.r2HandBasePos.z - 0.72, p)
       );
-      if (this.r2HandTimer >= 0.34) {
+      this.r2CrouchWatcher.position.set(
+        THREE.MathUtils.lerp(1.86, 4.75, p * p),
+        BLUE_SHAFT_BOTTOM_Y - 0.24 - p * 0.25,
+        THREE.MathUtils.lerp(-152.08, -152.95, p)
+      );
+      if (this.r2HandTimer >= 0.30) {
         this.r2HandState = 'slammed';
-        this.doors['R2'].speed = 7.5;
+        this.r2CrouchWatcher.visible = false;
+        this.doors['R2'].speed = 9.5;
         this.doors['R2'].targetAngle = 0.0;
       }
     }
@@ -2947,6 +3325,14 @@ export class BlueTestWorld {
           : [];
 
     if (this.watchersGroup.visible && activeSurfaceTargets.length > 0) {
+      this.watcherStaggerTimer = Math.max(0, this.watcherStaggerTimer - dt);
+      let nearestWatcherDist = Infinity;
+      let nearestWatcherPos = new THREE.Vector3();
+      let nearestWatcherTargetId = localPlayerId;
+      const canWatchersCreep = this.giantActive && !this.giantKilledPlayer && !this.watcherKillTriggered && this.watcherStaggerTimer <= 0;
+      // Faster eerie creep when player is staring/paralyzed by Giant so Watchers close the noose!
+      const creepSpeed = this.giantGazeLock > 0.25 ? 2.35 : 1.45;
+
       for (const w of this.watcherFigures) {
         let bestTarget = activeSurfaceTargets[0];
         let bestDistSq = Infinity;
@@ -2961,8 +3347,27 @@ export class BlueTestWorld {
         const playerEyeY = bestTarget.pos.y + 1.56;
         const dx = bestTarget.pos.x - w.group.position.x;
         const dz = bestTarget.pos.z - w.group.position.z;
-        const horizDist = Math.hypot(dx, dz);
+        let horizDist = Math.hypot(dx, dz);
         if (horizDist < 0.05) continue;
+
+        // Relentlessly creep closer during the return climax (never clipping inside the exit mirror!)
+        if (canWatchersCreep && horizDist > 1.05 && horizDist < 72.0) {
+          const wIdx = this.watcherFigures.indexOf(w);
+          const varMul = 0.78 + ((wIdx * 17) % 9) / 18;
+          const step = Math.min(horizDist - 1.02, creepSpeed * varMul * dt);
+          const nx = w.group.position.x + (dx / horizDist) * step;
+          const nz = w.group.position.z + (dz / horizDist) * step;
+          if (Math.hypot(nx, nz - 2.6) > 3.2) {
+            w.group.position.set(nx, blueCanonTerrainHeight(nx, nz) - 0.05, nz);
+            horizDist = Math.hypot(bestTarget.pos.x - nx, bestTarget.pos.z - nz);
+          }
+        }
+
+        if (horizDist < nearestWatcherDist) {
+          nearestWatcherDist = horizDist;
+          nearestWatcherPos.set(w.group.position.x, w.group.position.y + 1.62, w.group.position.z);
+          nearestWatcherTargetId = bestTarget.id;
+        }
 
         const targetYaw = Math.atan2(dx, dz);
         let diff = targetYaw - w.group.rotation.y;
@@ -2989,6 +3394,30 @@ export class BlueTestWorld {
         w.head.rotation.z = w.baseHeadRoll + twitch;
         if (w.armL) w.armL.rotation.x = Math.sin(elapsed * 0.9 + idxSeed) * 0.04;
         if (w.armR) w.armR.rotation.x = -Math.sin(elapsed * 0.85 + idxSeed * 1.4) * 0.04;
+      }
+
+      // Watchers getting too close -> lethal grab kill so you must keep moving & break away!
+      if (canWatchersCreep && !this.isNetworkClient) {
+        if (nearestWatcherDist < 1.32) {
+          this.watcherKillTriggered = true;
+          this.cb.onWatchersKill?.(nearestWatcherTargetId, nearestWatcherPos);
+        } else if (nearestWatcherDist < 2.05) {
+          this.watcherCloseTimer += dt;
+          if (this.watcherCloseTimer >= 0.68) {
+            this.watcherKillTriggered = true;
+            this.cb.onWatchersKill?.(nearestWatcherTargetId, nearestWatcherPos);
+          }
+        } else {
+          this.watcherCloseTimer = Math.max(0, this.watcherCloseTimer - dt * 1.8);
+        }
+      }
+    }
+
+    // Auto-extract cleanly if player sprints straight into the open blue mirror rift!
+    if (this.returnPhaseActive && !this.giantKilledPlayer && !this.watcherKillTriggered && playerPos.y > -10) {
+      if (Math.hypot(playerPos.x, playerPos.z - 2.6) < 1.55) {
+        this.cb.onReturnThroughRift();
+        return;
       }
     }
 
@@ -3071,15 +3500,23 @@ export class BlueTestWorld {
       const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.52);
 
       const snapLocalFace = target.id === localPlayerId;
-      if (this.giantStaggerTimer > 0) {
+      // Direct proximity kill: if Giant gets too close (<= 16.5m) while active & not staggered, snap-kill immediately!
+      if (this.giantStaggerTimer <= 0 && horizDist <= 16.5 && Math.hypot(target.pos.x, target.pos.z - 2.6) > 2.6) {
+        if (snapLocalFace) {
+          this.snapGiantInFrontOfFaceDir(target.pos, target.camDir);
+        }
+        this.cb.onGiantSnapKill(target.id, 'giant_close');
+      } else if (this.giantStaggerTimer > 0) {
         // Staggered by revolver hit: trance shattered, cannot advance until recovery finishes!
         this.giantStaggerTimer = Math.max(0, this.giantStaggerTimer - dt);
         this.giantStareTimer = 0;
+        this.giantContinuousStare = 0;
         this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-12 * dt));
         this.playerSlowFactor = 1.0;
       } else if (lookDot < 0.28) {
         // 2. Looking AWAY too long -> Giant + 37 Watchers snap proportionally closer behind your back!
         this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 3.8);
+        this.giantContinuousStare = Math.max(0, this.giantContinuousStare - dt * 2.5);
         this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-10 * dt));
         this.giantUnseenTimer += dt;
         const unseenLimit = horizDist <= 26.0 ? 2.0 : 2.3;
@@ -3087,42 +3524,50 @@ export class BlueTestWorld {
           this.giantUnseenTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
           if (newDist < 0) {
-            this.cb.onGiantSnapKill(target.id);
+            this.cb.onGiantSnapKill(target.id, 'giant_close');
           } else {
             this.cb.onGiantUnseenAdvance(newDist);
           }
         }
-      } else if (lookDot > 0.50) {
-        // 3. Staring too long (Option A2) -> psychic/tape gaze-lock paralysis slows you to a crawl & tears the feed
-        //    until you either LOOK AWAY or SHOOT IT with the .38; full overload snaps Giant + Watchers closer!
+      } else if (lookDot > 0.48) {
+        // 3. Staring too long WITHOUT looking away -> rapid gaze-lock paralysis & lethal VHS Snap-Kill!
         this.giantUnseenTimer = Math.min(0, this.giantUnseenTimer);
         this.giantStareTimer += dt;
-        const stareLimit = horizDist <= 22.0 ? 2.4 : 2.8;
-        const rawLock = THREE.MathUtils.clamp((this.giantStareTimer - 0.55) / (stareLimit - 0.55), 0, 1);
+        this.giantContinuousStare += dt;
+        const stareLimit = horizDist <= 28.0 ? 1.85 : 2.25;
+        const lethalStareLimit = horizDist <= 34.0 ? 2.4 : 3.4;
+        const rawLock = THREE.MathUtils.clamp((this.giantContinuousStare - 0.35) / (lethalStareLimit - 0.35), 0, 1);
         this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, rawLock, 1 - Math.exp(-9 * dt));
         giantStareDread = this.giantGazeLock;
         if (snapLocalFace) {
-          this.playerSlowFactor = THREE.MathUtils.lerp(1.0, 0.16, Math.pow(this.giantGazeLock, 1.15));
+          this.playerSlowFactor = THREE.MathUtils.lerp(1.0, 0.14, Math.pow(this.giantGazeLock, 1.1));
         }
-        if (this.giantStareTimer >= stareLimit) {
-          // Stay partially trapped if the player refuses to break eye contact or shoot
-          this.giantStareTimer = stareLimit * 0.42;
+        if (this.giantContinuousStare >= lethalStareLimit) {
+          // Refused to look away or shoot -> immediate lethal VHS-dropout Giant Face Snap-Kill!
+          if (snapLocalFace) {
+            this.snapGiantInFrontOfFaceDir(target.pos, target.camDir);
+          }
+          this.cb.onGiantSnapKill(target.id, 'giant_stare');
+        } else if (this.giantStareTimer >= stareLimit) {
+          // Warning snap-closer pulse before lethal threshold
+          this.giantStareTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
           if (newDist < 0) {
-            this.cb.onGiantSnapKill(target.id);
+            this.cb.onGiantSnapKill(target.id, 'giant_stare');
           } else {
             this.cb.onGiantStareDropout(newDist);
           }
         }
       } else {
-        // Diagonal glance: breaks stare paralysis, but slowly creeps unseen timer (no peripheral-vision freeze cheese)
+        // Diagonal glance: breaks stare paralysis, slowly creeps unseen timer
         this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 2.4);
+        this.giantContinuousStare = Math.max(0, this.giantContinuousStare - dt * 1.4);
         this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-8 * dt));
         this.giantUnseenTimer += dt * 0.55;
         if (this.giantUnseenTimer >= 2.5) {
           this.giantUnseenTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
-          if (newDist < 0) this.cb.onGiantSnapKill(target.id);
+          if (newDist < 0) this.cb.onGiantSnapKill(target.id, 'giant_close');
           else this.cb.onGiantUnseenAdvance(newDist);
         }
       }
@@ -3148,6 +3593,7 @@ export class BlueTestWorld {
         this.door7ScarePhase === 'reveal' ||
         this.door7ScarePhase === 'slammed' ||
         this.r2HandState === 'twitching' ||
+        this.r2HandState === 'lunge' ||
         this.r2HandState === 'yanked'
       ) {
         targetDread = 0.96;

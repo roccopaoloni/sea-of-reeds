@@ -634,14 +634,18 @@ export class UIManager {
     }
   }
 
-  /** Hard VHS/tether carrier loss screen (no Inside sequence) for Green end-of-level linger failures. */
-  public showSignalLost(reason: 'watchers' | 'rift_closed'): void {
+  /** Hard VHS/tether carrier loss screen with direct retry for Blue & Green end-of-level deaths. */
+  public showSignalLost(reason: 'watchers' | 'rift_closed' | 'giant_stare' | 'giant_close'): void {
     this.cancelCard();
     this.beginModal('complete');
     const detail =
-      reason === 'watchers'
-        ? 'Carrier tone severed. Telemetry terminated as unmarked figures closed around subject position.'
-        : 'Aperture sealed prior to retrieval. Tether slack — no carrier signal.';
+      reason === 'giant_stare'
+        ? 'Visual lock persisted beyond safe exposure. Feed collapsed as colossal Unclean closed on lens.'
+        : reason === 'giant_close'
+          ? 'Proximity threshold breached. Tether severed beneath colossal Unclean entity.'
+          : reason === 'watchers'
+            ? 'Carrier tone severed. Telemetry terminated as unmarked figures closed around subject position.'
+            : 'Aperture sealed prior to retrieval. Tether slack — no carrier signal.';
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:440px;">
         <div class="modal-title" style="letter-spacing:0.18em;">SIGNAL LOST</div>
