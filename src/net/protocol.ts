@@ -257,5 +257,7 @@ export type NetMessage =
   | { type: 'violet_snapshot'; state: VioletWorldSnapshot }
   | { type: 'giant_event'; event: GiantSyncEvent }
   | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number }
-  | { type: 'director_haunt_req'; peerId: string }
-  | { type: 'director_haunt'; targetId: string };
+  | { type: 'director_haunt_req'; peerId: string; kind?: DirectorHauntKind }
+  | { type: 'director_haunt'; targetId: string; kind?: DirectorHauntKind };
+
+export type DirectorHauntKind = 'behind' | 'order' | 'silence';

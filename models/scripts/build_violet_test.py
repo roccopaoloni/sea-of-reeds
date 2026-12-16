@@ -481,6 +481,56 @@ def tex_car_grille(w=64, h=32):
     return np.clip(arr, 0.0, 1.0)
 
 
+def tex_xray_panel(w=128, h=64):
+    """Cold backlit medical X-ray lightbox showing 3 unsettling half-torso dissolving ribcages."""
+    arr = np.ones((h, w, 4), dtype=np.float32)
+    # Cool fluorescent lightbox cyan-white frame
+    arr[:, :, :3] = (0.68, 0.84, 0.88)
+    for fi in range(3):
+        x0 = 6 + fi * 40
+        x1 = x0 + 34
+        # Dark blue-black radiograph film rectangle
+        arr[6:58, x0:x1, :3] = (0.04, 0.08, 0.11)
+        cx = (x0 + x1) // 2
+        # Spine column stopping abruptly halfway down (foreshadowing half-torso Unclean!)
+        arr[12:38, cx - 1:cx + 2, :3] = (0.76, 0.90, 0.94)
+        # Ribcage arcs (dissolving raggedly on film 2 & 3!)
+        for r in range(5):
+            ry = 16 + r * 4
+            rw = 9 - abs(r - 2) * 1
+            if fi == 2 and r >= 3:
+                rw = max(2, rw - 5)
+            arr[ry:ry + 2, cx - rw:cx + rw, :3] = (0.58, 0.78, 0.84)
+        # Faint hollow featureless skull oval on top
+        for dy in range(-4, 5):
+            for dx in range(-3, 4):
+                if dx * dx * 1.4 + dy * dy <= 16:
+                    arr[10 + dy, cx + dx, :3] = (0.62, 0.82, 0.86)
+        # Lower void smear where pelvis/legs should be (missing!)
+        arr[39:54, x0 + 5:x1 - 5, :3] = (0.09, 0.06, 0.05)
+    return np.clip(arr, 0.0, 1.0)
+
+
+def tex_anatomy_poster(w=64, h=96):
+    """1953 'BLESSED PURIFICATION' clinical anatomy chart on Exam Room 02 wall."""
+    arr = np.ones((h, w, 4), dtype=np.float32)
+    n = _hash_noise(w, h, 754, 4)
+    for c, bc in enumerate((0.84, 0.81, 0.74)):
+        arr[:, :, c] = bc * (0.90 + 0.14 * n)
+    arr[4:14, 4:60, :3] = (0.20, 0.18, 0.24)
+    draw_pixel_text(arr, "STAGE II", 8, 6, (0.94, 0.90, 0.78), scale=1)
+    # Stylized human torso diagram (crossed out / darkened below waist!)
+    arr[20:30, 27:37, :3] = (0.34, 0.28, 0.26)  # head
+    arr[31:56, 22:42, :3] = (0.44, 0.30, 0.22)  # upper torso
+    arr[33:54, 16:21, :3] = (0.40, 0.28, 0.22)  # left arm
+    arr[33:54, 43:48, :3] = (0.40, 0.28, 0.22)  # right arm
+    # Red/amber cross-out band across waist & blank lower half
+    arr[55:59, 14:50, :3] = (0.58, 0.14, 0.10)
+    arr[62:86, 22:42, :3] = (0.72, 0.69, 0.64)
+    draw_pixel_text(arr, "CLEANSED", 8, 86, (0.26, 0.14, 0.12), scale=1)
+    return np.clip(arr, 0.0, 1.0)
+
+
 def tex_unclean_skin(w=128, h=128, seed=770):
     """Mottled pale-gray / corpse-ochre featureless Unclean flesh."""
     arr = np.ones((h, w, 4), dtype=np.float32)
@@ -572,6 +622,12 @@ def build_violet_materials():
     m["chamber_wall"] = make_ps1_material("V_ChamberWall", tex_peeling_bunker_wall(upper=(0.38, 0.40, 0.38), dado=(0.26, 0.32, 0.28), seed=756), roughness=0.78)
     m["exam_vinyl"] = make_ps1_material("V_ExamVinyl", tex_fabric(64, 64, base=(0.24, 0.34, 0.32), fold_strength=0.14, seam=False, seed=757), roughness=0.48)
     m["patient_skin"] = make_ps1_material("V_PatientSkin", tex_unclean_skin(seed=758) * np.array([1.15, 1.08, 1.04, 1.0], dtype=np.float32), roughness=0.68)
+    xray_arr = tex_xray_panel()
+    m["xray_panel"] = make_ps1_material("V_XrayPanel", xray_arr, roughness=0.22, emission_strength=1.35, emission_arr=xray_arr, use_vcol=False)
+    m["anatomy_poster"] = make_ps1_material("V_AnatomyPoster", tex_anatomy_poster(), roughness=0.72, use_vcol=False)
+    m["curtain_cloth"] = make_ps1_material("V_CurtainCloth", tex_fabric(64, 64, base=(0.68, 0.72, 0.70), fold_strength=0.24, seam=True, seed=768), roughness=0.86)
+    m["elev_marquee"] = make_ps1_material("V_ElevMarquee", np.full((16, 16, 4), (0.92, 0.78, 0.46, 1.0), dtype=np.float32), roughness=0.24, emission_strength=1.4, use_vcol=False)
+    m["elev_trim"] = make_ps1_material("V_ElevTrim", np.full((16, 16, 4), (0.12, 0.12, 0.14, 1.0), dtype=np.float32), roughness=0.42, metallic=0.62)
 
     # Lighting / emissives / C4 / Receiver
     m["fluor_on"] = make_ps1_material("V_FluorOn", np.full((16, 16, 4), (0.94, 0.97, 0.95, 1.0), dtype=np.float32), roughness=0.30, emission_strength=2.4, use_vcol=False)
@@ -912,29 +968,152 @@ def build_wireless_receiver(loc, mats, col):
 
 
 def build_brown_splash_cluster(prefix, loc, width, height, normal_axis, mats, col, seed=1):
-    """Gelatinous hardened brown growth flung onto a skyscraper facade & seeping downward."""
+    """
+    Organic bursting hardened brown-matter growth erupting OUT of shattered skyscraper windows
+    and streaming downward in gnarled stalactite tendrils & weeping curtains (zero flat brown squares!).
+    """
     rng = random.Random(seed)
     x0, y0, z0 = loc
-    # Central impact mass
+    mat_b = mats["brown_matter"]
+    mat_void = mats["watcher_void"]
+
+    # Recessed dark shattered window blowout cavity behind the organic eruption
     if normal_axis == 'Y':
-        add_box(f"{prefix}_Core", (width, 0.65, height * 0.45), loc=(x0, y0, z0),
-                mat=mats["brown_matter"], col=col, bevel=0.22, smooth=True)
+        add_box(f"{prefix}_BreachVoid", (width * 0.88, 0.35, height * 0.24), loc=(x0, y0, z0 + height * 0.04),
+                mat=mat_void, col=col)
     else:
-        add_box(f"{prefix}_Core", (0.65, width, height * 0.45), loc=(x0, y0, z0),
-                mat=mats["brown_matter"], col=col, bevel=0.22, smooth=True)
-    # Seeping hardened downward tendrils
-    for i in range(6):
-        off = rng.uniform(-width * 0.46, width * 0.46)
-        drip_h = rng.uniform(height * 0.45, height * 1.15)
-        drip_w = rng.uniform(0.45, 1.35)
+        add_box(f"{prefix}_BreachVoid", (0.35, width * 0.88, height * 0.24), loc=(x0, y0, z0 + height * 0.04),
+                mat=mat_void, col=col)
+
+    # Organic bulbous eruption blisters bulging irregularly out of the blown-out window frames
+    for bi in range(6):
+        off = rng.uniform(-width * 0.42, width * 0.42)
+        dz = rng.uniform(-height * 0.10, height * 0.14)
+        rx = rng.uniform(1.1, 2.4)
+        ry = rng.uniform(0.75, 1.65)
+        rz = rng.uniform(1.4, 3.2)
         if normal_axis == 'Y':
-            add_box(f"{prefix}_Drip_{i}", (drip_w, 0.42, drip_h),
-                    loc=(x0 + off, y0, z0 - drip_h * 0.42),
-                    mat=mats["brown_matter"], col=col, bevel=0.14, smooth=True)
+            blister_loc = (x0 + off, y0, z0 + dz)
+            scale_vec = Vector((rx, ry, rz))
         else:
-            add_box(f"{prefix}_Drip_{i}", (0.42, drip_w, drip_h),
-                    loc=(x0, y0 + off, z0 - drip_h * 0.42),
-                    mat=mats["brown_matter"], col=col, bevel=0.14, smooth=True)
+            blister_loc = (x0, y0 + off, z0 + dz)
+            scale_vec = Vector((ry, rx, rz))
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
+        for v in bm.verts:
+            # Asymmetric gnarled organic warping so no two growths ever look like geometric primitives!
+            n = 0.78 + 0.36 * math.sin(v.co.x * 3.1 + bi) * math.cos(v.co.z * 2.7 - seed)
+            v.co = Vector((v.co.x * scale_vec.x * n, v.co.y * scale_vec.y * n, v.co.z * scale_vec.z * n))
+        create_mesh_obj(f"{prefix}_Blister_{bi}", bm, mat_b, col, loc=blister_loc, smooth=True, uv_scale=0.35)
+
+    # 11 Sinuous tapering stalactite tendrils oozing & dripping 14..32m down the facade!
+    for ti in range(11):
+        off = rng.uniform(-width * 0.48, width * 0.48)
+        drip_h = rng.uniform(height * 0.55, height * 1.45)
+        r_top = rng.uniform(0.45, 1.05)
+        r_mid = r_top * rng.uniform(0.48, 0.72)
+        r_bot = rng.uniform(0.10, 0.24)
+        sway1 = rng.uniform(-0.85, 0.85)
+        sway2 = rng.uniform(-1.1, 1.1)
+        out_bulge = rng.uniform(0.35, 0.85) * (1.0 if (y0 > 0 or x0 > 0) else -1.0)
+        pts = []
+        for s_i, (frac, rad, sw) in enumerate([
+            (0.0, r_top, 0.0),
+            (0.30, r_mid, sway1),
+            (0.68, r_mid * 0.62, sway2),
+            (1.0, r_bot, sway2 * 0.8),
+        ]):
+            tz = z0 - frac * drip_h
+            bulge = out_bulge * math.sin(frac * math.pi) * 0.45
+            if normal_axis == 'Y':
+                pts.append((Vector((x0 + off + sw, y0 + bulge, tz)), rad))
+            else:
+                pts.append((Vector((x0 + bulge, y0 + off + sw, tz)), rad))
+        add_limb_tube(f"{prefix}_Tendril_{ti}", pts, segs=7, mat=mat_b, col=col, smooth=True)
+
+
+def build_elevator_unit(prefix, cx, door_y, cab_dir, floor_z, mats, col, include_btn74_glow=False, door_names=None):
+    """
+    Unified, spacious 4.2m x 3.8m X.E.A. Executive Elevator Cab & Identical Brass Portal + Obvious Wall Keypad.
+    Used identically on Lobby (Floor 1), Floor 114, and Floor 74 so every floor's elevator matches seamlessly
+    and fits 5 multiplayer explorers + 4 armed guards comfortably!
+    cab_dir: +1 means cab extends toward +Y (Lobby, F114), -1 means cab extends toward -Y (F74).
+    """
+    door_l_name, door_r_name = door_names if door_names else (f"{prefix}_DoorL", f"{prefix}_DoorR")
+    room_dir = -cab_dir
+    cab_depth = 3.80
+    cab_w = 4.20
+    cab_h = 2.95
+    door_h = 2.72
+    cab_cy = door_y + cab_dir * (cab_depth * 0.5 + 0.08)
+    back_y = door_y + cab_dir * (cab_depth + 0.08)
+
+    # 1. Identical Heavy Brushed-Brass Portal Frame & Illuminated Marquee Header on the room side
+    frame_y = door_y + room_dir * 0.06
+    add_box(f"{prefix}_FrameL", (0.18, 0.46, door_h + 0.14), loc=(cx - 1.29, frame_y, floor_z + (door_h + 0.14) * 0.5),
+            mat=mats["brass"], col=col, bevel=0.015)
+    add_box(f"{prefix}_FrameR", (0.18, 0.46, door_h + 0.14), loc=(cx + 1.29, frame_y, floor_z + (door_h + 0.14) * 0.5),
+            mat=mats["brass"], col=col, bevel=0.015)
+    add_box(f"{prefix}_FrameTop", (2.76, 0.48, 0.24), loc=(cx, frame_y, floor_z + door_h + 0.12),
+            mat=mats["brass"], col=col, bevel=0.015)
+    # Glowing backlit floor-indicator marquee centered above the elevator doors
+    add_box(f"{prefix}_MarqueeHousing", (1.12, 0.14, 0.30), loc=(cx, door_y + room_dir * 0.24, floor_z + door_h + 0.42),
+            mat=mats["elev_trim"], col=col, bevel=0.01)
+    add_box(f"{prefix}_MarqueeGlow", (0.94, 0.04, 0.18), loc=(cx, door_y + room_dir * 0.30, floor_z + door_h + 0.42),
+            mat=mats["elev_marquee"], col=col)
+
+    # 2. Identical Brushed-Steel Double Sliding Doors (2.40m wide x 2.72m tall)
+    add_box(door_l_name, (1.22, 0.08, door_h), loc=(cx - 0.61, door_y, floor_z + door_h * 0.5),
+            mat=mats["steel_brushed"], col=col)
+    add_box(door_r_name, (1.22, 0.08, door_h), loc=(cx + 0.61, door_y, floor_z + door_h * 0.5),
+            mat=mats["steel_brushed"], col=col)
+
+    # 3. OBVIOUS EXTERIOR WALL KEYPAD PANEL (brass bezel + glowing touch-sense floor pad + call indicator!)
+    pad_x = cx - 1.72
+    pad_y = door_y + room_dir * 0.24
+    pad_rot = 0.0 if room_dir < 0 else math.pi
+    add_box(f"{prefix}_CallBezel", (0.34, 0.08, 0.58), loc=(pad_x, pad_y, floor_z + 1.38),
+            mat=mats["brass"], col=col, bevel=0.015)
+    add_box(f"{prefix}_CallPad", (0.24, 0.04, 0.44), loc=(pad_x, pad_y + room_dir * 0.045, floor_z + 1.38),
+            rot=(0, 0, pad_rot), mat=mats["elev_keypad"], col=col, planar_uv='Y')
+    # Bright glowing status bar on top of the wall keypad so it immediately catches the eye!
+    add_box(f"{prefix}_CallGlowBar", (0.20, 0.04, 0.055), loc=(pad_x, pad_y + room_dir * 0.055, floor_z + 1.64),
+            mat=mats["elev_marquee"], col=col)
+    if include_btn74_glow:
+        add_box("V_F114_Btn74Glow", (0.08, 0.05, 0.08), loc=(pad_x, pad_y + room_dir * 0.068, floor_z + 1.36),
+                mat=mats["btn_74_glow"], col=col)
+
+    # 4. Spacious Walk-In Executive Cab Interior (4.2m wide x 3.8m deep x 2.95m tall)
+    add_box(f"{prefix}_CabFloor", (cab_w + 0.16, cab_depth + 0.16, 0.14), loc=(cx, cab_cy, floor_z - 0.07),
+            mat=mats["lobby_floor"], col=col, uv_scale=0.35)
+    add_box(f"{prefix}_CabCeil", (cab_w + 0.16, cab_depth + 0.16, 0.16), loc=(cx, cab_cy, floor_z + cab_h + 0.06),
+            mat=mats["steel_brushed"], col=col)
+    add_box(f"{prefix}_CabLight", (2.4, 2.1, 0.05), loc=(cx, cab_cy, floor_z + cab_h - 0.02),
+            mat=mats["fluor_on"], col=col)
+    # Cab back wall + walnut wainscoting + brass handrails
+    add_box(f"{prefix}_CabBack", (cab_w + 0.16, 0.16, cab_h + 0.14), loc=(cx, back_y, floor_z + cab_h * 0.5),
+            mat=mats["walnut"], col=col, uv_scale=0.28)
+    add_box(f"{prefix}_CabWallW", (0.16, cab_depth + 0.16, cab_h + 0.14), loc=(cx - cab_w * 0.5, cab_cy, floor_z + cab_h * 0.5),
+            mat=mats["brass"], col=col, uv_scale=0.30)
+    add_box(f"{prefix}_CabWallE", (0.16, cab_depth + 0.16, cab_h + 0.14), loc=(cx + cab_w * 0.5, cab_cy, floor_z + cab_h * 0.5),
+            mat=mats["brass"], col=col, uv_scale=0.30)
+    # Interior front door pockets (left/right return walls inside the cab framing the 2.4m doorway)
+    add_box(f"{prefix}_CabFrontL", (0.96, 0.16, cab_h), loc=(cx - 1.66, door_y + cab_dir * 0.10, floor_z + cab_h * 0.5),
+            mat=mats["brass"], col=col)
+    add_box(f"{prefix}_CabFrontR", (0.96, 0.16, cab_h), loc=(cx + 1.66, door_y + cab_dir * 0.10, floor_z + cab_h * 0.5),
+            mat=mats["brass"], col=col)
+    # Interior handrails
+    add_box(f"{prefix}_RailBack", (cab_w - 0.5, 0.06, 0.06), loc=(cx, back_y - cab_dir * 0.14, floor_z + 0.96),
+            mat=mats["steel_brushed"], col=col)
+    add_box(f"{prefix}_RailW", (0.06, cab_depth - 0.7, 0.06), loc=(cx - cab_w * 0.5 + 0.14, cab_cy, floor_z + 0.96),
+            mat=mats["steel_brushed"], col=col)
+    add_box(f"{prefix}_RailE", (0.06, cab_depth - 0.7, 0.06), loc=(cx + cab_w * 0.5 - 0.14, cab_cy, floor_z + 0.96),
+            mat=mats["steel_brushed"], col=col)
+    # Prominent Interior Cab Keypad on front-left return wall facing inside the cab
+    add_box(f"{prefix}_CabKeyBezel", (0.34, 0.06, 0.62), loc=(cx - 1.56, door_y + cab_dir * 0.21, floor_z + 1.38),
+            mat=mats["elev_trim"], col=col, bevel=0.01)
+    add_box(f"{prefix}_CabKeypad", (0.26, 0.04, 0.52), loc=(cx - 1.56, door_y + cab_dir * 0.245, floor_z + 1.38),
+            rot=(0, 0, 0.0 if cab_dir > 0 else math.pi), mat=mats["elev_keypad"], col=col, planar_uv='Y')
 
 
 # ---------------------------------------------------------------------------
@@ -943,20 +1122,25 @@ def build_brown_splash_cluster(prefix, loc, width, height, normal_axis, mats, co
 
 def build_violet_street(mats, col):
     """Build the violet-tinged downtown canyon, 4 streamlined cars, X.E.A. exterior, skyline & expressway."""
-    # Main avenue asphalt road & sidewalks (X: -22..+22, Y: -65..+25)
-    add_box("V_StreetAsphalt", (16.5, 92.0, 0.16), loc=(0.0, -20.0, -0.08), mat=mats["asphalt"], col=col, uv_scale=0.18)
-    for sx in (-12.5, 12.5):
-        add_box(f"V_Sidewalk_{sx:.0f}", (8.5, 92.0, 0.30), loc=(sx, -20.0, 0.0), mat=mats["sidewalk"], col=col, uv_scale=0.24)
-    # Cross-street & plaza apron in front of X.E.A.
-    add_box("V_XeaPlaza", (28.0, 10.0, 0.32), loc=(0.0, 18.0, 0.0), mat=mats["sidewalk"], col=col, uv_scale=0.24)
-    # Faded yellow double centerline & crosswalk bars
-    for dy in range(-44, 14, 6):
-        add_box(f"V_LaneMark_{dy}", (0.22, 2.8, 0.02), loc=(0.0, dy, 0.01), mat=mats["lane_paint"], col=col)
-    for cx in (-5.5, -3.5, -1.5, 1.5, 3.5, 5.5):
-        add_box(f"V_Crosswalk_{cx:.1f}", (0.72, 2.8, 0.02), loc=(cx, 12.0, 0.01), mat=mats["lane_paint"], col=col)
+    # Main avenue asphalt road (X: -8.2..+8.2, Y: -82..+13.0) — ZERO overlap with sidewalks or plaza!
+    add_box("V_StreetAsphalt", (16.4, 95.0, 0.24), loc=(0.0, -34.5, -0.12), mat=mats["asphalt"], col=col, uv_scale=0.18)
+    # Non-overlapping sidewalks (top flush at Z=+0.06), split cleanly around 4th St intersection (Y: -60..-48)
+    for sx in (-12.31, 12.31):
+        add_box(f"V_SidewalkN_{sx:.0f}", (8.18, 61.0, 0.26), loc=(sx, -17.5, -0.07), mat=mats["sidewalk"], col=col, uv_scale=0.24)
+        add_box(f"V_SidewalkS_{sx:.0f}", (8.18, 22.0, 0.26), loc=(sx, -71.0, -0.07), mat=mats["sidewalk"], col=col, uv_scale=0.24)
+    # Plaza apron strictly between road (Y=13.0) and lobby floor (Y=22.0) — ZERO Z-fighting!
+    add_box("V_XeaPlaza", (32.8, 8.94, 0.28), loc=(0.0, 17.49, -0.06), mat=mats["sidewalk"], col=col, uv_scale=0.24)
+    # Faded yellow centerline & crosswalk bars strictly above road top (Z=+0.015, never coplanar!)
+    for dy in range(-74, 10, 6):
+        if -61 <= dy <= -47:
+            continue
+        add_box(f"V_LaneMark_{dy}", (0.22, 2.8, 0.008), loc=(0.0, dy, 0.015), mat=mats["lane_paint"], col=col)
+    for cy_cw in (10.8, -46.8, -61.2):
+        for cx in (-5.5, -3.5, -1.5, 1.5, 3.5, 5.5):
+            add_box(f"V_Crosswalk_{cy_cw:.0f}_{cx:.1f}", (0.72, 2.4, 0.008), loc=(cx, cy_cw, 0.015), mat=mats["lane_paint"], col=col)
 
-    # Dead mid-century downtown streetlamps along both curbs
-    for ly in (-22.0, -6.0, 10.0):
+    # Dead mid-century downtown streetlamps along both curbs all the way down Vesper Ave
+    for ly in (-68.0, -44.0, -22.0, -6.0, 10.0):
         for sgn in (-1, 1):
             px = sgn * 8.6
             add_cyl(f"V_StreetLampPole_{sgn}_{ly:.0f}", 0.10, 0.07, 6.8, segs=8, loc=(px, ly, 3.4), mat=mats["dark_metal"], col=col)
@@ -1023,39 +1207,58 @@ def build_violet_street(mats, col):
         ("East_A", 25.0, 8.0, 17.0, 18.0, 98.0, "tower_c", True, True),
         ("East_B", 26.0, -16.0, 18.0, 20.0, 88.0, "tower_b", True, False),
         ("East_C", 26.0, 36.0, 18.0, 22.0, 112.0, "tower_a", False, False),
-        # Mid-distance downtown canyon visible from Floor 114 South windows (Y = -20..-75)
-        ("South_HeroL", -18.0, -54.0, 18.0, 18.0, 96.0, "tower_a", True, False),
-        ("South_HeroR", 20.0, -56.0, 20.0, 18.0, 108.0, "tower_b", False, True),
-        ("South_Center", 0.0, -76.0, 22.0, 20.0, 114.0, "tower_c", True, True),
-        ("Far_W1", -52.0, -4.0, 20.0, 22.0, 78.0, "tower_a", False, False),
-        ("Far_W2", -54.0, -34.0, 22.0, 20.0, 94.0, "tower_b", True, False),
-        ("Far_E1", 52.0, -6.0, 20.0, 22.0, 86.0, "tower_c", False, True),
-        ("Far_E2", 54.0, -36.0, 22.0, 20.0, 102.0, "tower_a", False, False),
+        # Mid-distance downtown canyon visible from Floor 114 South windows (kept South of Outer City Y=-42..-78!)
+        ("South_HeroL", -28.0, -94.0, 20.0, 20.0, 104.0, "tower_a", True, True),
+        ("South_HeroR", 28.0, -96.0, 20.0, 20.0, 112.0, "tower_b", True, True),
+        ("South_Center", 0.0, -114.0, 24.0, 20.0, 118.0, "tower_c", True, True),
+        ("Far_W1", -56.0, -4.0, 20.0, 22.0, 82.0, "tower_a", False, False),
+        ("Far_W2", -64.0, -32.0, 20.0, 20.0, 96.0, "tower_b", True, False),
+        ("Far_E1", 56.0, -6.0, 20.0, 22.0, 88.0, "tower_c", False, True),
+        ("Far_E2", 64.0, -34.0, 20.0, 20.0, 104.0, "tower_a", False, False),
         # Shorter edge towers toward the North city perimeter (leaving clear view of encircling expressway!)
-        ("Edge_W", -36.0, 68.0, 18.0, 16.0, 56.0, "tower_b", True, False),
-        ("Edge_E", 38.0, 66.0, 18.0, 16.0, 62.0, "tower_c", False, False),
+        ("Edge_W", -36.0, 64.0, 18.0, 16.0, 56.0, "tower_b", True, False),
+        ("Edge_E", 38.0, 62.0, 18.0, 16.0, 62.0, "tower_c", False, False),
     ]
     for idx, (tag, tx, ty, tw, td, th, mkey, splash, shattered) in enumerate(tower_specs):
         add_box(f"V_Skyline_{tag}", (tw, td, th), loc=(tx, ty, th * 0.5), mat=mats[mkey], col=col, uv_scale=0.055)
         # Rooftop parapet & mechanical penthouse
         add_box(f"V_SkylinePent_{tag}", (tw * 0.45, td * 0.45, 5.5), loc=(tx, ty, th + 2.75), mat=mats["expressway_conc"], col=col, uv_scale=0.12)
         if splash:
-            # Massive hardened brown gelatinous growth splashed against the facade facing the avenue / X.E.A.!
-            face_y = ty + td * 0.5 + 0.25 if ty < 18 else ty - td * 0.5 - 0.25
-            face_x = tx + (tw * 0.5 + 0.25 if tx < 0 else -tw * 0.5 - 0.25)
-            if abs(tx) < 30 and ty < -30:
-                build_brown_splash_cluster(f"V_BrownGrowth_{tag}", (tx, face_y, th * 0.68), tw * 0.62, 22.0, 'Y', mats, col, seed=800 + idx)
+            # Massive organic hardened brown-matter eruption bursting out of shattered upper windows!
+            face_y = ty + td * 0.5 + 0.18 if ty < 18 else ty - td * 0.5 - 0.18
+            face_x = tx + (tw * 0.5 + 0.18 if tx < 0 else -tw * 0.5 - 0.18)
+            if abs(tx) < 36 and ty < -30:
+                build_brown_splash_cluster(f"V_BrownGrowth_{tag}", (tx, face_y, min(th - 14.0, 76.0)), tw * 0.68, 26.0, 'Y', mats, col, seed=800 + idx)
             else:
-                build_brown_splash_cluster(f"V_BrownGrowth_{tag}", (face_x, ty, th * 0.62), td * 0.58, 20.0, 'X', mats, col, seed=800 + idx)
+                build_brown_splash_cluster(f"V_BrownGrowth_{tag}", (face_x, ty, min(th - 14.0, 74.0)), td * 0.64, 24.0, 'X', mats, col, seed=800 + idx)
         if shattered:
-            # Shattered upper floor band with dark hollow interior & brown matter seeping over the sill!
-            sh_z = min(th - 12.0, 72.0)
-            add_box(f"V_ShatteredBand_{tag}", (tw + 0.3, td + 0.3, 4.2), loc=(tx, ty, sh_z), mat=mats["watcher_void"], col=col)
-            add_box(f"V_ShatteredOoze_{tag}", (tw + 0.7, td + 0.7, 1.25), loc=(tx, ty, sh_z - 1.8),
-                    mat=mats["brown_matter"], col=col, bevel=0.25, smooth=True)
+            # Shattered hollow upper floor cavity with organic dripping ooze tendrils (NO square collar block!)
+            sh_z = min(th - 12.0, 82.0)
+            add_box(f"V_ShatteredBand_{tag}", (tw + 0.25, td + 0.25, 4.6), loc=(tx, ty, sh_z), mat=mats["watcher_void"], col=col)
+            # Jagged broken vertical window mullions left standing inside the dark cavity
+            rng_s = random.Random(900 + idx)
+            for mi in range(5):
+                mx = tx + rng_s.uniform(-tw * 0.42, tw * 0.42)
+                my = ty + (td * 0.5 + 0.14 if ty < 18 else -td * 0.5 - 0.14)
+                add_box(f"V_ShatMull_{tag}_{mi}", (0.35, 0.35, rng_s.uniform(1.8, 4.2)),
+                        loc=(mx, my, sh_z + rng_s.uniform(-0.8, 0.8)), mat=mats["dark_metal"], col=col)
+            # Weeping organic brown tendrils spilling out over the shattered ledge!
+            face_y = ty + td * 0.5 + 0.22 if ty < 18 else ty - td * 0.5 - 0.22
+            for di in range(7):
+                ox = rng_s.uniform(-tw * 0.44, tw * 0.44)
+                dh = rng_s.uniform(6.0, 16.5)
+                add_limb_tube(
+                    f"V_ShatOoze_{tag}_{di}",
+                    [
+                        (Vector((tx + ox, face_y, sh_z - 1.6)), rng_s.uniform(0.55, 1.05)),
+                        (Vector((tx + ox + rng_s.uniform(-0.5, 0.5), face_y + 0.35, sh_z - 1.6 - dh * 0.5)), rng_s.uniform(0.32, 0.62)),
+                        (Vector((tx + ox + rng_s.uniform(-0.7, 0.7), face_y + 0.15, sh_z - 1.6 - dh)), rng_s.uniform(0.10, 0.22)),
+                    ],
+                    segs=6, mat=mats["brown_matter"], col=col, smooth=True
+                )
 
     # === RAISED ENCIRCLING EXPRESSWAY ===
-    # 1. South Climax Overpass right behind the mirror entry (Y = -36, Z = 13.5m)
+    # 1. South Climax Overpass spanning over Vesper Avenue (Y = -36, Z = 13.5m)
     add_box("V_ExpresswaySouth_Deck", (165.0, 12.5, 1.8), loc=(0.0, -36.0, 13.5), mat=mats["expressway_conc"], col=col, uv_scale=0.10)
     add_box("V_ExpresswaySouth_Road", (165.0, 10.6, 0.14), loc=(0.0, -36.0, 14.44), mat=mats["asphalt"], col=col, uv_scale=0.12)
     for py in (-41.9, -30.1):
@@ -1063,11 +1266,13 @@ def build_violet_street(mats, col):
     for px in (-48.0, -24.0, -10.5, 10.5, 24.0, 48.0):
         add_box(f"V_ExpresswaySouth_Pier_{px:.1f}", (2.4, 3.2, 13.5), loc=(px, -36.0, 6.75), mat=mats["expressway_conc"], col=col, uv_scale=0.12)
 
-    # 2. North City-Edge Encircling Expressway visible from opposite Floor 114 windows (Y = +106, Z = 13.5m)
-    add_box("V_ExpresswayNorth_Deck", (190.0, 13.0, 1.8), loc=(0.0, 106.0, 13.5), mat=mats["expressway_conc"], col=col, uv_scale=0.10)
-    add_box("V_ExpresswayNorth_Road", (190.0, 11.0, 0.14), loc=(0.0, 106.0, 14.44), mat=mats["asphalt"], col=col, uv_scale=0.12)
-    for px in (-60.0, -30.0, 0.0, 30.0, 60.0):
-        add_box(f"V_ExpresswayNorth_Pier_{px:.1f}", (2.6, 3.4, 13.5), loc=(px, 106.0, 6.75), mat=mats["expressway_conc"], col=col, uv_scale=0.12)
+    # 2. North City-Edge Encircling Expressway visible from opposite Floor 114 windows (closer at Y = +88, Z = 14.5m!)
+    add_box("V_ExpresswayNorth_Deck", (220.0, 14.0, 2.0), loc=(0.0, 88.0, 14.5), mat=mats["expressway_conc"], col=col, uv_scale=0.10)
+    add_box("V_ExpresswayNorth_Road", (220.0, 11.8, 0.16), loc=(0.0, 88.0, 15.56), mat=mats["asphalt"], col=col, uv_scale=0.12)
+    for py in (81.5, 94.5):
+        add_box(f"V_ExpresswayNorth_Rail_{py:.1f}", (220.0, 0.6, 1.25), loc=(0.0, py, 16.1), mat=mats["expressway_conc"], col=col, uv_scale=0.14)
+    for px in (-75.0, -45.0, -15.0, 15.0, 45.0, 75.0):
+        add_box(f"V_ExpresswayNorth_Pier_{px:.1f}", (2.8, 3.6, 14.5), loc=(px, 88.0, 7.25), mat=mats["expressway_conc"], col=col, uv_scale=0.12)
 
 
 # ---------------------------------------------------------------------------
@@ -1083,12 +1288,12 @@ def build_violet_lobby(mats, col):
     # Side walls (West X=-11, East X=+11) & Back elevator bulkhead wall (Y=40.8) with twin elevator cutouts
     add_box("V_LobbyWallW", (0.4, 19.2, 5.1), loc=(-11.0, 31.6, 2.55), mat=mats["lobby_wall"], col=col, uv_scale=0.22)
     add_box("V_LobbyWallE", (0.4, 19.2, 5.1), loc=(11.0, 31.6, 2.55), mat=mats["lobby_wall"], col=col, uv_scale=0.22)
-    # Back wall segments around Left Elevator (X=-4.0..-2.0) and Right Elevator (X=+2.0..+4.0)
+    # Back wall segments around Left Broken Elevator (X=-4.0..-2.0) and Right Spacious Elevator (X=+2.3..+4.7)
     add_box("V_LobbyBack_L", (7.0, 0.5, 5.1), loc=(-7.5, 40.8, 2.55), mat=mats["walnut"], col=col, uv_scale=0.30)
-    add_box("V_LobbyBack_Mid", (4.0, 0.5, 5.1), loc=(0.0, 40.8, 2.55), mat=mats["walnut"], col=col, uv_scale=0.30)
-    add_box("V_LobbyBack_R", (7.0, 0.5, 5.1), loc=(7.5, 40.8, 2.55), mat=mats["walnut"], col=col, uv_scale=0.30)
-    for ex in (-3.0, 3.0):
-        add_box(f"V_LobbyElevHeader_{ex:.0f}", (2.2, 0.5, 2.3), loc=(ex, 40.8, 3.95), mat=mats["walnut"], col=col, uv_scale=0.30)
+    add_box("V_LobbyBack_Mid", (4.3, 0.5, 5.1), loc=(0.15, 40.8, 2.55), mat=mats["walnut"], col=col, uv_scale=0.30)
+    add_box("V_LobbyBack_R", (6.3, 0.5, 5.1), loc=(7.85, 40.8, 2.55), mat=mats["walnut"], col=col, uv_scale=0.30)
+    add_box("V_LobbyElevHeader_-3", (2.2, 0.5, 2.3), loc=(-3.0, 40.8, 3.95), mat=mats["walnut"], col=col, uv_scale=0.30)
+    add_box("V_LobbyElevHeader_3", (2.6, 0.5, 2.2), loc=(3.5, 40.8, 4.02), mat=mats["walnut"], col=col, uv_scale=0.30)
 
     # Tall lobby columns & dead ceiling troffers
     for cx in (-6.5, 6.5):
@@ -1156,20 +1361,18 @@ def build_violet_lobby(mats, col):
     add_cable("V_ShaftBrokenCable", [(-3.1, 42.3, 7.5), (-2.8, 42.0, 4.2), (-3.3, 41.8, 1.4), (-2.7, 42.2, -3.0)],
               radius=0.026, segs=6, steps=18, mat=mats["dark_metal"], col=col)
 
-    # Right Elevator (X = +3.0): FUNCTIONAL & POWERED — sliding doors + walk-in cab + keypad!
-    add_box("V_LobbyElevR_FrameL", (0.14, 0.54, 2.75), loc=(1.95, 40.8, 1.54), mat=mats["brass"], col=col)
-    add_box("V_LobbyElevR_FrameR", (0.14, 0.54, 2.75), loc=(4.05, 40.8, 1.54), mat=mats["brass"], col=col)
-    add_box("V_LobbyElevR_DoorL", (0.98, 0.08, 2.68), loc=(2.50, 40.98, 1.50), mat=mats["steel_brushed"], col=col)
-    add_box("V_LobbyElevR_DoorR", (0.98, 0.08, 2.68), loc=(3.50, 40.98, 1.50), mat=mats["steel_brushed"], col=col)
-    add_box("V_LobbyElevR_CallPad", (0.16, 0.04, 0.28), loc=(1.68, 40.52, 1.32), mat=mats["elev_keypad"], col=col, planar_uv='Y')
-    # Walk-in Elevator Cab (X: 1.85..4.15, Y: 41.1..43.5, Z: 0.16..2.86)
-    add_box("V_ElevCab_Floor", (2.3, 2.4, 0.14), loc=(3.0, 42.3, 0.10), mat=mats["lobby_floor"], col=col)
-    add_box("V_ElevCab_Ceiling", (2.3, 2.4, 0.14), loc=(3.0, 42.3, 2.92), mat=mats["steel_brushed"], col=col)
-    add_box("V_ElevCab_Light", (1.2, 1.2, 0.04), loc=(3.0, 42.3, 2.83), mat=mats["fluor_on"], col=col)
-    add_box("V_ElevCab_Back", (2.3, 0.14, 2.82), loc=(3.0, 43.45, 1.52), mat=mats["walnut"], col=col)
-    add_box("V_ElevCab_WallW", (0.14, 2.4, 2.82), loc=(1.88, 42.3, 1.52), mat=mats["brass"], col=col)
-    add_box("V_ElevCab_WallE", (0.14, 2.4, 2.82), loc=(4.12, 42.3, 1.52), mat=mats["brass"], col=col)
-    add_box("V_ElevCab_Keypad", (0.04, 0.24, 0.56), loc=(1.98, 41.55, 1.38), mat=mats["elev_keypad"], col=col, planar_uv='X')
+    # Right Elevator (X = +3.5): UNIFIED SPACIOUS 4.2m x 3.8m CAB + BRASS PORTAL + OBVIOUS WALL KEYPAD!
+    build_elevator_unit(
+        "V_LobbyElevR",
+        cx=3.5,
+        door_y=40.98,
+        cab_dir=1,
+        floor_z=0.16,
+        mats=mats,
+        col=col,
+        include_btn74_glow=False,
+        door_names=("V_LobbyElevR_DoorL", "V_LobbyElevR_DoorR"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1192,28 +1395,24 @@ def build_violet_floor114(mats, col):
     add_box("V_F114_WallW", (0.4, 22.0, 4.7), loc=(-12.0, 33.0, 2.30), mat=mats["lobby_wall"], col=col, uv_scale=0.22)
     add_box("V_F114_WallE", (0.4, 22.0, 4.7), loc=(12.0, 33.0, 2.30), mat=mats["lobby_wall"], col=col, uv_scale=0.22)
 
-    # Central Elevator Core Island (X: -5.0..+5.0, Y: 33.2..36.4) so you can walk cleanly around to North windows!
-    add_box("V_F114_CoreBack", (10.0, 0.4, 4.6), loc=(0.0, 36.4, 2.30), mat=mats["walnut"], col=col, uv_scale=0.25)
-    add_box("V_F114_CoreW", (0.4, 3.2, 4.6), loc=(-5.0, 34.8, 2.30), mat=mats["walnut"], col=col, uv_scale=0.25)
-    add_box("V_F114_CoreE", (0.4, 3.2, 4.6), loc=(5.0, 34.8, 2.30), mat=mats["walnut"], col=col, uv_scale=0.25)
-    add_box("V_F114_CoreFrontL", (3.8, 0.3, 4.6), loc=(-3.1, 33.2, 2.30), mat=mats["walnut"], col=col)
-    add_box("V_F114_CoreFrontMid", (3.2, 0.3, 4.6), loc=(0.4, 33.2, 2.30), mat=mats["walnut"], col=col)
-    add_box("V_F114_CoreFrontR", (1.2, 0.3, 4.6), loc=(4.4, 33.2, 2.30), mat=mats["walnut"], col=col)
-    add_box("V_F114_ElevHeader", (2.2, 0.3, 1.9), loc=(3.0, 33.2, 3.65), mat=mats["walnut"], col=col)
-    # Right functional elevator doors + glowing Floor 74 call button + WALK-IN CAB behind doors (Y: 33.4..35.8)
-    add_box("V_F114_ElevDoorL", (0.98, 0.08, 2.68), loc=(2.50, 33.32, 1.34), mat=mats["steel_brushed"], col=col)
-    add_box("V_F114_ElevDoorR", (0.98, 0.08, 2.68), loc=(3.50, 33.32, 1.34), mat=mats["steel_brushed"], col=col)
-    add_box("V_F114_CallPad", (0.18, 0.04, 0.34), loc=(1.68, 33.04, 1.32), mat=mats["elev_keypad"], col=col, planar_uv='Y')
-    # Distinct Floor 74 auto-activated glowing button!
-    add_box("V_F114_Btn74Glow", (0.07, 0.04, 0.07), loc=(1.68, 33.01, 1.30), mat=mats["btn_74_glow"], col=col)
-    # Walk-in Elevator Cab interior on Floor 114 (X: 1.85..4.15, Y: 33.4..35.8)
-    add_box("V_F114_CabFloor", (2.3, 2.4, 0.14), loc=(3.0, 34.6, -0.05), mat=mats["lobby_floor"], col=col)
-    add_box("V_F114_CabCeil", (2.3, 2.4, 0.14), loc=(3.0, 34.6, 2.78), mat=mats["steel_brushed"], col=col)
-    add_box("V_F114_CabLight", (1.2, 1.2, 0.04), loc=(3.0, 34.6, 2.69), mat=mats["fluor_on"], col=col)
-    add_box("V_F114_CabBack", (2.3, 0.14, 2.82), loc=(3.0, 35.75, 1.38), mat=mats["walnut"], col=col)
-    add_box("V_F114_CabWallW", (0.14, 2.4, 2.82), loc=(1.88, 34.6, 1.38), mat=mats["brass"], col=col)
-    add_box("V_F114_CabWallE", (0.14, 2.4, 2.82), loc=(4.12, 34.6, 1.38), mat=mats["brass"], col=col)
-    add_box("V_F114_CabKeypad", (0.04, 0.24, 0.56), loc=(1.98, 33.85, 1.35), mat=mats["elev_keypad"], col=col, planar_uv='X')
+    # Central Elevator Core Island (X: -5.4..+6.0, Y: 33.2..37.5) — spacious 4.2m x 3.8m cab + wide lounge walkways!
+    add_box("V_F114_CoreBack", (11.4, 0.4, 4.6), loc=(0.3, 37.5, 2.30), mat=mats["walnut"], col=col, uv_scale=0.25)
+    add_box("V_F114_CoreW", (0.4, 4.3, 4.6), loc=(-5.4, 35.35, 2.30), mat=mats["walnut"], col=col, uv_scale=0.25)
+    add_box("V_F114_CoreE", (0.4, 4.3, 4.6), loc=(6.0, 35.35, 2.30), mat=mats["walnut"], col=col, uv_scale=0.25)
+    add_box("V_F114_CoreFrontL", (7.7, 0.3, 4.6), loc=(-1.55, 33.2, 2.30), mat=mats["walnut"], col=col)
+    add_box("V_F114_CoreFrontR", (1.3, 0.3, 4.6), loc=(5.35, 33.2, 2.30), mat=mats["walnut"], col=col)
+    add_box("V_F114_ElevHeader", (2.6, 0.3, 1.9), loc=(3.5, 33.2, 3.68), mat=mats["walnut"], col=col)
+    build_elevator_unit(
+        "V_F114",
+        cx=3.5,
+        door_y=33.32,
+        cab_dir=1,
+        floor_z=0.0,
+        mats=mats,
+        col=col,
+        include_btn74_glow=True,
+        door_names=("V_F114_ElevDoorL", "V_F114_ElevDoorR"),
+    )
 
     # === DOMINANT 60"+ WIDE-SCREEN DEAD LCD TV WALL (directly in front of elevator!) ===
     add_box("V_F114_TVWall", (4.6, 0.38, 3.2), loc=(1.2, 27.6, 1.60), mat=mats["xea_stone"], col=col, uv_scale=0.30)
@@ -1375,26 +1574,28 @@ def build_violet_floor74(mats, col):
     # === AREA A: 1953 DOCTOR'S WAITING & RECEPTION AREA (X: -7..+7, Y: 20..30, Z: 0..3.4) ===
     add_box("V_F74_WaitFloor", (14.0, 10.0, 0.24), loc=(0.0, 25.0, -0.12), mat=mats["clinic_floor"], col=col, uv_scale=0.35)
     add_box("V_F74_WaitCeil", (14.0, 10.0, 0.24), loc=(0.0, 25.0, 3.52), mat=mats["clinic_wall"], col=col)
-    # South wall split cleanly around the Floor 74 functional elevator doorway (X: 2.0..4.0)
-    add_box("V_F74_WaitWallSL", (9.0, 0.35, 3.5), loc=(-2.5, 20.0, 1.75), mat=mats["clinic_wall"], col=col)
-    add_box("V_F74_WaitWallSR", (3.0, 0.35, 3.5), loc=(5.5, 20.0, 1.75), mat=mats["clinic_wall"], col=col)
-    add_box("V_F74_WaitWallSTop", (2.2, 0.35, 1.0), loc=(3.0, 20.0, 3.0), mat=mats["clinic_wall"], col=col)
+    # South wall split cleanly around the Floor 74 UNIFIED spacious elevator doorway (X: 2.3..4.7)
+    add_box("V_F74_WaitWallSL", (9.3, 0.35, 3.5), loc=(-2.35, 20.0, 1.75), mat=mats["clinic_wall"], col=col)
+    add_box("V_F74_WaitWallSR", (2.3, 0.35, 3.5), loc=(5.85, 20.0, 1.75), mat=mats["clinic_wall"], col=col)
+    add_box("V_F74_WaitWallSTop", (2.6, 0.35, 0.8), loc=(3.5, 20.0, 3.12), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_WaitWallW", (0.35, 10.0, 3.5), loc=(-7.0, 25.0, 1.75), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_WaitWallE", (0.35, 10.0, 3.5), loc=(7.0, 25.0, 1.75), mat=mats["clinic_wall"], col=col)
     # Partition wall at Y=30 with Dr. Borisizki's Doctor's Door opening at X=-0.85..+0.85
     add_box("V_F74_DivL", (6.15, 0.32, 3.5), loc=(-3.92, 30.0, 1.75), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_DivR", (6.15, 0.32, 3.5), loc=(3.92, 30.0, 1.75), mat=mats["clinic_wall"], col=col)
     add_box("V_F74_DivTop", (1.8, 0.32, 1.15), loc=(0.0, 30.0, 2.92), mat=mats["clinic_wall"], col=col)
-    # Elevator doors on South wall (X=+3.0, Y=20.05) + WALK-IN CAB behind doors (Y: 17.6..20.0)
-    add_box("V_F74_ElevDoorL", (0.98, 0.08, 2.52), loc=(2.52, 20.08, 1.26), mat=mats["steel_brushed"], col=col)
-    add_box("V_F74_ElevDoorR", (0.98, 0.08, 2.52), loc=(3.48, 20.08, 1.26), mat=mats["steel_brushed"], col=col)
-    add_box("V_F74_CabFloor", (2.3, 2.4, 0.14), loc=(3.0, 18.8, -0.05), mat=mats["lobby_floor"], col=col)
-    add_box("V_F74_CabCeil", (2.3, 2.4, 0.14), loc=(3.0, 18.8, 2.66), mat=mats["steel_brushed"], col=col)
-    add_box("V_F74_CabLight", (1.2, 1.2, 0.04), loc=(3.0, 18.8, 2.57), mat=mats["fluor_on"], col=col)
-    add_box("V_F74_CabBack", (2.3, 0.14, 2.70), loc=(3.0, 17.65, 1.32), mat=mats["walnut"], col=col)
-    add_box("V_F74_CabWallW", (0.14, 2.4, 2.70), loc=(1.88, 18.8, 1.32), mat=mats["brass"], col=col)
-    add_box("V_F74_CabWallE", (0.14, 2.4, 2.70), loc=(4.12, 18.8, 1.32), mat=mats["brass"], col=col)
-    add_box("V_F74_CabKeypad", (0.04, 0.24, 0.56), loc=(1.98, 19.55, 1.32), mat=mats["elev_keypad"], col=col, planar_uv='X')
+    # Unified spacious elevator on Floor 74 — IDENTICAL brass portal, doors, cab & OBVIOUS wall keypad!
+    build_elevator_unit(
+        "V_F74",
+        cx=3.5,
+        door_y=20.02,
+        cab_dir=-1,
+        floor_z=0.0,
+        mats=mats,
+        col=col,
+        include_btn74_glow=False,
+        door_names=("V_F74_ElevDoorL", "V_F74_ElevDoorR"),
+    )
     # Overhead fluorescent tubes
     for fx in (-3.2, 3.2):
         add_box(f"V_F74_WaitFluor_{fx:.1f}", (1.8, 0.38, 0.08), loc=(fx, 25.0, 3.36), mat=mats["fluor_on"], col=col)
@@ -1430,12 +1631,38 @@ def build_violet_floor74(mats, col):
     add_box("V_F74_LordsTearsBinder", (0.30, 0.36, 0.065), loc=(3.10, 27.62, 1.055), rot=(0, 0, 0.12),
             mat=mats["binder_tears"], col=col, bevel=0.01, planar_uv='Z')
 
-    # Doctor's Office Door sketched with 'Dr. Borisizki, Blessed Purificationist' & Crucifix + brass lever handle & frame
+    # Doctor's Office Door — PROPERLY HINGED at left edge (-0.81, 30.0, 1.19) with parented front & back brass handles!
     add_box("V_F74_DoctorDoorFrameL", (0.10, 0.38, 2.46), loc=(-0.86, 30.0, 1.23), mat=mats["walnut"], col=col)
     add_box("V_F74_DoctorDoorFrameR", (0.10, 0.38, 2.46), loc=(0.86, 30.0, 1.23), mat=mats["walnut"], col=col)
     add_box("V_F74_DoctorDoorFrameT", (1.82, 0.38, 0.10), loc=(0.0, 30.0, 2.44), mat=mats["walnut"], col=col)
-    add_box("V_F74_DoctorDoor", (1.62, 0.08, 2.38), loc=(0.0, 30.0, 1.19), mat=mats["borisizki_door"], col=col, planar_uv='Y')
-    add_box("V_F74_DoctorDoorHandle", (0.14, 0.08, 0.04), loc=(0.62, 29.93, 1.04), mat=mats["brass"], col=col)
+    bm_doc = bmesh.new()
+    bmesh.ops.create_cube(bm_doc, size=1.0)
+    bmesh.ops.scale(bm_doc, vec=Vector((1.62, 0.08, 2.38)), verts=bm_doc.verts)
+    bmesh.ops.translate(bm_doc, verts=bm_doc.verts, vec=Vector((0.81, 0.0, 0.0)))
+    doc_door = create_mesh_obj("V_F74_DoctorDoor", bm_doc, mats["borisizki_door"], col, loc=(-0.81, 30.0, 1.19), auto_uv=False)
+    # Crisp planar UV on the Y faces so 'DR. BORISIZKI / BLESSED PURIFICATIONIST' reads cleanly!
+    bm_uv = bmesh.new()
+    bm_uv.from_mesh(doc_door.data)
+    uv_layer = bm_uv.loops.layers.uv.verify()
+    for face in bm_uv.faces:
+        for loop in face.loops:
+            v = loop.vert.co
+            u = v.x / 1.62
+            vv = (v.z + 1.19) / 2.38
+            loop[uv_layer].uv = (u, vv)
+    bm_uv.to_mesh(doc_door.data)
+    bm_uv.free()
+    bpy.context.view_layer.update()
+    # Parent both front and back brass lever handles + lock plate onto the hinged door so they swing together!
+    for h_name, h_sz, h_loc in [
+        ("V_F74_DoctorDoorPlateF", (0.07, 0.02, 0.22), (0.62, 29.95, 1.04)),
+        ("V_F74_DoctorDoorHandleF", (0.14, 0.06, 0.035), (0.58, 29.91, 1.04)),
+        ("V_F74_DoctorDoorPlateB", (0.07, 0.02, 0.22), (0.62, 30.05, 1.04)),
+        ("V_F74_DoctorDoorHandleB", (0.14, 0.06, 0.035), (0.58, 30.09, 1.04)),
+    ]:
+        h_obj = add_box(h_name, h_sz, loc=h_loc, mat=mats["brass"], col=col)
+        h_obj.parent = doc_door
+        h_obj.matrix_parent_inverse = doc_door.matrix_world.inverted()
     # Dark wood baseboards along waiting room walls
     add_box("V_F74_BaseboardW", (0.06, 10.0, 0.16), loc=(-6.80, 25.0, 0.08), mat=mats["walnut"], col=col)
     add_box("V_F74_BaseboardE", (0.06, 10.0, 0.16), loc=(6.80, 25.0, 0.08), mat=mats["walnut"], col=col)
@@ -1454,21 +1681,105 @@ def build_violet_floor74(mats, col):
         add_box(f"V_F74_CorWallN_{sx:.1f}", (0.24, 6.9, 3.5), loc=(sx, 40.55, 1.75), mat=mats["white_wall"], col=col)
         add_box(f"V_F74_CorTop_{sx:.1f}", (0.24, 1.6, 1.15), loc=(sx, 36.3, 2.92), mat=mats["white_wall"], col=col)
 
-    # Two Typical Doctor's Examination Rooms (all medicine cabinets EMPTY!)
+    # === TWO RICHLY DETAILED CLINICAL EXAMINATION ROOMS (WEST: PURIFICATION PREP, EAST: DR. BORISIZKI'S STUDY) ===
     for sgn, rtag in ((-1, "W"), (1, "E")):
         rx = sgn * 4.5
-        # Exam table
-        add_box(f"V_F74_ExamBase_{rtag}", (0.88, 1.85, 0.72), loc=(rx, 37.0, 0.36), mat=mats["white_wall"], col=col)
-        add_box(f"V_F74_ExamPad_{rtag}", (0.94, 1.94, 0.14), loc=(rx, 37.0, 0.78), mat=mats["exam_vinyl"], col=col, bevel=0.03)
-        # Doctor stool + stainless instrument tray
-        add_cyl(f"V_F74_Stool_{rtag}", 0.20, 0.20, 0.06, segs=10, loc=(rx - sgn * 1.1, 35.8, 0.52), mat=mats["exam_vinyl"], col=col)
-        add_cyl(f"V_F74_StoolLeg_{rtag}", 0.03, 0.18, 0.50, segs=8, loc=(rx - sgn * 1.1, 35.8, 0.25), mat=mats["steel_brushed"], col=col)
+        # Exam table with crisp paper drape & headrest pillow
+        add_box(f"V_F74_ExamBase_{rtag}", (0.88, 1.90, 0.72), loc=(rx, 37.0, 0.36), mat=mats["white_wall"], col=col)
+        add_box(f"V_F74_ExamDrawers_{rtag}", (0.90, 0.72, 0.50), loc=(rx, 37.0, 0.36), mat=mats["steel_brushed"], col=col)
+        add_box(f"V_F74_ExamPad_{rtag}", (0.94, 1.98, 0.14), loc=(rx, 37.0, 0.78), mat=mats["exam_vinyl"], col=col, bevel=0.03)
+        add_box(f"V_F74_ExamPaper_{rtag}", (0.76, 1.65, 0.015), loc=(rx, 37.0, 0.858), mat=mats["paper"], col=col)
+        add_box(f"V_F74_ExamPillow_{rtag}", (0.48, 0.30, 0.10), loc=(rx, 37.75, 0.90), mat=mats["white_wall"], col=col, bevel=0.03)
+
+        # Proper 4-Spoke Chrome Rolling Doctor Stool (NO cone leg!)
+        sx_st = rx - sgn * 1.15
+        sy_st = 35.6
+        if rtag == "W":
+            add_cyl(f"V_F74_StoolSeat_{rtag}", 0.19, 0.19, 0.07, segs=12, loc=(sx_st, sy_st, 0.54), mat=mats["exam_vinyl"], col=col)
+            add_cyl(f"V_F74_StoolPost_{rtag}", 0.026, 0.026, 0.44, segs=8, loc=(sx_st, sy_st, 0.30), mat=mats["steel_brushed"], col=col)
+            for sp_a in (0.0, math.pi * 0.5):
+                add_box(f"V_F74_StoolBase_{rtag}_{sp_a:.1f}", (0.44, 0.032, 0.032), loc=(sx_st, sy_st, 0.07),
+                        rot=(0, 0, sp_a), mat=mats["steel_brushed"], col=col)
+        else:
+            # Overturned stool in East room (signs of struggle / haste!)
+            add_cyl(f"V_F74_StoolSeat_{rtag}", 0.19, 0.19, 0.07, segs=12, loc=(sx_st + 0.15, sy_st - 0.1, 0.20),
+                    rot=(1.42, 0.25, 0.4), mat=mats["exam_vinyl"], col=col)
+            add_cyl(f"V_F74_StoolPost_{rtag}", 0.026, 0.026, 0.44, segs=8, loc=(sx_st - 0.05, sy_st - 0.22, 0.16),
+                    rot=(1.42, 0.25, 0.4), mat=mats["steel_brushed"], col=col)
+
+        # Proper Cylindrical Stainless-Steel Step-On Clinic Trash Can (cylinder + lid + foot pedal, NOT a cone!)
+        tx_bin = sgn * 6.32
+        ty_bin = 37.8
+        add_cyl(f"V_F74_TrashCan_{rtag}", 0.18, 0.17, 0.48, segs=14, loc=(tx_bin, ty_bin, 0.24), mat=mats["steel_brushed"], col=col)
+        add_cyl(f"V_F74_TrashLid_{rtag}", 0.19, 0.185, 0.04, segs=14, loc=(tx_bin, ty_bin, 0.50),
+                rot=(0.0, sgn * (0.28 if rtag == "E" else 0.0), 0.0), mat=mats["steel_brushed"], col=col)
+        add_box(f"V_F74_TrashPedal_{rtag}", (0.10, 0.09, 0.025), loc=(tx_bin - sgn * 0.20, ty_bin, 0.04), mat=mats["dark_metal"], col=col)
+
+        # Overhead Privacy Curtain Track & Half-Drawn Clinical Curtain
+        add_cyl(f"V_F74_CurtainRail_{rtag}", 0.015, 0.015, 3.6, segs=6, loc=(rx, 39.2, 2.75),
+                rot=(0, math.pi * 0.5, 0), mat=mats["steel_brushed"], col=col)
+        add_box(f"V_F74_Curtain_{rtag}", (1.55, 0.04, 2.25), loc=(rx + sgn * 0.85, 39.2, 1.62), mat=mats["curtain_cloth"], col=col)
+
         # Open EMPTY Wall Medicine Cabinet!
         mx = sgn * 6.65
-        add_box(f"V_F74_MedCab_{rtag}", (0.34, 1.15, 0.92), loc=(mx, 39.5, 1.55), mat=mats["steel_brushed"], col=col)
-        add_box(f"V_F74_MedCabVoid_{rtag}", (0.26, 1.02, 0.80), loc=(mx - sgn * 0.06, 39.5, 1.55), mat=mats["dark_metal"], col=col)
-        # Open cabinet door swung wide showing empty shelves
-        add_box(f"V_F74_MedCabDoor_{rtag}", (0.04, 0.52, 0.88), loc=(mx - sgn * 0.32, 38.92, 1.55), rot=(0, 0, sgn * 1.15), mat=mats["white_wall"], col=col)
+        add_box(f"V_F74_MedCab_{rtag}", (0.34, 1.15, 0.92), loc=(mx, 39.8, 1.55), mat=mats["steel_brushed"], col=col)
+        add_box(f"V_F74_MedCabVoid_{rtag}", (0.26, 1.02, 0.80), loc=(mx - sgn * 0.06, 39.8, 1.55), mat=mats["dark_metal"], col=col)
+        add_box(f"V_F74_MedCabDoor_{rtag}", (0.04, 0.52, 0.88), loc=(mx - sgn * 0.32, 39.22, 1.55), rot=(0, 0, sgn * 1.15), mat=mats["white_wall"], col=col)
+
+    # --- WEST EXAM ROOM 01 SPECIFIC PROPS: X-Ray Lightbox, Amber IV Stand, Medical Cart & Scrub Sink ---
+    # 1. Glowing Wall-Mounted X-Ray Lightbox (dissolving half-torso radiographs!)
+    add_box("V_F74_XrayHousing", (0.14, 1.52, 0.82), loc=(-6.76, 36.2, 1.65), mat=mats["dark_metal"], col=col, bevel=0.015)
+    add_box("V_F74_XrayScreen", (0.03, 1.40, 0.70), loc=(-6.68, 36.2, 1.65), rot=(0, 0, math.pi), mat=mats["xray_panel"], col=col, planar_uv='X')
+    # 2. Chrome IV Drip Stand w/ Amber Lord's Tears Bag beside West Exam Table
+    add_cyl("V_F74_IVPole", 0.018, 0.018, 1.95, segs=8, loc=(-3.65, 38.25, 0.98), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_IVBaseA", (0.48, 0.035, 0.035), loc=(-3.65, 38.25, 0.05), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_IVBaseB", (0.035, 0.48, 0.035), loc=(-3.65, 38.25, 0.05), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_IVBag", (0.14, 0.06, 0.24), loc=(-3.80, 38.25, 1.72), mat=mats["amber_tears"], col=col, bevel=0.02)
+    add_cable("V_F74_IVTube", [(-3.80, 38.25, 1.60), (-4.05, 38.0, 1.18), (-4.25, 37.65, 0.88)],
+              radius=0.010, segs=6, steps=10, mat=mats["mask_dark"], col=col)
+    # 3. Rolling Stainless Medical Cart w/ Amber Specimen Vials & Steel Tray
+    add_box("V_F74_MedCartTop", (0.90, 0.56, 0.04), loc=(-5.4, 33.4, 0.84), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_MedCartShelf", (0.86, 0.52, 0.03), loc=(-5.4, 33.4, 0.36), mat=mats["steel_brushed"], col=col)
+    for lx in (-0.40, 0.40):
+        for ly in (-0.23, 0.23):
+            add_cyl(f"V_F74_CartLeg_{lx:.1f}_{ly:.1f}", 0.016, 0.016, 0.84, segs=6,
+                    loc=(-5.4 + lx, 33.4 + ly, 0.42), mat=mats["steel_brushed"], col=col)
+    for vi in range(4):
+        add_cyl(f"V_F74_CartVial_{vi}", 0.028, 0.028, 0.14, segs=8, loc=(-5.68 + vi * 0.11, 33.42, 0.93), mat=mats["amber_tears"], col=col)
+    add_box("V_F74_CartClipboard", (0.26, 0.34, 0.02), loc=(-5.10, 33.36, 0.875), rot=(0, 0, 0.22), mat=mats["walnut"], col=col)
+    add_box("V_F74_CartPaper", (0.22, 0.29, 0.01), loc=(-5.10, 33.36, 0.89), rot=(0, 0, 0.22), mat=mats["paper"], col=col)
+    # 4. Clinical Scrub Sink & Wall Mirror on North Wall of West Room
+    add_box("V_F74_SinkCab", (1.25, 0.58, 0.86), loc=(-4.5, 43.35, 0.43), mat=mats["white_wall"], col=col)
+    add_box("V_F74_SinkBasin", (0.72, 0.42, 0.06), loc=(-4.5, 43.35, 0.88), mat=mats["steel_brushed"], col=col)
+    add_cyl("V_F74_SinkFaucet", 0.02, 0.02, 0.24, segs=6, loc=(-4.5, 43.55, 1.00), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_SinkMirror", (0.95, 0.04, 0.72), loc=(-4.5, 43.72, 1.62), mat=mats["car_clean_glass"], col=col)
+
+    # --- EAST EXAM ROOM 02 SPECIFIC PROPS: Dr. Borisizki's Study Desk, Reel-to-Reel Tape Recorder, Specimen Cabinet & Anatomy Chart ---
+    # 1. Dr. Borisizki's Private Desk (South-East corner, X=+5.3, Y=33.0) + Vintage Reel-to-Reel Tape Recorder!
+    add_box("V_F74_StudyDesk", (1.55, 0.82, 0.78), loc=(5.3, 33.0, 0.39), mat=mats["walnut"], col=col, bevel=0.02)
+    add_box("V_F74_StudyDeskTop", (1.64, 0.90, 0.05), loc=(5.3, 33.0, 0.805), mat=mats["walnut"], col=col)
+    # 1953 Reel-to-Reel Clinical Dictation Tape Recorder
+    add_box("V_F74_TapeBody", (0.48, 0.34, 0.14), loc=(5.2, 33.05, 0.90), mat=mats["dark_metal"], col=col, bevel=0.012)
+    add_cyl("V_F74_TapeReelL", 0.095, 0.095, 0.025, segs=12, loc=(5.07, 33.08, 0.985), mat=mats["steel_brushed"], col=col)
+    add_cyl("V_F74_TapeReelR", 0.095, 0.095, 0.025, segs=12, loc=(5.33, 33.08, 0.985), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_TapeLED", (0.03, 0.03, 0.025), loc=(5.38, 32.92, 0.96), mat=mats["red_led"], col=col)
+    # Warm Brass Banker's Desk Lamp
+    add_cyl("V_F74_LampBase", 0.09, 0.10, 0.04, segs=10, loc=(5.85, 33.15, 0.85), mat=mats["brass"], col=col)
+    add_cyl("V_F74_LampStem", 0.015, 0.015, 0.36, segs=6, loc=(5.85, 33.15, 1.03), mat=mats["brass"], col=col)
+    add_box("V_F74_LampShade", (0.24, 0.14, 0.09), loc=(5.80, 33.10, 1.22), rot=(0.25, 0, -0.3), mat=mats["exam_vinyl"], col=col, bevel=0.02)
+    # 2. Tall Glass-Front Steel Specimen Cabinet on North Wall stocked with Glowing Amber Tears Jars!
+    add_box("V_F74_SpecCab", (1.65, 0.56, 2.15), loc=(4.6, 43.35, 1.075), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_SpecVoid", (1.48, 0.44, 1.88), loc=(4.6, 43.26, 1.10), mat=mats["dark_metal"], col=col)
+    for sy_sh in (0.65, 1.18, 1.68):
+        add_box(f"V_F74_SpecShelf_{sy_sh:.2f}", (1.44, 0.42, 0.03), loc=(4.6, 43.28, sy_sh), mat=mats["steel_brushed"], col=col)
+        for ji in range(3):
+            add_cyl(f"V_F74_SpecJar_{sy_sh:.2f}_{ji}", 0.075, 0.075, 0.24, segs=10,
+                    loc=(4.12 + ji * 0.46, 43.28, sy_sh + 0.14), mat=mats["amber_tears"], col=col)
+    add_box("V_F74_SpecGlass", (1.50, 0.03, 1.90), loc=(4.6, 43.05, 1.10), mat=mats["capsule_glass"], col=col)
+    # 3. Wall 'STAGE II BLESSED PURIFICATION' Anatomy Chart on East Wall
+    add_box("V_F74_AnatomyPoster", (0.03, 0.92, 1.32), loc=(6.76, 36.2, 1.65), mat=mats["anatomy_poster"], col=col, planar_uv='X')
+    # 4. Eerie dark amber-brown hand-drag smear on East Exam Table vinyl
+    add_box("V_F74_ExamSmear", (0.42, 0.65, 0.012), loc=(4.45, 36.65, 0.868), rot=(0, 0, 0.35), mat=mats["brown_matter"], col=col)
 
     # Key-Coded Security Door at end of hallway (Y = 44.0) + Escort's C4 Breach Charge!
     add_box("V_F74_EndWallL", (5.1, 0.45, 3.5), loc=(-4.45, 44.0, 1.75), mat=mats["white_wall"], col=col)

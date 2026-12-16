@@ -3,6 +3,7 @@ import { AudioEngine } from '../engine/audio';
 import { HorrorAudio } from '../engine/horrorAudio';
 import { RadioVoiceEngine } from '../engine/radioVoice';
 import { setPusher } from '../engine/worldFx';
+import type { DirectorHauntKind } from '../net/protocol';
 import { SoloWatcher } from './watchers';
 
 export interface DirectorFrame {
@@ -25,7 +26,7 @@ export interface DirectorFx {
   shake: (n: number) => void;
   blackout: (sec: number) => void;
   setLantern: (on: boolean) => void;
-  onRequestBehindScare?: () => void;
+  onRequestHaunt?: (kind: DirectorHauntKind) => void;
 }
 
 type Beat =
@@ -63,12 +64,12 @@ const RULES: BeatRule[] = [
   { beat: 'hum', at: 0.42, cost: 0.14, every: 105, when: () => true },
   { beat: 'ghost_hint', at: 0.46, cost: 0.18, every: 110, when: (f) => !f.area.startsWith('blue') },
   { beat: 'breath', at: 0.52, cost: 0.20, every: 74, when: (f) => !f.moving },
-  { beat: 'silence', at: 0.56, cost: 0.16, every: 190, when: () => true },
-  { beat: 'lantern', at: 0.58, cost: 0.24, every: 118, when: (f) => f.lanternOn },
-  { beat: 'peripheral_peek', at: 0.60, cost: 0.26, every: 88, when: (f) => f.moving },
-  { beat: 'vacuum', at: 0.64, cost: 0.20, every: 220, when: () => true },
-  { beat: 'order', at: 0.66, cost: 0.36, every: 138, when: (f) => !f.sprinting },
-  { beat: 'behind', at: 0.86, cost: 0.82, every: 360, when: (f) => f.moving },
+  { beat: 'silence', at: 0.62, cost: 0.28, every: 340, when: () => true },
+  { beat: 'lantern', at: 0.58, cost: 0.24, every: 130, when: (f) => f.lanternOn },
+  { beat: 'peripheral_peek', at: 0.60, cost: 0.26, every: 96, when: (f) => f.moving },
+  { beat: 'vacuum', at: 0.68, cost: 0.30, every: 380, when: () => true },
+  { beat: 'order', at: 0.78, cost: 0.68, every: 420, when: (f) => !f.sprinting },
+  { beat: 'behind', at: 0.88, cost: 0.86, every: 480, when: (f) => f.moving },
 ];
 
 type Order = 'ghost_lantern' | 'ghost_stop' | 'ghost_behind' | 'ghost_slow';
@@ -93,6 +94,10 @@ export class HorrorDirector {
   private clock = 0;
   private levelAge = 0;
   private behindCountThisLevel = 0;
+  private orderCountThisLevel = 0;
+  private silenceCountThisLevel = 0;
+  private totalBehindSession = 0;
+  private totalOrderSession = 0;
   private gap = 14;
   private figure = new SoloWatcher('man', 0.38);
   private figureMode: 'none' | 'far' | 'peek' | 'behind' | 'caught' = 'none';
@@ -144,6 +149,8 @@ export class HorrorDirector {
       this.gap = this.root === 'blue' ? 20 : 14;
       this.levelAge = 0;
       this.behindCountThisLevel = 0;
+      this.orderCountThisLevel = 0;
+      this.silenceCountThisLevel = 0;
     } else {
       this.gap = Math.max(this.gap, 5);
     }
@@ -225,7 +232,9 @@ export class HorrorDirector {
       (r) =>
         this.tension >= r.at &&
         this.clock - (this.last.get(r.beat) ?? -999) > r.every &&
-        (r.beat !== 'behind' || (this.levelAge >= 95 && this.behindCountThisLevel < 2)) &&
+        (r.beat !== 'behind' || (this.levelAge >= 140 && this.behindCountThisLevel < 1 && this.totalBehindSession < 2)) &&
+        (r.beat !== 'order' || (this.levelAge >= 120 && this.orderCountThisLevel < 1 && this.totalOrderSession < 2)) &&
+        ((r.beat !== 'silence' && r.beat !== 'vacuum') || (this.levelAge >= 90 && this.silenceCountThisLevel < 1)) &&
         r.when(f)
     );
     if (open.length === 0) {
@@ -246,8 +255,9 @@ export class HorrorDirector {
 
   private weight(r: BeatRule): number {
     const waitFactor = Math.min(2.0, (this.clock - (this.last.get(r.beat) ?? -120)) / r.every);
-    // Do NOT artificially force 'behind' to rank #1 every time it unlocks; keep sudden-silence scares seldom!
-    if (r.beat === 'behind') return waitFactor * 0.55 + 0.45;
+    // Keep signature scares (mimic 'order', 'behind', 'silence', 'vacuum') low-priority & seldom!
+    if (r.beat === 'behind' || r.beat === 'order') return waitFactor * 0.45 + 0.35;
+    if (r.beat === 'silence' || r.beat === 'vacuum') return waitFactor * 0.65 + 0.45;
     return waitFactor + r.at * 1.15 + r.cost * 0.55;
   }
 
@@ -335,14 +345,36 @@ export class HorrorDirector {
       case 'whisper':
         void this.horror.reversed('sfx_whisper', { volume: 0.56, rate: 0.76, pos: this.offset(-1.4, side * 0.9) });
         return true;
-      case 'silence':
+      case 'silence': {
+        if (Math.random() > 0.42) {
+          this.last.set('silence', this.clock - 240);
+          return false;
+        }
+        if (f.online) {
+          this.last.set('silence', this.clock - 260);
+          this.fx.onRequestHaunt?.('silence');
+          return false;
+        }
+        this.silenceCountThisLevel++;
         this.horror.holdBreath(5.5);
         this.dread = Math.max(this.dread, 0.48);
         return true;
-      case 'vacuum':
+      }
+      case 'vacuum': {
+        if (Math.random() > 0.42) {
+          this.last.set('vacuum', this.clock - 260);
+          return false;
+        }
+        if (f.online) {
+          this.last.set('vacuum', this.clock - 280);
+          this.fx.onRequestHaunt?.('silence');
+          return false;
+        }
+        this.silenceCountThisLevel++;
         this.horror.vacuumDrop(0.85);
         this.dread = Math.max(this.dread, 0.58);
         return true;
+      }
       case 'ghost_hint': {
         const pool =
           this.root === 'green'
@@ -363,48 +395,89 @@ export class HorrorDirector {
         this.audio.playOneShot('sfx_switch', { volume: 0.34, rate: 0.78 });
         this.lampTimer = 1.35 + Math.random() * 1.1;
         this.dread = Math.max(this.dread, 0.56);
-        if (!f.online && this.levelAge >= 95 && this.behindCountThisLevel < 1 && this.tension > 0.88 && Math.random() < 0.22) {
+        if (!f.online && this.levelAge >= 140 && this.behindCountThisLevel < 1 && this.totalBehindSession < 2 && this.tension > 0.90 && Math.random() < 0.16) {
           this.placeAhead(f, 3.2, 'behind');
         }
         return true;
       case 'behind': {
         // Seldom trigger gate so the sudden-silence + watcher jumpscare stays genuinely unsettling
-        if (Math.random() > 0.42) {
-          this.last.set('behind', this.clock - 260);
+        if (Math.random() > 0.34) {
+          this.last.set('behind', this.clock - 360);
           return false;
         }
         // In multiplayer, ask the host to grant the scare to strictly ONE player at a time
         if (f.online) {
-          this.last.set('behind', this.clock - 280);
-          this.fx.onRequestBehindScare?.();
+          this.last.set('behind', this.clock - 380);
+          this.fx.onRequestHaunt?.('behind');
           return false;
         }
         return this.executeBehind(f, side);
       }
       case 'order': {
-        const id = this.orders[(this.obeyed + this.refused) % this.orders.length];
-        if ((id === 'ghost_lantern' && !f.lanternOn) || ((id === 'ghost_stop' || id === 'ghost_slow') && !f.moving)) {
-          this.orders.push(this.orders.shift()!);
+        // Seldom trigger gate so the mimic voice ("Look behind you" / not said by Control) stays chilling & rare!
+        if (Math.random() > 0.34) {
+          this.last.set('order', this.clock - 320);
           return false;
         }
-        this.voice.line(id);
-        this.order = { id, age: 0, yaw: Math.atan2(this.camDir.x, this.camDir.z), lantern: f.lanternOn };
-        this.dread = Math.max(this.dread, 0.36);
-        return true;
+        // In multiplayer, ask the host to grant the mimic voice order to strictly ONE player at a time!
+        if (f.online) {
+          this.last.set('order', this.clock - 340);
+          this.fx.onRequestHaunt?.('order');
+          return false;
+        }
+        return this.executeOrder(f);
       }
     }
   }
 
   /** Triggered exclusively on the single host-selected target player in multiplayer. */
-  public triggerBehindFromHost(f: DirectorFrame): boolean {
-    if (f.hush || this.figureMode !== 'none') return false;
+  public triggerHauntFromHost(kind: DirectorHauntKind, f: DirectorFrame): boolean {
+    if (f.hush || this.voice.busy) return false;
     f.camera.getWorldPosition(this.camPos);
     f.camera.getWorldDirection(this.camDir);
+    if (kind === 'order') {
+      if (this.order || this.orderCountThisLevel >= 1 || this.totalOrderSession >= 2) return false;
+      if (!this.executeOrder(f)) return false;
+      this.last.set('order', this.clock);
+      this.tension = Math.max(0, this.tension - 0.68);
+      this.gap = Math.max(this.gap, 28 + Math.random() * 14);
+      return true;
+    }
+    if (kind === 'silence') {
+      if (this.silenceCountThisLevel >= 1) return false;
+      this.silenceCountThisLevel++;
+      if (Math.random() < 0.5) {
+        this.horror.holdBreath(5.5);
+        this.last.set('silence', this.clock);
+      } else {
+        this.horror.vacuumDrop(0.85);
+        this.last.set('vacuum', this.clock);
+      }
+      this.dread = Math.max(this.dread, 0.52);
+      this.tension = Math.max(0, this.tension - 0.30);
+      this.gap = Math.max(this.gap, 24 + Math.random() * 12);
+      return true;
+    }
+    if (this.figureMode !== 'none' || this.behindCountThisLevel >= 1 || this.totalBehindSession >= 2) return false;
     const side = Math.random() < 0.5 ? -1 : 1;
     if (!this.executeBehind(f, side)) return false;
     this.last.set('behind', this.clock);
-    this.tension = Math.max(0, this.tension - 0.82);
-    this.gap = Math.max(this.gap, 26 + Math.random() * 14);
+    this.tension = Math.max(0, this.tension - 0.86);
+    this.gap = Math.max(this.gap, 30 + Math.random() * 14);
+    return true;
+  }
+
+  private executeOrder(f: DirectorFrame): boolean {
+    const id = this.orders[(this.obeyed + this.refused) % this.orders.length];
+    if ((id === 'ghost_lantern' && !f.lanternOn) || ((id === 'ghost_stop' || id === 'ghost_slow') && !f.moving)) {
+      this.orders.push(this.orders.shift()!);
+      return false;
+    }
+    this.orderCountThisLevel++;
+    this.totalOrderSession++;
+    this.voice.line(id);
+    this.order = { id, age: 0, yaw: Math.atan2(this.camDir.x, this.camDir.z), lantern: f.lanternOn };
+    this.dread = Math.max(this.dread, 0.36);
     return true;
   }
 
@@ -420,6 +493,7 @@ export class HorrorDirector {
     this.figureMode = 'behind';
     this.figureAge = 0;
     this.behindCountThisLevel++;
+    this.totalBehindSession++;
     this.horror.holdBreath(5.8);
     this.schedule(1100, () => {
       if (this.figureMode === 'behind') this.horror.breath(side * 0.4, 0.9);

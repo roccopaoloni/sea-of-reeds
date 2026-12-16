@@ -346,81 +346,139 @@ export class WetFeet {
   }
 }
 
-/** Seconds the ride down from 74 takes, with its stop. */
-export const THIRTEEN_RIDE = 14.2;
+/** Seconds the ride down from 74 takes, with its terrifying 13th-floor halt. */
+export const THIRTEEN_RIDE = 16.5;
 
 /**
- * The ride down in Violet. There is no thirteenth floor, and the lift stops at it. The doors open on nothing,
- * with somebody standing in it, and shut again. Then there is one more of you than there was.
+ * The ride down in Violet. There is no thirteenth floor, and the lift violently halts at it anyway.
+ * The cab lights snap dead into flickering crimson emergency lighting; the doors shudder wide open
+ * onto an impossible pitch-black corridor where a pale monochrome Watcher stands staring straight in,
+ * then steps silently closer before the lights cut black—and when the doors slam shut, she is INSIDE
+ * the elevator beside you, facing forward like one of the passengers before snapping her head toward you.
  */
 export class ThirteenthFloor {
-  private figure = new SoloWatcher('woman', 0.4);
+  private figure = new SoloWatcher('woman', 0.56);
   private dark: THREE.Mesh;
+  private hallLight = new THREE.PointLight(0xd0dcff, 0, 12, 1.4);
 
   constructor(private kit: SetPieceKit) {
-    this.dark = new THREE.Mesh(new THREE.BoxGeometry(2.6, 3.4, 2.2), new THREE.MeshBasicMaterial({ color: 0x010101, side: THREE.BackSide, fog: false }));
+    // Wide, deep pitch-black void corridor that completely swallows Floor 74 outside the open doors!
+    this.dark = new THREE.Mesh(
+      new THREE.BoxGeometry(9.5, 4.6, 11.0),
+      new THREE.MeshBasicMaterial({ color: 0x010102, side: THREE.BackSide, fog: false })
+    );
   }
 
   public reset(): void {
     this.figure.group.removeFromParent();
     this.dark.removeFromParent();
+    this.hallLight.removeFromParent();
+    this.hallLight.intensity = 0;
   }
 
-  /** Returns the number to show. `t` is seconds since the lift began to move. */
+  /** Returns the floor number to display (flashes 13 during the stop). `t` is seconds since descent began. */
   public update(t: number, dt: number, elapsed: number, w: VioletTestWorld, cam: THREE.Camera): number {
     const k = this.kit;
     const past = (a: number): boolean => t - dt < a && t >= a;
     const cab = w.getElevatorCabInfo(74);
-    const out = Math.sign(cab.doorZ - cab.centerZ);
+    const out = Math.sign(cab.doorZ - cab.centerZ); // -1 on Floor 74 (doors open toward -Z)
     const g = this.figure.group;
     this.figure.update(elapsed);
 
-    if (past(3.2)) {
-      k.dark(0.22);
-      k.shake(0.03);
-      k.audio.playOneShot('sfx_slam', { volume: 0.7, rate: 0.6, lowpassHz: 900, maxDuration: 0.6 });
+    // 1. Violent emergency-brake halt at Floor 13 — cab lights die into flickering emergency crimson!
+    if (past(2.8)) {
+      k.dark(0.32);
+      k.shake(0.052);
+      k.glitch(0.55);
+      k.audio.playOneShot('sfx_slam', { volume: 0.92, rate: 0.52, lowpassHz: 820, maxDuration: 0.75 });
       k.audio.playElevatorCue('missing_floor_drag');
       k.voice.clear();
-      this.dark.position.set(cab.centerX, cab.floorY + 1.73, cab.doorZ + out * 1.24);
-      g.position.set(cab.centerX + 0.06, cab.floorY, cab.doorZ + out * 1.05);
-      this.figure.material.uniforms.uExposure.value = 0.2;
-      (this.figure.material.uniforms.uKey.value as THREE.Vector3).set(0.8, 0.55, -out * 0.5);
-      this.figure.face(cam.position, 0);
-      w.scene.add(this.dark, g);
+      w.setElevatorCabLight(74, 'emergency');
+
+      // Seal the outside doorway with the abyssal pitch-black 13th-floor void corridor
+      this.dark.position.set(cab.centerX, cab.floorY + 2.25, cab.doorZ + out * 5.6);
+      // Place the pale monochrome Watcher clearly centered 2.6m outside the doors staring straight in!
+      g.position.set(cab.centerX + 0.08, cab.floorY, cab.doorZ + out * 2.65);
+      this.figure.material.uniforms.uExposure.value = 0.62;
+      (this.figure.material.uniforms.uKey.value as THREE.Vector3).set(0.35, 0.68, -out * 0.75);
+      this.figure.face(cam.position, 0.08);
+
+      this.hallLight.position.set(cab.centerX, cab.floorY + 2.7, cab.doorZ + out * 2.1);
+      this.hallLight.intensity = 0;
+      w.scene.add(this.dark, g, this.hallLight);
     }
-    if (past(3.9)) k.voice.line('violet_thirteen', true);
-    if (past(5.4)) {
+
+    if (past(3.6)) k.voice.line('violet_thirteen', true);
+
+    // 2. Doors shudder WIDE OPEN onto the impossible dark 13th floor in dead silence!
+    if (past(4.8)) {
       k.audio.playElevatorCue('ding');
-      w.setElevatorDoorsTarget(74, 0.55);
-      k.horror.holdBreath(5);
+      k.audio.playOneShot('sfx_creak', { volume: 0.62, rate: 0.68, maxDuration: 1.1 });
+      w.setElevatorDoorsTarget(74, 0.92);
+      k.horror.holdBreath(7.0);
     }
-    if (t > 5.4 && t < 9) this.figure.face(cam.position, THREE.MathUtils.smoothstep(t, 6.8, 8.2) * 0.5);
-    if (past(8.1)) {
+
+    // Flickering cold overhead corridor light exposes the pale Watcher outside; at t=7.2s a blackout jumps her 1.4m CLOSER!
+    if (t > 4.8 && t < 9.6) {
+      const flick = Math.sin(elapsed * 29.0) * Math.sin(elapsed * 11.3) > 0.74 ? 0.35 : 1.0;
+      this.hallLight.intensity = 4.2 * flick;
+      this.figure.face(cam.position, THREE.MathUtils.smoothstep(t, 5.2, 7.0) * 0.32);
+    }
+    if (past(7.2)) {
+      k.dark(0.24);
+      k.glitch(0.45);
+      k.audio.playOneShot('sfx_step_thud', { volume: 0.72, rate: 0.58, lowpassHz: 950 });
+      // She stepped right up to the open elevator threshold!
+      g.position.set(cab.centerX - 0.06, cab.floorY, cab.doorZ + out * 1.15);
+      this.figure.material.uniforms.uExposure.value = 0.72;
+      this.figure.face(cam.position, -0.34);
+      k.horror.stinger(0.82, 1.3);
+    }
+
+    // 3. Doors slam shut as cab lights snap completely black!
+    if (past(9.2)) {
       w.setElevatorDoorsTarget(74, 0);
-      k.audio.playOneShot('sfx_clasp', { volume: 0.6, rate: 0.7 });
+      k.audio.playOneShot('sfx_clasp', { volume: 0.78, rate: 0.65 });
+      this.hallLight.intensity = 0;
     }
-    if (past(9.4)) {
+
+    if (past(10.6)) {
       k.audio.playElevatorCue('missing_floor_drag');
-      k.shake(0.014);
+      k.shake(0.022);
       k.voice.line('violet_thirteen_2', true);
     }
-    if (past(10.4)) {
-      // In with the rest of you, at the back, facing the doors like everyone else
-      k.dark(0.5);
+
+    // 4. Blackout -> SHE IS INSIDE THE ELEVATOR CAB WITH YOU (front-right corner in clear sight, facing forward!)
+    if (past(11.4)) {
+      k.dark(0.48);
       this.dark.removeFromParent();
-      g.position.set(cab.centerX, cab.floorY, cab.centerZ - out * 0.93);
+      this.hallLight.removeFromParent();
+      // Place her prominently near the front-right side of the spacious cab so EVERY player sees her immediately!
+      g.position.set(cab.centerX + 0.92, cab.floorY, cab.doorZ - out * 1.15);
       g.rotation.set(0, out > 0 ? 0 : Math.PI, 0);
       this.figure.rig?.head.rotation.set(0, 0, 0);
-      this.figure.material.uniforms.uExposure.value = 0.26;
+      this.figure.material.uniforms.uExposure.value = 0.64;
+      k.audio.playOneShot('sfx_switch', { volume: 0.65, rate: 0.7 });
+      w.setElevatorCabLight(74, 'emergency');
     }
-    if (t > 12.6) this.figure.face(cam.position, 0.3);
-    if (past(13.5)) {
-      k.dark(0.8);
-      k.horror.breath(0.3, 1);
+
+    // 5. Slowly cranks her head to stare straight into your eyes right before final blackout & arrival!
+    if (t > 13.0 && t < 15.6) {
+      this.figure.face(cam.position, 0.44);
+      if (past(13.2)) {
+        k.horror.breath(0.35, 1.15);
+        k.glitch(0.42);
+      }
+    }
+    if (past(15.5)) {
+      k.dark(0.75);
+      k.horror.stinger(0.65, 1.0);
+      w.setElevatorCabLight(74, 'normal');
       this.reset();
     }
-    if (t < 3.2) return Math.round(THREE.MathUtils.lerp(74, 13, THREE.MathUtils.smoothstep(t, 0, 3.2)));
-    if (t < 9.4) return 13;
-    return Math.round(THREE.MathUtils.lerp(12, 1, THREE.MathUtils.clamp((t - 9.4) / 4.6, 0, 1)));
+
+    if (t < 2.8) return Math.round(THREE.MathUtils.lerp(74, 13, THREE.MathUtils.smoothstep(t, 0, 2.8)));
+    if (t < 10.6) return 13;
+    return Math.round(THREE.MathUtils.lerp(12, 1, THREE.MathUtils.clamp((t - 10.6) / 5.7, 0, 1)));
   }
 }

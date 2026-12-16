@@ -17,6 +17,7 @@ import { NetworkManager, buildInviteLink, sanitizeRoomCode } from '../net/networ
 import {
   BlueActionPayload,
   BlueWorldSnapshot,
+  DirectorHauntKind,
   GiantSyncEvent,
   GreenActionPayload,
   GreenWorldSnapshot,
@@ -72,6 +73,7 @@ import {
   VIOLET_F114_Y,
   VIOLET_F74_Y,
   VIOLET_LOBBY_Y,
+  VIOLET_RIFT_POS,
   VIOLET_SPAWN_POS,
   VioletPlayerRef,
   VioletTestWorld,
@@ -356,7 +358,7 @@ export class GameApp {
           this.blueWorld.setRemoteGiantPose(pos, yaw, headYaw, shotsHit);
         }
       },
-      onDirectorHaunt: (targetId) => this.handleDirectorHaunt(targetId),
+      onDirectorHaunt: (targetId, kind) => this.handleDirectorHaunt(targetId, kind),
       onPeerDisconnected: (peerId) => this.handlePeerDisconnected(peerId),
       onHostDisconnected: (reason) => this.handleHostDisconnected(reason),
       getBlueSnapshotForJoiner: () =>
@@ -448,7 +450,7 @@ export class GameApp {
       shake: (n) => (this.shakeIntensity = Math.max(this.shakeIntensity, n)),
       blackout: (sec) => (this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, sec)),
       setLantern: (on) => this.fpRig.setLanternOn(on),
-      onRequestBehindScare: () => this.net.requestDirectorHaunt(),
+      onRequestHaunt: (kind) => this.net.requestDirectorHaunt(kind),
     });
     const kit = {
       audio: this.audio,
@@ -1500,13 +1502,13 @@ export class GameApp {
         this.audio.playUncleanBellow(2.6);
         this.sayRetry('violet_sprint_retry');
       } else {
-        this.playerPos.set(-12.0 + xSpread * 0.5, 0, 1.5);
-        this.yaw = -Math.PI * 0.5;
+        this.playerPos.set(xSpread * 0.5, 0, 56.0);
+        this.yaw = 0;
         this.pitch = 0;
         this.fpRig.setPistolDrawn(false);
         this.fpRig.setLanternOn(true);
-        this.dreadLevel = 0.35;
-        this.glitchLevel = 0.4;
+        this.dreadLevel = 0.25;
+        this.glitchLevel = 0.35;
       }
       this.input.requestPointerLock();
       return;
@@ -2832,6 +2834,24 @@ export class GameApp {
         this.audio.playOneShot('sfx_clasp', { volume: 0.35, rate: 1.05 });
         this.ui.showToast('CABINET SCRUBBED CLEAN · SMELLS OF AMBER SALT', 3.2);
       },
+      onInspectF74Xrays: () => {
+        this.audio.playOneShot('sfx_switch', { volume: 0.36, rate: 0.82 });
+        this.audio.playSubDrop(0.58, 1.3);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.24);
+        this.ui.showToast('X-RAYS · SPINE AND LOWER BODY DISSOLVED BELOW THE WAIST', 4.4);
+      },
+      onPlayF74Tape: () => {
+        this.audio.playOneShot('sfx_switch', { volume: 0.44, rate: 0.72 });
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.38, lowpassHz: 1850, maxDuration: 0.4 });
+        this.horror.breath(0.35, 0.85);
+        this.audio.playSubDrop(0.65, 1.5);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.32);
+        this.ui.showToast('TAPE #74-B · "CAPSULE 002-1 BREACHED ITS GLASS — IT IS STILL IN THE CHAMBER"', 5.2);
+      },
+      onInspectF74Specimens: () => {
+        this.audio.playOneShot('sfx_clasp', { volume: 0.32, rate: 1.25 });
+        this.ui.showToast('AMBER SPECIMEN JARS · "LORD\'S TEARS · STAGE II PURIFICATION"', 4.0);
+      },
       onDetonateC4: () => {
         this.audio.playC4Detonation();
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.055);
@@ -2894,6 +2914,14 @@ export class GameApp {
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
         this.finishLocalVioletKill();
       },
+      onClimaxPlayerGrazed: () => {
+        this.horror.stinger(0.95, 1.4);
+        this.horror.earRing(0.5, 2.0);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.085);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.78);
+        this.flashLevel = Math.max(this.flashLevel, 0.55);
+        this.ui.showToast('SHOCKWAVE HIT · KEEP RUNNING FOR THE VIOLET MIRROR!', 3.2);
+      },
       onDiscoverBlankHouse: () => {
         this.horror.holdBreath(4.5);
         this.audio.playSubDrop(0.55, 1.4);
@@ -2901,8 +2929,8 @@ export class GameApp {
         this.voice.line('violet_city_blank_house', true);
       },
       onDiscoverBlankShop: () => {
-        this.audio.playSubDrop(0.48, 1.2);
-        this.voice.line('violet_city_blank_shop', true);
+        this.audio.playSubDrop(0.52, 1.3);
+        this.ui.showToast('BLANK SHELVES · UNLABELED WHITE BLOCKS — NO LABELS, NO PRICES', 4.4);
       },
       onReadCivicNotice: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.34 });
@@ -2912,55 +2940,51 @@ export class GameApp {
           this.input.clearMouseDelta();
         }
       },
-      onBreachBlankFlat: () => {
-        this.horror.huskScreech(new THREE.Vector3(-37.5, 1.3, 1.5), 1.1);
-        this.horror.stinger(1.0, 1.9);
-        this.audio.playSubDrop(0.85, 1.8);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.045);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.68);
-        this.fpRig.setPistolDrawn(true);
-        this.voice.line('violet_city_husk_breach', true);
+      onExamineHollowWall: () => {
+        this.horror.holdBreath(4.2);
+        this.audio.playSubDrop(0.72, 1.8);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.34);
+        this.ui.showToast('HOLLOW PLASTER SHELL · ONLY PITCH-BLACK VOID BEHIND THE WALL', 4.6);
       },
-      onEyeLockOn: (pos) => {
-        this.horror.eyeLockOn(pos, 1.0);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.42);
-        this.voice.line('violet_city_eye_alert');
+      onExamineSubwayDeadEnd: () => {
+        this.audio.playSubDrop(0.68, 1.7);
+        this.horror.occludedKnock(new THREE.Vector3(53.4, -0.4, 54.0), 3, false);
+        this.ui.showToast('SEALED WITH SOLID BLANK CONCRETE · NO TRACKS, NO TUNNEL', 4.4);
       },
-      onMilitiaSpot: (pos) => {
-        this.horror.arcCrack(pos, 1.0);
-        this.horror.holdBreath(3.5);
-        this.voice.line('violet_city_militia');
+      onUsePhoneBooth: () => {
+        this.audio.playOneShot('sfx_clasp', { volume: 0.45, rate: 1.15 });
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.26, lowpassHz: 1500, maxDuration: 0.35 });
+        this.horror.breath(0.55, 0.95);
+        this.ui.showToast('DEAD LINE... THEN SLOW BREATHING ON THE OTHER END', 4.2);
+      },
+      onInspectRouteMap: () => {
+        this.audio.playOneShot('sfx_switch', { volume: 0.28 });
+        this.ui.showToast('TRANSIT MAP · EVERY STREET AND STATION LEFT COMPLETELY BLANK', 4.0);
+      },
+      onEnterXeaPlaza: () => {
+        this.audio.playSubDrop(0.42, 1.2);
+        this.ui.showToast('X.E.A. RESEARCH PARTNERS PLAZA · CHECK THE FOUR CARS', 4.0);
       },
       onBlankWallKnock: (pos) => {
         this.horror.knock(pos, 3, 0.46);
       },
-      onHuskAttackPlayer: () => {
-        this.horror.huskScreech(this.playerPos, 1.15);
-        this.horror.fleshCrunch(this.playerPos, 0.9);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.06);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.82);
-        this.flashLevel = Math.max(this.flashLevel, 0.45);
-        this.violetHuskHits++;
-        if (this.violetHuskHits >= 2) {
-          this.violetHuskHits = 0;
-          this.finishLocalVioletKill();
-        } else {
-          this.ui.showToast('WOUNDED · SHOOT IT OR FALL BACK', 2.8);
-        }
-      },
       onClimaxGuardMauled: (guardNum, pos) => {
-        this.horror.fleshCrunch(pos, 1.2);
-        this.audio.playOneShot('sfx_static_burst', { volume: 0.72, lowpassHz: 2100, maxDuration: 0.42 });
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.062);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.66);
-        this.flashLevel = Math.max(this.flashLevel, 0.35);
-        if (guardNum === 2) {
-          this.horror.huskScreech(pos, 1.1);
-        } else if (guardNum === 3) {
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.65, lowpassHz: 2100, maxDuration: 0.38 });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.055);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.52);
+        this.flashLevel = Math.max(this.flashLevel, 0.28);
+        if (guardNum === 3) {
           this.audio.playUncleanBellow(2.2);
-          this.horror.stinger(1.1, 1.8);
+          this.horror.stinger(1.05, 1.6);
+        } else if (guardNum === 4) {
+          this.horror.fleshCrunch(pos, 1.0);
+          this.horror.stinger(0.95, 1.4);
         }
-        this.voice.line(`violet_maul_${guardNum}`, true);
+        if (guardNum === 2) {
+          this.voice.line('violet_sprint_retry', true);
+        } else {
+          this.voice.line(`violet_maul_${guardNum}`, true);
+        }
       },
       onClimaxSlamImpact: (pos, nearPlayer) => {
         this.audio.playOneShot('sfx_slam', {
@@ -2969,61 +2993,31 @@ export class GameApp {
           lowpassHz: 720,
           position: pos,
           refDistance: 6,
-          maxDistance: 55,
+          maxDistance: 65,
         });
         this.audio.playSubDrop(nearPlayer ? 0.95 : 0.55, 1.4);
         this.shakeIntensity = Math.max(this.shakeIntensity, nearPlayer ? 0.072 : 0.028);
         if (nearPlayer) {
-          this.glitchLevel = Math.max(this.glitchLevel, 0.48);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.45);
           this.audio.playOneShot('sfx_heartbeat', { volume: 0.52, rate: 1.35 });
         }
       },
       onClimaxGuardShot: (pos) => {
         this.audio.playGunshot(pos);
       },
-      onHuskShotHit: (pos) => {
-        this.horror.huskScreech(pos, 0.9);
-        this.audio.playWetDrag(0.55, 0.65);
-      },
-      onEyeShutter: (pos) => {
-        this.horror.eyeShutterClick(pos, 0.85);
-      },
-      onEyeShatter: (pos) => {
-        this.horror.eyeShatter(pos, 1.0);
-        this.flashLevel = Math.max(this.flashLevel, 0.28);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.35);
-      },
-      onHuskGurgle: (pos) => {
-        this.horror.huskGurgle(pos, 0.95);
-      },
-      onHuskBlink: (pos) => {
-        this.horror.huskQuantumBlink(pos, 1.0);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.025);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.45);
-      },
       onSeepWhisper: (pos) => {
-        this.horror.seepWhisper(pos, 0.85);
+        this.horror.seepWhisper(pos, 0.92);
       },
       onSeepGrab: (pos) => {
-        this.horror.seepGrab(pos, 1.05);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.042);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.40);
+        this.horror.seepGrab(pos, 1.1);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.045);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.45);
         this.pitch = Math.max(-1.2, this.pitch - 0.14);
+        this.ui.showToast('ANKLES SNARED · SHOOT IT OR PULL FREE!', 2.6);
       },
-      onMilitiaStep: (pos) => {
-        this.horror.militiaBellStep(pos, 0.95);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.014);
-      },
-      onMilitiaArcShock: (pos) => {
-        this.horror.arcCrack(pos, 1.25);
-        this.horror.stinger(0.85, 1.1);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.058);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.88);
-        this.flashLevel = Math.max(this.flashLevel, 0.65);
-      },
-      onMilitiaRicochet: (pos) => {
-        this.horror.brassRicochet(pos, 1.05);
-        this.flashLevel = Math.max(this.flashLevel, 0.22);
+      onSeepShotHit: (pos) => {
+        this.audio.playWetDrag(0.6, 0.7);
+        this.horror.seepGrab(pos, 0.65);
       },
       onReturnTooEarly: () => {
         this.audio.playTouchKeyBeep(true);
@@ -3074,9 +3068,9 @@ export class GameApp {
       fadeInSec: 0.6,
     });
     this.audio.startLoop('violet_rift', 'amb_mirror', {
-      volume: 0.24,
+      volume: 0.26,
       category: 'ambience',
-      position: new THREE.Vector3(0, 1.4, 15.2),
+      position: VIOLET_RIFT_POS.clone(),
       fadeInSec: 1.0,
     });
   }
@@ -3233,9 +3227,9 @@ export class GameApp {
         if (!allEscortsIn) {
           this.violetWorld.snapActiveEscortsIntoCab(seq.fromFloor);
         }
-        // Preserve each player's personal spot inside the cab so teammates never stack on arrival!
-        seq.cabOffsetX = THREE.MathUtils.clamp(this.playerPos.x - cab.centerX, -0.72, 0.72);
-        seq.cabOffsetZ = THREE.MathUtils.clamp(this.playerPos.z - cab.centerZ, -0.78, 0.78);
+        // Preserve each player's personal spot inside the spacious 4.2m x 3.8m cab so 5 teammates never stack!
+        seq.cabOffsetX = THREE.MathUtils.clamp(this.playerPos.x - cab.centerX, -1.52, 1.52);
+        seq.cabOffsetZ = THREE.MathUtils.clamp(this.playerPos.z - cab.centerZ, -1.35, 1.35);
         seq.phase = 'closing';
         seq.phaseElapsed = 0;
         this.violetWorld.setElevatorDoorsTarget(seq.fromFloor, 0);
@@ -3278,12 +3272,19 @@ export class GameApp {
         seq.currentDisplayFloor = this.thirteenth.update(seq.elapsed, dt, this.clock.elapsedTime, this.violetWorld, this.camera);
       }
 
-      if (seq.toFloor === 114 && !seq.passed13 && t > 0.14) {
+      if (seq.toFloor === 114 && !seq.passed13 && t > 0.13) {
         seq.passed13 = true;
         this.voice.line('violet_elevator_13');
-        this.horror.holdBreath(6);
+        this.horror.holdBreath(5.5);
         this.audio.playElevatorCue('missing_floor_drag');
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.009);
+        this.audio.playOneShot('sfx_slam', { volume: 0.58, rate: 0.65, lowpassHz: 750, maxDuration: 0.45 });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.36);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
+        this.violetWorld.setElevatorCabLight(1, 'emergency');
+        window.setTimeout(() => this.violetWorld.setElevatorCabLight(1, 'normal'), 1350);
+      }
+      if (seq.toFloor === 114 && t > 0.13 && t < 0.28) {
+        seq.currentDisplayFloor = 13;
       }
       if (seq.toFloor === 114 && !seq.passed113 && t > 0.82) {
         seq.passed113 = true;
@@ -3427,12 +3428,15 @@ export class GameApp {
         );
         this.ui.setObjectiveHint(null);
       } else {
+        const is13 = seq.currentDisplayFloor === 13;
         this.ui.setCableReadout(
-          `X.E.A. ELEVATOR · FL ${String(seq.currentDisplayFloor).padStart(3, '0')}`,
-          false,
-          '#c7a6f7'
+          is13
+            ? 'X.E.A. ELEVATOR · FL 013 [UNLISTED]'
+            : `X.E.A. ELEVATOR · FL ${String(seq.currentDisplayFloor).padStart(3, '0')}`,
+          is13,
+          is13 ? '#ff4b4b' : '#c7a6f7'
         );
-        this.ui.setObjectiveHint(null);
+        this.ui.setObjectiveHint(is13 ? 'FLOOR 13 DOES NOT EXIST' : null);
       }
       this.ui.setAmmoDisplay(false, 0);
       return;
@@ -3443,7 +3447,7 @@ export class GameApp {
       const sigStrength = this.violetWorld.climaxActive ? 'WEAK' : this.violetWorld.currentFloor === 1 ? 'LOCK' : 'INTERF.';
       this.ui.setCableReadout(`WIRELESS ${sigStrength} · ${floorStr}`, this.violetWorld.climaxActive, '#c7a6f7');
     } else {
-      const m = Math.round(Math.hypot(this.playerPos.x, this.playerPos.z - 15.2));
+      const m = Math.round(Math.hypot(this.playerPos.x - VIOLET_RIFT_POS.x, this.playerPos.z - VIOLET_RIFT_POS.z));
       this.ui.setCableReadout(`TETHER ${String(m).padStart(3, '0')}m`, false, '#c7a6f7');
     }
     this.ui.setObjectiveHint(this.violetWorld.getCurrentObjectiveHint());
@@ -3499,10 +3503,10 @@ export class GameApp {
 
     this.violetWorld.setEpiloguePose(progress);
 
-    // Camera sits at Escort-4's fallen street perspective near the mirror exit looking up at the expressway!
+    // Camera sits at Escort-4's fallen street perspective near Z=+46.5 looking up at the Giant descending from the overpass!
     if (seq.elapsed < 5.0) {
-      this.camera.position.set(-1.1, 1.45, 10.5);
-      this.camera.lookAt(0, 12.0 - progress * 14.0, 26.0 - progress * 12.0);
+      this.camera.position.set(-1.4, 1.35, 46.8);
+      this.camera.lookAt(0, 8.5 - progress * 9.5, 36.0 + progress * 9.0);
       this.glitchLevel = Math.max(this.glitchLevel, 0.42 + progress * 0.5);
       this.dreadLevel = 0.96;
       // Automatic bursts fired into the descending creature's featureless face!
@@ -3524,13 +3528,13 @@ export class GameApp {
       }
       this.dropoutBlackTimer = 0.25;
       this.glitchLevel = 0.92;
-      this.camera.position.set(-1.1, 0.22, 10.5);
-      this.camera.lookAt(0, 0.4, 14.0);
+      this.camera.position.set(-1.4, 0.22, 46.8);
+      this.camera.lookAt(0, 0.4, 44.0);
     } else {
       // Light returns on the asphalt camera — creature crawls back onto the elevated expressway and departs!
       this.dropoutBlackTimer = 0;
-      this.camera.position.set(-1.1, 0.28, 10.5);
-      this.camera.lookAt(8.0, 16.5, 36.0);
+      this.camera.position.set(-1.4, 0.28, 46.8);
+      this.camera.lookAt(10.0, 16.5, 36.0);
       this.glitchLevel = Math.max(this.glitchLevel, 0.36);
     }
 
@@ -3996,7 +4000,8 @@ export class GameApp {
           : this.activeArea === 'green'
             ? this.greenWorld.playerSlowFactor
             : 1;
-    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? 5.15 : 3.05) * (this.level?.speedScale ?? 1) * worldSlow;
+    const climaxBoost = this.activeArea === 'violet' && this.violetWorld.climaxActive ? 5.95 : 5.15;
+    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? climaxBoost : 3.05) * (this.level?.speedScale ?? 1) * worldSlow;
     const before = this.playerPos.clone();
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
@@ -4070,7 +4075,7 @@ export class GameApp {
             ? VIOLET_F74_Y
             : this.violetZone === 'lobby'
               ? VIOLET_LOBBY_Y
-              : 0.0;
+              : this.violetWorld.getStreetGroundHeight(this.playerPos.x, this.playerPos.z);
       const onSlope = this.isGrounded && this.playerPos.y - targetFloorY < 0.35;
       if (this.playerPos.y <= targetFloorY || onSlope) {
         this.playerPos.y = targetFloorY;
@@ -4474,7 +4479,7 @@ export class GameApp {
           this.violetWorld.climaxActive &&
           !this.extractionTriggered &&
           !this.localDead &&
-          Math.hypot(this.playerPos.x, this.playerPos.z - 15.0) < 2.2
+          Math.hypot(this.playerPos.x - VIOLET_RIFT_POS.x, this.playerPos.z - VIOLET_RIFT_POS.z) < 3.4
         ) {
           this.triggerVioletExtractionSequence();
         }
@@ -5142,7 +5147,7 @@ export class GameApp {
     this.horror.update(playing ? this.seenDread : this.seenDread * 0.25, playing ? this.director.breathing : 0, playing ? threatProx : 0);
   }
 
-  private handleDirectorHaunt(targetId: string): void {
+  private handleDirectorHaunt(targetId: string, kind: DirectorHauntKind): void {
     if (targetId !== this.net.myId) return;
     if (
       this.ui.getMode() !== 'playing' ||
@@ -5162,7 +5167,7 @@ export class GameApp {
       (this.activeArea === 'blue' && this.blueHall.busy) ||
       Boolean(this.mirrorPlaceSeq) ||
       this.extractionTriggered;
-    this.director.triggerBehindFromHost({
+    this.director.triggerHauntFromHost(kind, {
       scene: this.currentScene(),
       camera: this.camera,
       pos: this.playerPos,
@@ -5273,9 +5278,10 @@ export class GameApp {
         outdoors: street, reeds: false, camera: !w.insideCleanCar,
         hush: w.climaxActive || w.insideCleanCar || Boolean(this.violetElevSeq || this.violetEpilogueSeq) || w.ambientDread > 0.5,
         ground: (x, z) => {
-          if (street && (Math.abs(x) > 8 || z > 14 || z < -20)) return null;
+          if (street && (Math.abs(x) > 52 || z > 74 || z < -20)) return null;
           if (!street && Math.hypot(x - p.x, z - p.z) > 8) return null;
-          return clear(x, z, floorY, w.getCollidersForZone(this.violetZone));
+          const fy = street ? w.getStreetGroundHeight(x, z) : floorY;
+          return clear(x, z, fy, w.getCollidersForZone(this.violetZone));
         },
         photo: () => (w.climaxActive || (this.violetZone === 'floor114' && look.z < -0.4) ? 'photo_giant' : null),
       };

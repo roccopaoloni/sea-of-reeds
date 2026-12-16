@@ -381,29 +381,32 @@ function createSeepGlbMaterial(
 
         // Slow crawling UV slime ripple on tar core
         vec2 uvScroll = vUv + (1.0 - uIsArm) * vec2(sin(uTime * 0.45 + vWorldPos.y * 2.0) * 0.03, -uTime * 0.035);
-        vec3 texCol = texture2D(uMap, uvScroll).rgb;
-        // Baked aTint highlights the pale screaming faces pressing out of dark glossy tar!
-        vec3 base = texCol * vTint * (1.18 + uPulse * 0.22);
+        // Decode sRGB texture into linear space so dark amber-black tar stays rich & horrifying (NEVER washes out white!)
+        vec3 texRaw = texture2D(uMap, uvScroll).rgb;
+        vec3 texCol = pow(max(texRaw, vec3(0.001)), vec3(2.2));
+        // Darken tar core deeply while letting bruised drowned-flesh faces & arms read with morbid contrast
+        vec3 tarBias = mix(vec3(0.32, 0.14, 0.06), vec3(0.54, 0.44, 0.36), uIsArm);
+        vec3 base = texCol * pow(clamp(vTint, 0.0, 1.0), vec3(1.35)) * mix(vec3(1.0), tarBias * 2.1, 0.65);
 
-        vec3 light = uFogColor * 0.42 + vec3(0.76, 0.66, 0.54) * (0.28 + key * 0.84);
+        vec3 light = uFogColor * 0.32 + vec3(0.58, 0.48, 0.38) * (0.20 + key * 0.68);
         vec3 toLamp = uLampPos - vWorldPos;
         float ld = length(toLamp);
         vec3 ldir = toLamp / max(ld, 0.001);
         float cone = smoothstep(0.76, 0.94, dot(-ldir, uLampDir));
-        float lampHit = uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (15.0 / (4.5 + ld * ld * 0.16));
-        light += vec3(1.0, 0.84, 0.56) * lampHit;
+        float lampHit = min(1.35, uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (10.0 / (5.5 + ld * ld * 0.22)));
+        light += vec3(0.88, 0.70, 0.42) * lampHit;
 
-        // Oily wet tar specular gleam
-        float wet = pow(clamp(dot(nv, normalize(vec3(-0.2, 0.86, 0.46) + vd)), 0.0, 1.0), 28.0);
-        vec3 col = base * light + vec3(0.68, 0.44, 0.20) * (wet * (0.58 + uPulse * 0.35) + lampHit * 0.28);
-        // Visceral dark-amber pulse when actively snaring player's ankles!
+        // Oily wet dark-amber tar specular gleam (never blows out to white!)
+        float wet = pow(clamp(dot(nv, normalize(vec3(-0.2, 0.86, 0.46) + vd)), 0.0, 1.0), 34.0);
+        vec3 col = base * light + vec3(0.36, 0.19, 0.07) * (wet * (0.45 + uPulse * 0.30) + lampHit * 0.16);
+        // Visceral dark-crimson/amber pulse when actively snaring player's ankles!
         float heartbeat = 0.5 + 0.5 * sin(uTime * 7.5);
-        col += vec3(0.42, 0.14, 0.04) * rim * (uPulse * 0.35 + uSnare * (0.55 + heartbeat * 0.45));
-        col = mix(col, vec3(0.28, 0.40, 0.14), clamp(uRecoil * 0.55, 0.0, 0.6));
+        col += vec3(0.34, 0.10, 0.03) * rim * (uPulse * 0.35 + uSnare * (0.55 + heartbeat * 0.45));
+        col = mix(col, vec3(0.18, 0.30, 0.08), clamp(uRecoil * 0.55, 0.0, 0.6));
 
         float fogF = 1.0 - exp(-pow(vDist * uFogDensity, 1.5));
         col = mix(col, uFogColor, clamp(fogF, 0.0, 0.92));
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(clamp(col, 0.0, 0.96), 1.0);
       }
     `,
   });

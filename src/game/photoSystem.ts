@@ -188,21 +188,21 @@ export class PhotoSystem {
 
     const n = this.evidence;
     const specialComment = subject.comment?.(camera) ?? null;
-    const maxThisLevel = area === 'red' && n < 3 ? 3 : 2;
+    const maxThisLevel = area === 'red' && n < 3 ? 3 : 1;
     const redNeedsNow = area === 'red' && n < 3 && this.film < 3 - n;
 
     // Make anomalous photos feel genuinely unexpected instead of firing on almost every shot:
     // - Never hijack the very first photo of a fresh run (lets photo_first breathe naturally)
     // - Require at least 2 clean shots between anomalies (unless Red is running low on film for ending evidence)
-    // - Cap at 2 anomalies per level (3 in Red if short on evidence)
+    // - Cap at 1 anomaly per level (up to 3 in Red if short on evidence)
     // - Usually let special lore subjects (Giant, Crowd, Auditor, Mirror, etc.) stand on their own
     let due = false;
     if (redNeedsNow) {
       due = true;
     } else if (this.photos.length > 0 && this.levelAnomalies < maxThisLevel && this.sinceFigure >= 2) {
       const chance =
-        this.sinceFigure === 2 ? 0.24 : this.sinceFigure === 3 ? 0.42 : this.sinceFigure === 4 ? 0.65 : 0.88;
-      const suppressForSpecial = specialComment !== null && Math.random() < 0.72;
+        this.sinceFigure === 2 ? 0.18 : this.sinceFigure === 3 ? 0.34 : this.sinceFigure === 4 ? 0.56 : 0.80;
+      const suppressForSpecial = specialComment !== null && Math.random() < 0.78;
       due = !suppressForSpecial && Math.random() < chance;
     }
 
