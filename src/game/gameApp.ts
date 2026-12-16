@@ -1370,6 +1370,7 @@ export class GameApp {
             headYaw: g.headYaw,
             shotsHit: g.shotsHit,
             targetId,
+            killReason: reason,
           });
           if (!isLocalTarget) {
             const victim = this.net.getPlayerInfo(targetId);
@@ -1385,6 +1386,27 @@ export class GameApp {
       },
       onWatchersKill: (targetId, watcherPos) => {
         const isLocalTarget = !this.net.isOnline() || !targetId || targetId === this.net.myId;
+        if (this.net.isHost() && targetId) {
+          const g = this.blueWorld.getGiantSyncState();
+          this.net.hostBroadcastGiantEvent({
+            kind: 'snap_kill',
+            pos: g.pos,
+            yaw: g.yaw,
+            headYaw: g.headYaw,
+            shotsHit: g.shotsHit,
+            targetId,
+            killReason: 'watchers',
+            watcherPos: [watcherPos.x, watcherPos.y, watcherPos.z],
+          });
+          if (!isLocalTarget) {
+            const victim = this.net.getPlayerInfo(targetId);
+            if (victim) {
+              this.ui.showToast(`UNIT-${String(victim.slot).padStart(2, '0')} · SIGNAL LOST`);
+            }
+            this.checkMultiplayerRoundEnd();
+            return;
+          }
+        }
         if (!isLocalTarget) return;
         if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead) return;
         // Whip camera straight toward the pale Watcher inches in front of you before SIGNAL LOST!
@@ -1600,6 +1622,8 @@ export class GameApp {
     const slot = this.net.getMyPlayerInfo()?.slot ?? 1;
     const xOff = (slot - 1 - ((this.net.lobby?.players.length ?? 1) - 1) * 0.5) * 1.4;
     this.playerPos.set(xOff, blueCanonTerrainHeight(xOff, -52), -52);
+    // Stage Giant cleanly at (24, -112) behind the bend on ALL peers so it NEVER starts on the portal!
+    this.blueWorld.stageReturnAmbushBehindPlayer(this.playerPos);
     if (!this.net.isOnline() || this.net.isHost()) {
       this.blueWorld.spawnWatchingColossus(this.playerPos);
       if (this.net.isHost()) {

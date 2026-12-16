@@ -109,6 +109,8 @@ export interface GiantSyncEvent {
   dist?: number;
   shotsHit: number;
   targetId?: string;
+  killReason?: 'giant_stare' | 'giant_close' | 'watchers';
+  watcherPos?: [number, number, number];
 }
 
 export type GreenActionType =

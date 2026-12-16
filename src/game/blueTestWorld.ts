@@ -191,7 +191,8 @@ export class BlueTestWorld {
   public giantShotsHit = 0;
   public giantKilledPlayer = false;
   private giantActive = false;
-  private giantPos = new THREE.Vector3(56, 0, -96);
+  private giantPos = new THREE.Vector3(24, 0, -112);
+  private giantAuthoritativeYaw = 0;
   private giantCurrentHeadYaw = 0;
   private giantHeadTilt = 0;
   private giantHeadTiltTarget = 0;
@@ -202,9 +203,10 @@ export class BlueTestWorld {
   private giantStaggerDir = 1;
   private giantCloseWarned = false;
   private giantAdvanceStep = 0;
+  private giantKillCooldown = 0;
+  private killedTargetIds = new Set<string>();
   private watcherCloseTimer = 0;
   private watcherStaggerTimer = 0;
-  private watcherKillTriggered = false;
 
   // Bunker animated doors, fixtures & scares
   private doors: Record<string, AnimatedDoor> = {};
@@ -374,7 +376,7 @@ export class BlueTestWorld {
     return {
       active: this.giantActive,
       pos: [this.giantPos.x, this.giantPos.y, this.giantPos.z],
-      yaw: this.giantGroup.rotation.y,
+      yaw: this.giantAuthoritativeYaw,
       headYaw: this.giantCurrentHeadYaw,
       shotsHit: this.giantShotsHit,
     };
@@ -592,6 +594,7 @@ export class BlueTestWorld {
     this.remoteGiantTargetYaw = yaw;
     this.remoteGiantTargetHeadYaw = headYaw;
     this.addGiantBulletMarksUpTo(shotsHit);
+    if (this.giantKilledPlayer) return;
     if (snap || !this.giantActive) {
       this.giantPos.set(pos[0], pos[1], pos[2]);
       const gy = blueCanonTerrainHeight(pos[0], pos[2]);
@@ -646,11 +649,18 @@ export class BlueTestWorld {
     }
     if (ev.kind === 'snap_kill') {
       this.addGiantBulletMarksUpTo(ev.shotsHit);
+      // Always keep the authoritative shared Giant ground position synced for everyone!
+      this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
       if (localIsTarget) {
-        this.snapGiantInFrontOfFace(localPlayerPos, camera);
-        this.cb.onGiantSnapKill(ev.targetId);
-      } else {
-        this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
+        if (ev.killReason === 'watchers') {
+          const wp = ev.watcherPos
+            ? new THREE.Vector3(...ev.watcherPos)
+            : localPlayerPos.clone().add(new THREE.Vector3(0, 1.56, -1.2));
+          this.cb.onWatchersKill?.(ev.targetId ?? 'local', wp);
+        } else {
+          this.snapGiantInFrontOfFace(localPlayerPos, camera);
+          this.cb.onGiantSnapKill(ev.targetId, ev.killReason ?? 'giant_close');
+        }
       }
     }
   }
@@ -668,6 +678,7 @@ export class BlueTestWorld {
     }
     const gy = blueCanonTerrainHeight(this.giantPos.x, this.giantPos.z);
     this.giantGroup.position.set(this.giantPos.x, gy - 1.4, this.giantPos.z);
+    this.giantGroup.rotation.y = this.giantAuthoritativeYaw;
     if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
   }
 
@@ -2251,6 +2262,10 @@ export class BlueTestWorld {
       metalness: 0.06,
     });
 
+    const gyInit = blueCanonTerrainHeight(24, -112);
+    this.giantPos.set(24, gyInit, -112);
+    this.remoteGiantTargetPos.set(24, gyInit, -112);
+    this.giantGroup.position.set(24, gyInit - 1.4, -112);
     this.giantGroup.visible = false;
     this.scene.add(this.giantGroup);
 
@@ -2322,32 +2337,29 @@ export class BlueTestWorld {
   }
 
   /**
-   * Escalate all 37 Watchers closer in eerie lockstep whenever the Giant advances.
-   * Purely atmospheric: Watchers never block, harm, or grab the player—they simply
-   * draw closer behind your shoulders and flank the tether path, staring in silence.
+   * Escalate all 37 Watchers closer toward the target player from ANY direction whenever the Giant advances.
    */
   private escalateWatchersToward(targetPos: THREE.Vector3, giantDist: number): void {
     if (!this.watchersGroup.visible) return;
-    const frontZ = Math.min(-7.5, targetPos.z - Math.max(7.2, giantDist * 0.44));
-    const narrowT = THREE.MathUtils.clamp((50.0 - giantDist) / 36.0, 0, 1);
-    const latScale = THREE.MathUtils.lerp(1.0, 0.72, narrowT);
-
+    const stepFrac = THREE.MathUtils.clamp(0.24 + (50.0 - giantDist) * 0.004, 0.22, 0.42);
     for (const w of this.watcherFigures) {
-      const desiredZ = frontZ - w.row * 5.4 - w.jitterZ * 0.85;
-      const nextZ = Math.min(-7.5, Math.max(w.group.position.z, desiredZ));
-      let nextX = targetPos.x + (w.baseX - targetPos.x * 0.25) * latScale;
-      // Leave a clean lane right along the player's tether path when very close so they flank without clipping
-      if (Math.abs(nextZ - targetPos.z) < 14.0 && Math.abs(nextX - targetPos.x) < 1.8) {
-        nextX = targetPos.x + (nextX >= targetPos.x ? 1.85 : -1.85);
-      }
-      const nextY = blueCanonTerrainHeight(nextX, nextZ) - 0.05;
-      w.group.position.set(nextX, nextY, nextZ);
+      const dx = targetPos.x - w.group.position.x;
+      const dz = targetPos.z - w.group.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d <= 2.4) continue;
+      const move = Math.min(d - 2.2, Math.max(2.4, d * stepFrac));
+      const nx = w.group.position.x + (dx / d) * move;
+      const nz = w.group.position.z + (dz / d) * move;
+      // Never clip physically into the exit mirror plane itself
+      if (Math.hypot(nx, nz - 2.6) < 3.4) continue;
+      const nextY = blueCanonTerrainHeight(nx, nz) - 0.05;
+      w.group.position.set(nx, nextY, nz);
     }
   }
 
   /**
-   * Relocates the Giant proportionally closer behind the player (and escalates the 37 Watchers
-   * right along with it!) while keeping it strictly north of the mirror exit portal at (0, 2.6).
+   * Relocates the Giant proportionally closer directly toward WHERE THE TARGET PLAYER IS
+   * (from any direction across the plains, never camping on the portal!).
    */
   private relocateGiantCloser(
     targetPos: THREE.Vector3,
@@ -2355,9 +2367,9 @@ export class BlueTestWorld {
     snapLocalFace: boolean
   ): number {
     this.giantAdvanceStep++;
-    // Only protect the immediate mirror contact threshold (< 2.8m) so you can't cheese immunity by standing & staring!
+    // Only protect the immediate mirror contact threshold (< 2.4m) so you can step through cleanly
     const distToPortal = Math.hypot(targetPos.x, targetPos.z - 2.6);
-    if (distToPortal < 2.8) {
+    if (distToPortal < 2.4) {
       return Math.hypot(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
     }
 
@@ -2366,29 +2378,27 @@ export class BlueTestWorld {
 
     // Final stage: already towering overhead (<= 17.0m) -> VHS Dropout Snap-Kill!
     if (dist <= 17.0) {
-      if (snapLocalFace) {
-        this.snapGiantInFrontOfFaceDir(targetPos, targetDir);
-      }
       return -1;
     }
 
-    // Proportional closing ladder: 65m -> 36m -> 22m (loom warning!) -> 14.5m -> Snap-Kill!
+    // Proportional closing ladder directly toward the player's current position:
+    // 65m -> 36m -> 22m (loom warning!) -> 14.5m -> Snap-Kill!
     const targetDist = dist > 44.0 ? 36.0 : dist > 26.0 ? 22.0 : 14.5;
     const step = Math.max(0, dist - targetDist);
-    if (step > 1.2) {
+    if (step > 1.0) {
       toPlayer.normalize();
       let nextX = this.giantPos.x + toPlayer.x * step;
       let nextZ = this.giantPos.z + toPlayer.z * step;
 
-      // Stay strictly north of the player and never clip onto the mirror portal at (0, 2.6)
-      nextZ = Math.min(nextZ, -8.5, targetPos.z - 10.5);
+      // Only gently deflect around the mirror glass itself (4.5m radius) so it never clips through the rift,
+      // while freely pursuing the player in ANY direction (North, South, East, West)!
       const portalDx = nextX;
       const portalDz = nextZ - 2.6;
       const portalDist = Math.hypot(portalDx, portalDz);
-      if (portalDist < 11.0) {
-        const pushScale = 11.0 / Math.max(0.1, portalDist);
+      if (portalDist < 4.5) {
+        const pushScale = 4.5 / Math.max(0.1, portalDist);
         nextX = portalDx * pushScale;
-        nextZ = Math.min(-8.5, 2.6 + portalDz * pushScale);
+        nextZ = 2.6 + portalDz * pushScale;
       }
 
       this.giantPos.x = nextX;
@@ -2397,10 +2407,10 @@ export class BlueTestWorld {
       this.giantGroup.position.set(this.giantPos.x, gy - 1.4, this.giantPos.z);
       if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
       const bodyYaw = Math.atan2(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
+      this.giantAuthoritativeYaw = bodyYaw;
       this.giantGroup.rotation.y = bodyYaw;
     }
     const newDist = Math.hypot(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
-    // Escalate the 37 Watchers closer in eerie lockstep with the Giant
     this.escalateWatchersToward(targetPos, newDist);
     if (newDist <= 24.0 && !this.giantCloseWarned) {
       this.giantCloseWarned = true;
@@ -2799,18 +2809,22 @@ export class BlueTestWorld {
     const gz = -112;
     const gy = blueCanonTerrainHeight(gx, gz);
     this.giantPos.set(gx, gy, gz);
+    this.remoteGiantTargetPos.set(gx, gy, gz);
     this.giantGroup.position.set(gx, gy - 1.4, gz);
     if (this.giantShaderMat) {
       this.giantShaderMat.uniforms.uGroundY.value = gy;
       this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
     }
-    this.giantGroup.rotation.y = Math.atan2(px - gx, pz - gz);
+    const startYaw = Math.atan2(px - gx, pz - gz);
+    this.giantAuthoritativeYaw = startYaw;
+    this.giantGroup.rotation.y = startYaw;
+    this.remoteGiantTargetYaw = startYaw;
     this.giantGroup.visible = true;
     this.applyGiantPoseAndStagger(0, 0.22, 0);
   }
 
   public showWatchersImmediately(): void {
-    this.ambushStaged = true;
+    // Only reveal the Watchers; do NOT mark ambushStaged so spawnWatchingColossus still places the Giant properly!
     this.watchersGroup.visible = true;
   }
 
@@ -2854,9 +2868,10 @@ export class BlueTestWorld {
     this.giantStaggerTimer = 0;
     this.giantCloseWarned = false;
     this.giantAdvanceStep = 0;
+    this.giantKillCooldown = 0;
+    this.killedTargetIds.clear();
     this.watcherCloseTimer = 0;
     this.watcherStaggerTimer = 0;
-    this.watcherKillTriggered = false;
     this.giantHeadTilt = 0;
     this.giantHeadTiltTarget = 0;
     if (this.giantShaderMat) this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
@@ -3317,19 +3332,23 @@ export class BlueTestWorld {
 
     // 37 Watchers: always eerily turned toward the nearest living surface player, tracking continuously
     // (They escalate closer in lockstep with the Giant via escalateWatchersToward — never attacking on their own!)
-    const activeSurfaceTargets: SurfacePlayerTarget[] =
+    const rawSurfaceTargets: SurfacePlayerTarget[] =
       surfaceTargets && surfaceTargets.length > 0
         ? surfaceTargets
         : playerPos.y > -10
           ? [{ id: localPlayerId, pos: playerPos, camDir }]
           : [];
+    // Filter out any player already killed in this climax so Giant & Watchers never double-kill the same victim!
+    const activeSurfaceTargets = rawSurfaceTargets.filter((t) => !this.killedTargetIds.has(t.id));
+    this.giantKillCooldown = Math.max(0, this.giantKillCooldown - dt);
 
     if (this.watchersGroup.visible && activeSurfaceTargets.length > 0) {
       this.watcherStaggerTimer = Math.max(0, this.watcherStaggerTimer - dt);
       let nearestWatcherDist = Infinity;
       let nearestWatcherPos = new THREE.Vector3();
       let nearestWatcherTargetId = localPlayerId;
-      const canWatchersCreep = this.giantActive && !this.giantKilledPlayer && !this.watcherKillTriggered && this.watcherStaggerTimer <= 0;
+      const canWatchersCreep =
+        this.giantActive && !this.giantKilledPlayer && this.watcherStaggerTimer <= 0 && this.giantKillCooldown <= 0;
       // Faster eerie creep when player is staring/paralyzed by Giant so Watchers close the noose!
       const creepSpeed = this.giantGazeLock > 0.25 ? 2.35 : 1.45;
 
@@ -3396,15 +3415,23 @@ export class BlueTestWorld {
         if (w.armR) w.armR.rotation.x = -Math.sin(elapsed * 0.85 + idxSeed * 1.4) * 0.04;
       }
 
-      // Watchers getting too close -> lethal grab kill so you must keep moving & break away!
+      // Watchers getting too close -> lethal grab kill ONE player at a time!
       if (canWatchersCreep && !this.isNetworkClient) {
         if (nearestWatcherDist < 1.32) {
-          this.watcherKillTriggered = true;
+          this.killedTargetIds.add(nearestWatcherTargetId);
+          this.giantKillCooldown = 3.2;
+          this.watcherCloseTimer = 0;
+          this.giantStareTimer = 0;
+          this.giantContinuousStare = 0;
           this.cb.onWatchersKill?.(nearestWatcherTargetId, nearestWatcherPos);
         } else if (nearestWatcherDist < 2.05) {
           this.watcherCloseTimer += dt;
           if (this.watcherCloseTimer >= 0.68) {
-            this.watcherKillTriggered = true;
+            this.killedTargetIds.add(nearestWatcherTargetId);
+            this.giantKillCooldown = 3.2;
+            this.watcherCloseTimer = 0;
+            this.giantStareTimer = 0;
+            this.giantContinuousStare = 0;
             this.cb.onWatchersKill?.(nearestWatcherTargetId, nearestWatcherPos);
           }
         } else {
@@ -3414,7 +3441,7 @@ export class BlueTestWorld {
     }
 
     // Auto-extract cleanly if player sprints straight into the open blue mirror rift!
-    if (this.returnPhaseActive && !this.giantKilledPlayer && !this.watcherKillTriggered && playerPos.y > -10) {
+    if (this.returnPhaseActive && !this.giantKilledPlayer && !this.killedTargetIds.has(localPlayerId) && playerPos.y > -10) {
       if (Math.hypot(playerPos.x, playerPos.z - 2.6) < 1.55) {
         this.cb.onReturnThroughRift();
         return;
@@ -3500,12 +3527,30 @@ export class BlueTestWorld {
       const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.52);
 
       const snapLocalFace = target.id === localPlayerId;
-      // Direct proximity kill: if Giant gets too close (<= 16.5m) while active & not staggered, snap-kill immediately!
-      if (this.giantStaggerTimer <= 0 && horizDist <= 16.5 && Math.hypot(target.pos.x, target.pos.z - 2.6) > 2.6) {
+      const commitGiantKill = (reason: 'giant_stare' | 'giant_close') => {
+        this.killedTargetIds.add(target.id);
+        this.giantKillCooldown = 3.2;
+        this.giantStareTimer = 0;
+        this.giantContinuousStare = 0;
+        this.giantUnseenTimer = 0;
+        this.watcherCloseTimer = 0;
         if (snapLocalFace) {
           this.snapGiantInFrontOfFaceDir(target.pos, target.camDir);
         }
-        this.cb.onGiantSnapKill(target.id, 'giant_close');
+        this.cb.onGiantSnapKill(target.id, reason);
+      };
+
+      // Direct proximity kill: if Giant gets too close (<= 16.5m) while active & not on post-kill cooldown!
+      if (
+        this.giantKillCooldown <= 0 &&
+        this.giantStaggerTimer <= 0 &&
+        horizDist <= 16.5 &&
+        Math.hypot(target.pos.x, target.pos.z - 2.6) > 2.4
+      ) {
+        commitGiantKill('giant_close');
+      } else if (this.giantKillCooldown > 0) {
+        // Brief pause after killing one teammate so the Giant kills strictly one player at a time
+        this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-8 * dt));
       } else if (this.giantStaggerTimer > 0) {
         // Staggered by revolver hit: trance shattered, cannot advance until recovery finishes!
         this.giantStaggerTimer = Math.max(0, this.giantStaggerTimer - dt);
@@ -3514,7 +3559,7 @@ export class BlueTestWorld {
         this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-12 * dt));
         this.playerSlowFactor = 1.0;
       } else if (lookDot < 0.28) {
-        // 2. Looking AWAY too long -> Giant + 37 Watchers snap proportionally closer behind your back!
+        // 2. Looking AWAY too long -> Giant + 37 Watchers snap proportionally closer toward WHERE THE PLAYER IS!
         this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 3.8);
         this.giantContinuousStare = Math.max(0, this.giantContinuousStare - dt * 2.5);
         this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-10 * dt));
@@ -3524,7 +3569,7 @@ export class BlueTestWorld {
           this.giantUnseenTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
           if (newDist < 0) {
-            this.cb.onGiantSnapKill(target.id, 'giant_close');
+            commitGiantKill('giant_close');
           } else {
             this.cb.onGiantUnseenAdvance(newDist);
           }
@@ -3543,17 +3588,12 @@ export class BlueTestWorld {
           this.playerSlowFactor = THREE.MathUtils.lerp(1.0, 0.14, Math.pow(this.giantGazeLock, 1.1));
         }
         if (this.giantContinuousStare >= lethalStareLimit) {
-          // Refused to look away or shoot -> immediate lethal VHS-dropout Giant Face Snap-Kill!
-          if (snapLocalFace) {
-            this.snapGiantInFrontOfFaceDir(target.pos, target.camDir);
-          }
-          this.cb.onGiantSnapKill(target.id, 'giant_stare');
+          commitGiantKill('giant_stare');
         } else if (this.giantStareTimer >= stareLimit) {
-          // Warning snap-closer pulse before lethal threshold
           this.giantStareTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
           if (newDist < 0) {
-            this.cb.onGiantSnapKill(target.id, 'giant_stare');
+            commitGiantKill('giant_stare');
           } else {
             this.cb.onGiantStareDropout(newDist);
           }
@@ -3567,7 +3607,7 @@ export class BlueTestWorld {
         if (this.giantUnseenTimer >= 2.5) {
           this.giantUnseenTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
-          if (newDist < 0) this.cb.onGiantSnapKill(target.id, 'giant_close');
+          if (newDist < 0) commitGiantKill('giant_close');
           else this.cb.onGiantUnseenAdvance(newDist);
         }
       }
