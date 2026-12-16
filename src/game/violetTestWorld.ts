@@ -1262,77 +1262,77 @@ export class VioletTestWorld {
     add(
       'v_dirty_car_1',
       'E · WIPE THE GLASS',
-      -3.4,
-      1.15,
+      -4.6,
+      0.85,
       5.2,
       2.3,
-      [2.1, 1.4, 4.2],
+      [2.0, 1.35, 4.7],
       () => this.emitOrRun('wipe_dirty_car', () => this.applyAction('wipe_dirty_car')),
       () => this.currentFloor === 1 && !this.insideCleanCar && !this.dirtyCarWiped
     );
     add(
       'v_dirty_car_2',
       'E · LOOK INSIDE',
-      -3.7,
-      1.15,
+      -5.0,
+      0.85,
       -6.2,
       2.3,
-      [2.1, 1.4, 4.2],
+      [2.0, 1.35, 4.7],
       () => this.emitOrRun('inspect_dirty_car', () => this.applyAction('inspect_dirty_car')),
       () => this.currentFloor === 1 && !this.insideCleanCar && !this.dirtyCarsChecked.has(2)
     );
     add(
       'v_dirty_car_3',
       'E · LOOK INSIDE',
-      3.9,
-      1.15,
+      5.2,
+      0.85,
       7.8,
       2.3,
-      [2.1, 1.4, 4.2],
+      [2.0, 1.35, 4.7],
       () => this.emitOrRun('inspect_dirty_car', () => this.applyAction('inspect_dirty_car')),
       () => this.currentFloor === 1 && !this.insideCleanCar && !this.dirtyCarsChecked.has(3)
     );
     add(
       'v_clean_car_enter',
       'E · GET IN',
-      3.0,
-      1.15,
+      4.08,
+      0.85,
       -4.6,
       2.4,
-      [2.1, 1.4, 4.2],
+      [2.1, 1.35, 4.5],
       () => this.emitOrRun('enter_clean_car', () => this.applyAction('enter_clean_car')),
       () => this.currentFloor === 1 && !this.insideCleanCar && !this.wirelessActive
     );
     add(
       'v_clean_car_dash',
       'E · DASHBOARD',
-      4.35,
-      0.95,
-      -5.2,
+      4.39,
+      0.84,
+      -5.22,
       1.9,
-      [1.3, 0.55, 0.6],
+      [1.66, 0.38, 0.52],
       () => this.emitOrRun('inspect_dashboard', () => this.applyAction('inspect_dashboard')),
       () => this.insideCleanCar && !this.dashboardInspected
     );
     add(
       'v_clean_car_exit',
       'E · UNCLIP THE CABLE',
-      3.5,
-      1.15,
-      -4.6,
+      3.1,
+      0.85,
+      -4.75,
       2.2,
-      [0.85, 1.1, 1.4],
+      [0.45, 1.1, 1.75],
       () => this.emitOrRun('exit_clean_car_wireless', () => this.applyAction('exit_clean_car_wireless')),
       () => this.insideCleanCar && this.escortDeployed && !this.wirelessActive
     );
     add(
       'v_xea_early_doors',
       'X.E.A. DOORS · INSPECT STREAMLINED CARS FIRST',
-      0.0,
-      1.5,
-      -21.5,
-      2.4,
-      [2.6, 2.5, 0.4],
+      0.04,
+      1.76,
+      -22.33,
+      2.5,
+      [3.2, 3.2, 0.35],
       () => this.cb.onReturnTooEarly(),
       () => this.currentFloor === 1 && !this.wirelessActive && !this.insideCleanCar
     );
@@ -1341,11 +1341,11 @@ export class VioletTestWorld {
     add(
       'v_lobby_pc',
       'E · USE',
-      1.1,
-      1.55,
-      -30.4,
+      1.35,
+      1.52,
+      -30.35,
       2.1,
-      [0.7, 0.65, 0.6],
+      [0.62, 0.58, 0.28],
       () => this.cb.onOpenLobbyPC(),
       () => this.currentFloor === 1 && this.wirelessActive && !this.lobbyPcLockedOut
     );
@@ -1353,21 +1353,21 @@ export class VioletTestWorld {
       'v_broken_elev',
       'E · LOOK DOWN THE SHAFT',
       -3.0,
-      1.45,
-      -40.1,
-      2.2,
-      [1.8, 2.3, 0.5],
+      1.5,
+      -41.02,
+      2.3,
+      [2.1, 2.68, 0.5],
       () => this.cb.onInspectBrokenElevator(),
       () => this.currentFloor === 1 && this.wirelessActive
     );
     add(
       'v_lobby_elev',
       'E · ELEVATOR',
-      2.75,
-      1.45,
-      -40.55,
-      2.5,
-      [2.2, 2.4, 0.6],
+      2.8,
+      1.5,
+      -40.85,
+      2.6,
+      [2.4, 2.68, 0.65],
       () => this.cb.onOpenElevatorKeypad(),
       () => this.currentFloor === 1 && this.wirelessActive && !this.climaxActive
     );
@@ -1377,10 +1377,10 @@ export class VioletTestWorld {
       'v_f114_tv',
       'E · LOOK AT THE SCREEN',
       1.2,
-      VIOLET_F114_Y + 1.8,
-      -28.1,
+      VIOLET_F114_Y + 1.85,
+      -27.86,
       2.8,
-      [1.2, 0.9, 0.6],
+      [2.1, 1.18, 0.24],
       () => this.emitOrRun('inspect_f114_tv', () => this.applyAction('inspect_f114_tv')),
       () => this.currentFloor === 114 && !this.f114TvInspected
     );
@@ -1409,11 +1409,11 @@ export class VioletTestWorld {
     add(
       'v_f114_elev',
       'E · ELEVATOR',
-      2.75,
-      VIOLET_F114_Y + 1.4,
-      -33.1,
-      2.5,
-      [2.2, 2.4, 0.6],
+      2.9,
+      VIOLET_F114_Y + 1.34,
+      -33.32,
+      2.6,
+      [2.2, 2.68, 0.65],
       () => this.cb.onOpenElevatorKeypad(),
       () => this.currentFloor === 114
     );
@@ -1422,44 +1422,44 @@ export class VioletTestWorld {
     add(
       'v_f74_signin',
       'E · SIGN-IN SHEET',
-      3.0,
-      VIOLET_F74_Y + 1.15,
+      3.06,
+      VIOLET_F74_Y + 1.04,
       -25.15,
       1.9,
-      [0.42, 0.22, 0.45],
+      [0.32, 0.14, 0.38],
       () => this.emitOrRun('inspect_signin', () => this.applyAction('inspect_signin')),
       () => this.currentFloor === 74 && !this.signInInspected
     );
     add(
       'v_f74_pc',
       'E · USE',
-      3.15,
-      VIOLET_F74_Y + 1.35,
+      3.44,
+      VIOLET_F74_Y + 1.28,
       -26.2,
-      2.0,
-      [0.65, 0.6, 0.55],
+      2.1,
+      [0.32, 0.54, 0.62],
       () => this.cb.onOpenF74PC(),
       () => this.currentFloor === 74
     );
     add(
       'v_f74_notepad',
       'E · READ',
-      3.0,
-      VIOLET_F74_Y + 1.12,
+      3.14,
+      VIOLET_F74_Y + 1.04,
       -27.15,
-      1.85,
-      [0.36, 0.18, 0.38],
+      1.9,
+      [0.26, 0.12, 0.3],
       () => this.emitOrRun('inspect_notepad', () => this.applyAction('inspect_notepad')),
       () => this.currentFloor === 74 && !this.notepadInspected
     );
     add(
       'v_f74_binder',
       'E · TAKE THE BINDER',
-      3.0,
-      VIOLET_F74_Y + 1.15,
-      -27.65,
+      3.1,
+      VIOLET_F74_Y + 1.06,
+      -27.62,
       1.95,
-      [0.42, 0.24, 0.42],
+      [0.34, 0.14, 0.38],
       () => this.emitOrRun('take_lords_tears_binder', () => this.applyAction('take_lords_tears_binder')),
       () => this.currentFloor === 74 && this.borisizkiDoorOpened && !this.binderTaken
     );
@@ -1467,21 +1467,21 @@ export class VioletTestWorld {
       'v_f74_doctor_door',
       'E · OPEN',
       0.0,
-      VIOLET_F74_Y + 1.2,
-      -29.8,
+      VIOLET_F74_Y + 1.19,
+      -30.0,
       2.2,
-      [1.8, 2.35, 0.3],
+      [1.62, 2.38, 0.24],
       () => this.emitOrRun('open_borisizki_door', () => this.applyAction('open_borisizki_door')),
       () => this.currentFloor === 74 && !this.borisizkiDoorOpened
     );
     add(
       'v_f74_medcab_w',
       'E · CABINET',
-      -6.2,
-      VIOLET_F74_Y + 1.5,
+      -6.55,
+      VIOLET_F74_Y + 1.55,
       -39.5,
       2.2,
-      [0.5, 1.4, 1.1],
+      [0.52, 0.96, 1.16],
       () => this.emitOrRun('inspect_med_cab', () => this.applyAction('inspect_med_cab')),
       () => this.currentFloor === 74 && this.borisizkiDoorOpened && !this.medCabInspected
     );
@@ -1489,10 +1489,10 @@ export class VioletTestWorld {
       'v_f74_c4_door',
       'E · SET THE CHARGE',
       0.0,
-      VIOLET_F74_Y + 1.2,
-      -43.5,
+      VIOLET_F74_Y + 1.21,
+      -44.0,
       2.3,
-      [1.9, 2.4, 0.35],
+      [1.82, 2.42, 0.28],
       () => this.emitOrRun('detonate_c4', () => this.applyAction('detonate_c4')),
       () => this.currentFloor === 74 && this.borisizkiDoorOpened && !this.c4Blown
     );
@@ -1522,10 +1522,10 @@ export class VioletTestWorld {
       'v_f74_elev',
       'E · ELEVATOR',
       2.9,
-      VIOLET_F74_Y + 1.4,
-      -20.3,
-      2.5,
-      [2.2, 2.4, 0.6],
+      VIOLET_F74_Y + 1.26,
+      -20.08,
+      2.6,
+      [2.2, 2.52, 0.65],
       () => this.cb.onOpenElevatorKeypad(),
       () => this.currentFloor === 74
     );
