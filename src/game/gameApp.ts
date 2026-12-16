@@ -1245,7 +1245,11 @@ export class GameApp {
       },
       onReturnThroughRift: () => this.triggerExtractionSequence(),
       onNetworkAction: (action) => {
-        if (this.net.isOnline()) this.net.sendBlueAction({ action });
+        if (this.net.isOnline()) {
+          this.net.sendBlueAction({ action });
+        } else {
+          this.handleNetBlueAction({ action, actorId: this.net.myId });
+        }
       },
     });
   }

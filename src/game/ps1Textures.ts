@@ -206,7 +206,9 @@ export function createBluePS1Textures(): BluePS1Textures {
       }
     },
     1,
-    1
+    1,
+    true,
+    true
   );
 
   // 5. Concrete corridor floor tiles (scuffed, dark damp seams)
@@ -231,7 +233,9 @@ export function createBluePS1Textures(): BluePS1Textures {
       }
     },
     2,
-    14
+    14,
+    true,
+    true
   );
 
   // 6. Concrete ceiling
@@ -248,7 +252,9 @@ export function createBluePS1Textures(): BluePS1Textures {
       }
     },
     2,
-    14
+    14,
+    true,
+    true
   );
 
   // 7. Heavy institutional painted steel bunker door (flush, weathered, zero goofy cartoons)

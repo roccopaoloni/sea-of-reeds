@@ -1451,8 +1451,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_bunker_hatch',
-      position: new THREE.Vector3(20.5, GREEN_CELLAR_Y + 0.35, -14.5),
-      radius: 2.5,
+      position: new THREE.Vector3(20.5, GREEN_CELLAR_Y + 0.25, -14.5),
+      size: [1.35, 0.35, 1.35],
+      radius: 2.1,
       enabled: () => true,
       get label() {
         if (!self.hatchOpened) return 'E · TURN THE WHEEL';
@@ -1471,8 +1472,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_diary',
-      position: new THREE.Vector3(20.55, GREEN_BUNKER_Y + 0.25, -16.75),
-      radius: 2.4,
+      position: new THREE.Vector3(20.55, GREEN_BUNKER_Y + 0.2, -16.75),
+      size: [0.36, 0.16, 0.42],
+      radius: 2.0,
       enabled: () => !this.diaryTaken,
       label: 'E · TAKE THE BOOK',
       onInteract: () => this.dispatchOrApply('take_diary'),
@@ -1481,7 +1483,8 @@ export class GreenTestWorld {
     this.interactables.push({
       id: 'green_clippings',
       position: new THREE.Vector3(24.28, GREEN_BUNKER_Y + 0.85, -14.25),
-      radius: 2.5,
+      size: [0.55, 0.45, 0.55],
+      radius: 1.9,
       enabled: () => !this.clippingsTaken,
       label: 'E · TAKE THE CLIPPINGS',
       onInteract: () => this.dispatchOrApply('take_clippings'),
@@ -1489,8 +1492,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_revolver',
-      position: new THREE.Vector3(22.05, GREEN_BUNKER_Y + 0.25, -16.05),
-      radius: 2.3,
+      position: new THREE.Vector3(22.05, GREEN_BUNKER_Y + 0.2, -16.05),
+      size: [0.38, 0.16, 0.38],
+      radius: 2.0,
       enabled: () => true,
       get label() {
         return self.revolverInspected ? 'EMPTY' : 'E · REVOLVER';
@@ -1506,7 +1510,8 @@ export class GreenTestWorld {
     this.interactables.push({
       id: 'green_ethernet',
       position: new THREE.Vector3(21.35, GREEN_BUNKER_Y + 1.25, -11.75),
-      radius: 2.5,
+      size: [0.65, 0.75, 0.35],
+      radius: 1.9,
       enabled: () => true,
       get label() {
         return self.ethernetInspected ? 'NO' : 'E · TOUCH IT';
@@ -1516,8 +1521,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_bunker_ladder',
-      position: new THREE.Vector3(20.5, GREEN_BUNKER_Y + 1.15, -14.95),
-      radius: 2.4,
+      position: new THREE.Vector3(20.5, GREEN_BUNKER_Y + 1.35, -14.95),
+      size: [0.75, 2.5, 0.45],
+      radius: 1.95,
       enabled: () => this.tunnelFigureTimer <= 0,
       label: 'E · CLIMB',
       onInteract: () => {
@@ -1535,8 +1541,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_kitchen_hatch_up',
-      position: new THREE.Vector3(25.0, GREEN_CELLAR_Y + 1.4, -10.5),
-      radius: 2.6,
+      position: new THREE.Vector3(25.0, GREEN_CELLAR_Y + 1.5, -10.5),
+      size: [1.1, 2.4, 0.85],
+      radius: 2.1,
       enabled: () => true,
       get label() {
         if (!self.uncleanStealthCompleted) return 'E · UP';
@@ -1554,8 +1561,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_kitchen_hatch_down',
-      position: new THREE.Vector3(25.0, GREEN_HOUSE1_Y + 0.35, -10.0),
-      radius: 2.4,
+      position: new THREE.Vector3(25.0, GREEN_HOUSE1_Y + 0.15, -10.0),
+      size: [1.1, 0.35, 1.1],
+      radius: 2.0,
       enabled: () => this.kitchenHatchOpened,
       label: 'E · DOWN',
       onInteract: () => this.cb.onKitchenHatchClimb('down'),
@@ -1564,7 +1572,8 @@ export class GreenTestWorld {
     this.interactables.push({
       id: 'green_fridge',
       position: new THREE.Vector3(26.6, GREEN_HOUSE1_Y + 1.0, -13.5),
-      radius: 2.4,
+      size: [0.95, 1.95, 0.95],
+      radius: 1.9,
       enabled: () => !this.fridgeInspected,
       label: 'E · LOOK INSIDE',
       onInteract: () => {
@@ -1576,7 +1585,8 @@ export class GreenTestWorld {
     this.interactables.push({
       id: 'green_laptop',
       position: new THREE.Vector3(18.5, GREEN_HOUSE1_Y + 0.72, -15.0),
-      radius: 2.5,
+      size: [0.46, 0.34, 0.42],
+      radius: 1.9,
       enabled: () => true,
       get label() {
         if (self.laptopState === 'closed') return 'E · OPEN IT';
@@ -1595,8 +1605,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_front_door',
-      position: new THREE.Vector3(14.55, GREEN_HOUSE1_Y + 1.3, -12.8),
-      radius: 2.3,
+      position: new THREE.Vector3(14.55, GREEN_HOUSE1_Y + 1.2, -12.8),
+      size: [0.35, 2.25, 1.15],
+      radius: 1.9,
       enabled: () => !this.nailedDoorInspected,
       label: 'E · FRONT DOOR',
       onInteract: () => {
@@ -1607,8 +1618,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_door_master',
-      position: new THREE.Vector3(22.05, GREEN_HOUSE2_Y + 1.2, -11.9),
-      radius: 2.3,
+      position: new THREE.Vector3(22.05, GREEN_HOUSE2_Y + 1.15, -11.9),
+      size: [0.35, 2.25, 1.1],
+      radius: 1.9,
       enabled: () => !this.masterDoorOpened,
       label: 'E · OPEN',
       onInteract: () => this.dispatchOrApply('open_master_door'),
@@ -1616,8 +1628,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_jewelry',
-      position: new THREE.Vector3(25.6, GREEN_HOUSE2_Y + 0.8, -10.6),
-      radius: 2.5,
+      position: new THREE.Vector3(25.6, GREEN_HOUSE2_Y + 0.85, -10.6),
+      size: [0.55, 0.32, 0.45],
+      radius: 1.85,
       enabled: () => this.masterDoorOpened && !this.jewelryInspected,
       label: 'E · JEWELRY',
       onInteract: () => this.dispatchOrApply('inspect_jewelry'),
@@ -1626,7 +1639,8 @@ export class GreenTestWorld {
     this.interactables.push({
       id: 'green_dumbwaiter',
       position: new THREE.Vector3(21.0, GREEN_HOUSE2_Y + 1.2, -6.65),
-      radius: 2.2,
+      size: [0.95, 1.15, 0.35],
+      radius: 1.85,
       enabled: () => !this.dumbwaiterInspected,
       label: 'E · DUMBWAITER',
       onInteract: () => {
@@ -1637,8 +1651,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_door_kids',
-      position: new THREE.Vector3(19.95, GREEN_HOUSE2_Y + 1.2, -11.9),
-      radius: 2.3,
+      position: new THREE.Vector3(19.95, GREEN_HOUSE2_Y + 1.15, -11.9),
+      size: [0.35, 2.25, 1.1],
+      radius: 1.9,
       enabled: () => !this.kidsDoorOpened,
       label: 'E · OPEN',
       onInteract: () => this.dispatchOrApply('open_children_door'),
@@ -1646,8 +1661,9 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_kids_window',
-      position: new THREE.Vector3(14.75, GREEN_HOUSE2_Y + 1.4, -11.5),
-      radius: 2.7,
+      position: new THREE.Vector3(14.75, GREEN_HOUSE2_Y + 1.45, -11.5),
+      size: [0.35, 1.55, 1.65],
+      radius: 2.1,
       enabled: () => this.kidsDoorOpened && !this.windowWiped,
       label: 'E · WIPE THE GLASS',
       onInteract: () => this.dispatchOrApply('wipe_window'),
@@ -1656,7 +1672,8 @@ export class GreenTestWorld {
     this.interactables.push({
       id: 'green_return_rift',
       position: new THREE.Vector3(0, greenTerrainHeight(0, 28.4) + 1.4, 28.0),
-      radius: 3.4,
+      size: [1.8, 2.5, 0.7],
+      radius: 2.6,
       enabled: () => true,
       get label() {
         return self.windowWiped ? 'E · GO HOME' : 'NOT YET';

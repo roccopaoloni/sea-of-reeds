@@ -1,20 +1,17 @@
 import * as THREE from 'three';
-import { TessellateModifier } from 'three/examples/jsm/modifiers/TessellateModifier.js';
 
 /**
- * PS1 geometry artefacts applied to every built-in Three.js material:
- * - integer vertex snapping (guarded against near-plane explosion & shadow-map depth passes!)
- * - semi-affine UVs on static geometry (guarded against non-uniform sliver explosion)
+ * PS1 geometry & shading helpers applied to built-in Three.js materials:
+ * - gentle distance-faded integer vertex snapping (guarded against near-plane pops & shadow-map depth passes!)
+ * - perspective-correct UVs (no affine UV swimming/warping that causes floor/wall dizziness)
  * - shared ultra-cheap PS1 contact-shadow decals so monsters, Watchers, and props never float
  *
  * This edits THREE.ShaderChunk, so it must be imported before any material compiles
  * (main.ts imports it first).
  */
 
-/** Half-resolution of the virtual vertex grid. 400x224 is authentic 16:9 PS1 GTE precision. */
-const SNAP_GRID = 'vec2(200.0, 112.0)';
-/** Lower = more affine buckling. 1.25 preserves PS1 charm without swimming huge floors. */
-const AFFINE_BIAS = '1.25';
+/** Half-resolution of the virtual vertex grid. Fine enough to prevent dizzying floor/wall lurching. */
+const SNAP_GRID = 'vec2(320.0, 180.0)';
 
 /** Global runtime PS1 parameters (allows toggling PS1 snapping live in Settings). */
 export const ps1RuntimeConfig = {
@@ -24,9 +21,11 @@ export const ps1RuntimeConfig = {
 
 /** Append to a hand-written vertex shader after gl_Position is assigned. */
 export const PS1_SNAP_GLSL = `
-  if (gl_Position.w > 0.14) {
+  if (gl_Position.w > 0.6) {
     vec2 ps1Ndc = gl_Position.xy / gl_Position.w;
-    gl_Position.xy = (floor(ps1Ndc * ${SNAP_GRID} + 0.5) / ${SNAP_GRID}) * gl_Position.w;
+    vec2 ps1Snapped = floor(ps1Ndc * ${SNAP_GRID} + 0.5) / ${SNAP_GRID};
+    float ps1Fade = smoothstep(0.6, 2.4, gl_Position.w);
+    gl_Position.xy = mix(ps1Ndc, ps1Snapped, ps1Fade) * gl_Position.w;
   }
 `;
 
@@ -37,39 +36,15 @@ export function installPs1Shading(): void {
   installed = true;
   const chunk = THREE.ShaderChunk as unknown as Record<string, string>;
 
-  chunk.uv_pars_vertex += `
-#if defined( USE_MAP ) && defined( PS1_AFFINE )
-  varying float vPs1W;
-#endif
-`;
-  chunk.uv_pars_fragment += `
-#if defined( USE_MAP ) && defined( PS1_AFFINE )
-  varying float vPs1W;
-#endif
-`;
   // Guard DEPTH_PACKING so shadow-map depth passes never PS1-snap and swim!
   chunk.project_vertex += `
 #if !defined( PS1_NO_SNAP ) && !defined( DEPTH_PACKING )
 ${PS1_SNAP_GLSL}
 #endif
-#if defined( USE_MAP ) && defined( PS1_AFFINE )
-  vPs1W = max( gl_Position.w, 0.08 ) + ${AFFINE_BIAS};
-  vMapUv *= vPs1W;
-#endif
 `;
-  chunk.map_fragment = chunk.map_fragment.replace(
-    'texture2D( map, vMapUv )',
-    `texture2D( map,
-    #ifdef PS1_AFFINE
-      vMapUv / vPs1W
-    #else
-      vMapUv
-    #endif
-    )`
-  );
 }
 
-/** Toggle PS1 vertex snap / affine defines on a live scene when Settings change. */
+/** Toggle PS1 vertex snap defines on a live scene when Settings change. */
 export function applyPs1ModeToScene(scene: THREE.Scene, enabled: boolean): void {
   ps1RuntimeConfig.snapEnabled = enabled;
   scene.traverse((o) => {
@@ -91,28 +66,7 @@ export function applyPs1ModeToScene(scene: THREE.Scene, enabled: boolean): void 
   });
 }
 
-const tmpA = new THREE.Vector3();
-const tmpB = new THREE.Vector3();
-const tmpC = new THREE.Vector3();
-
-function longestEdge(geo: THREE.BufferGeometry, scale: THREE.Vector3): number {
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const idx = geo.index;
-  const tris = (idx ? idx.count : pos.count) / 3;
-  let best = 0;
-  for (let t = 0; t < tris; t++) {
-    const a = idx ? idx.getX(t * 3) : t * 3;
-    const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
-    const c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
-    tmpA.fromBufferAttribute(pos, a).multiply(scale);
-    tmpB.fromBufferAttribute(pos, b).multiply(scale);
-    tmpC.fromBufferAttribute(pos, c).multiply(scale);
-    best = Math.max(best, tmpA.distanceToSquared(tmpB), tmpB.distanceToSquared(tmpC), tmpC.distanceToSquared(tmpA));
-  }
-  return Math.sqrt(best);
-}
-
-/** TessellateModifier reads raw arrays, so quantised GLB attributes must become plain floats first. */
+/** Convert quantised/interleaved GLB attributes into plain Float32Arrays for safe static batching. */
 export function toFloatAttributes(src: THREE.BufferGeometry): THREE.BufferGeometry {
   const geo = src.clone();
   for (const name of ['position', 'normal', 'uv', 'uv1', 'color'] as const) {
@@ -131,61 +85,27 @@ export function toFloatAttributes(src: THREE.BufferGeometry): THREE.BufferGeomet
   return geo;
 }
 
-const MAX_EDGE = 2.8;
-const processed = new WeakSet<THREE.BufferGeometry>();
-
 /**
- * Real PS1 games hid affine warping by tessellating big walls. Split long edges of
- * textured static meshes safely (avoiding sliver explosions on non-uniform thin slabs),
- * then switch the affine path on for them.
+ * Prepare static scene materials for PS1 rendering.
+ * Keeps UVs perspective-correct (avoiding affine floor/wall texture shifting & motion sickness)
+ * and disables vertex snapping on large static surfaces when PS1 snapping is toggled off.
  */
 export function ps1ifyStatic(root: THREE.Object3D): void {
-  root.updateMatrixWorld(true);
-  const scale = new THREE.Vector3();
-  root.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || (mesh as unknown as THREE.SkinnedMesh).isSkinnedMesh) return;
-    if ((mesh as unknown as THREE.InstancedMesh).isInstancedMesh) return;
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    const textured = mats.some((m) => m && 'map' in m && (m as THREE.MeshStandardMaterial).map);
-    if (!textured || Array.isArray(mesh.material)) return;
-    if (mesh.geometry.morphAttributes.position) return;
-
-    const tris = (mesh.geometry.index?.count ?? mesh.geometry.attributes.position.count) / 3;
-    if (tris > 2800) return;
-
-    mesh.getWorldScale(scale);
-    scale.set(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
-    const minS = Math.max(Math.min(scale.x, scale.y, scale.z), 0.001);
-    const maxS = Math.max(scale.x, scale.y, scale.z, 0.001);
-    const edge = longestEdge(mesh.geometry, scale);
-    if (edge > 46) return;
-
-    // Avoid sliver-triangle explosions on heavily stretched thin slabs (maxS / minS > 5)
-    if (edge > MAX_EDGE && !processed.has(mesh.geometry) && maxS / minS <= 5.0) {
-      const steps = Math.min(3, Math.max(1, Math.ceil(Math.log2(edge / MAX_EDGE))));
-      const floatCopy = toFloatAttributes(mesh.geometry);
-      const split = new TessellateModifier(MAX_EDGE / maxS, steps).modify(floatCopy);
-      floatCopy.dispose();
-      const origGeo = mesh.geometry;
-      processed.add(origGeo);
-      processed.add(split);
-      if (origGeo.userData?.__cachedAsset) {
-        split.userData.__cachedAsset = true;
-      } else {
-        origGeo.dispose();
+  if (!ps1RuntimeConfig.snapEnabled) {
+    root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m || (m as THREE.ShaderMaterial).isShaderMaterial) continue;
+        if (!m.defines) m.defines = {};
+        if (!('PS1_NO_SNAP' in m.defines)) {
+          m.defines.PS1_NO_SNAP = '';
+          m.needsUpdate = true;
+        }
       }
-      mesh.geometry = split;
-    }
-    for (const m of mats) {
-      const std = m as THREE.MeshStandardMaterial;
-      if (!std.defines) std.defines = {};
-      if (!std.defines.PS1_AFFINE) {
-        std.defines.PS1_AFFINE = '';
-        std.needsUpdate = true;
-      }
-    }
-  });
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------

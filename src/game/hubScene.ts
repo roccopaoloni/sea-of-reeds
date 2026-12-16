@@ -252,8 +252,9 @@ export class HubScene {
     this.discPromptItem = {
       id: 'hub_disc',
       label: 'E · TAKE IT',
-      position: new THREE.Vector3(-0.22, 1.05, -1.38),
-      radius: 2.35,
+      position: new THREE.Vector3(-0.22, 1.12, -1.39),
+      size: [0.30, 0.08, 0.31],
+      radius: 1.75,
       enabled: () => !cb.hasDisc(),
       onInteract: cb.onTakeDisc,
     };
@@ -262,16 +263,18 @@ export class HubScene {
     this.mirrorPromptItem = {
       id: 'hub_mirror',
       label: 'E · PRESS THE DISC TO THE GLASS',
-      position: new THREE.Vector3(-0.22, 1.45, -2.05),
-      radius: 2.75,
+      position: new THREE.Vector3(-0.22, 1.42, -2.14),
+      size: [1.58, 2.30, 0.14],
+      radius: 2.15,
       onInteract: cb.onCrossMirror,
     };
     this.interactables.push(this.mirrorPromptItem);
     this.interactables.push({
       id: 'hub_corkboard',
       label: 'E · EXAMINE FILES & PHOTOGRAPHS',
-      position: new THREE.Vector3(-2.45, 1.55, -0.58),
-      radius: 2.35,
+      position: new THREE.Vector3(-2.61, 1.66, -0.58),
+      size: [0.16, 1.36, 2.24],
+      radius: 1.95,
       enabled: () => !!this.cb.onInspectBoard,
       onInteract: () => this.cb.onInspectBoard?.(),
     });

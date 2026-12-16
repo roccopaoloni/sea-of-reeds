@@ -244,29 +244,58 @@ def build_hands(mats, col):
     for i in range(3):
         b.box('dark', (-0.0475, -0.045 + i * 0.035, -0.012), (0.002, 0.016, 0.05))
     b.done(grime=0.25)
-    f = Field((-0.075, -0.175, 0.03), (0.10, 0.075, 0.155), 0.0030)
-    f.add(f.ellipsoid((0.022, -0.014, 0.103), (0.029, 0.047, 0.023), rot_y=0.35))
+    # --- Right hand gripping the battery lamp handle naturally (briefcase/lantern carry):
+    # Back of hand on the right (+X), 4 fingers wrapping UNDER the handle and curling UP on the left (-X),
+    # index at front (+Y) to pinky at back (-Y), and thumb wrapping forward OVER THE TOP (+Z) from right to left.
+    f = Field((-0.075, -0.175, 0.025), (0.115, 0.080, 0.160), 0.0030)
+    # Palm / metacarpal body on the right-upper side of the handle
+    f.add(f.ellipsoid((0.028, -0.012, 0.088), (0.024, 0.048, 0.028), rot_y=-0.22))
+    # 4 fingers (index at front +Y -> pinky at back -Y): down the right (+X), under (-Z), curling up the left (-X)
     for i in range(4):
         y = 0.028 - i * 0.0245
-        f.add(f.chain([(0.026, y, 0.110), (0.004, y + 0.002, 0.1095), (-0.018, y + 0.002, 0.097), (-0.017, y + 0.001, 0.076), (0.002, y, 0.0675)],
-                      [0.0135, 0.0130, 0.0122, 0.0115, 0.0100], 0.004), 0.0045)
-    f.add(f.chain([(0.032, 0.008, 0.094), (0.026, 0.036, 0.083), (0.010, 0.050, 0.078)], [0.0155, 0.0130, 0.0108], 0.005), 0.008)
-    w, e = (0.046, -0.082, 0.094), (0.170, -0.330, 0.020)
-    f.add(f.capsule((0.026, -0.04, 0.100), w, 0.026, 0.030), 0.016)
+        r_scale = (1.02, 1.00, 0.96, 0.88)[i]
+        tip_z = (0.095, 0.097, 0.094, 0.088)[i]
+        f.add(f.chain([
+            (0.030, y, 0.082),
+            (0.024, y, 0.065),
+            (0.000, y, 0.060),
+            (-0.021, y, 0.072),
+            (-0.019, y, tip_z),
+        ], [r * r_scale for r in (0.0132, 0.0124, 0.0118, 0.0110, 0.0098)], 0.004), 0.0045)
+    # Right thumb: starts from upper-inner-back of palm, curves forward (+Y) and left (-X) over the TOP of the handle
+    f.add(f.chain([
+        (0.024, -0.022, 0.104),
+        (0.008, 0.008, 0.111),
+        (-0.010, 0.030, 0.105),
+        (-0.018, 0.040, 0.096),
+    ], [0.0155, 0.0138, 0.0120, 0.0105], 0.005), 0.008)
+    w, e = (0.052, -0.088, 0.086), (0.172, -0.335, 0.012)
+    f.add(f.capsule((0.032, -0.042, 0.088), w, 0.026, 0.030), 0.016)
     arm(f, w, e)
     f.noise(0.0009, 190, seed=9)
     f.to_object('FP_Lantern_Hand', 900, mats['glove'], col, uv_scale=16, ao_dist=0.012)
     sleeve('FP_Lantern_Sleeve', w, e, mats, col, (0, 0, 0))
 
     # --- Left hand holding the disc by its rim. Origin at the disc's centre, its face toward the viewer (-Y).
-    f = Field((-0.12, -0.14, -0.15), (0.085, 0.07, 0.085), 0.0032)
-    f.add(f.ellipsoid((-0.012, 0.030, -0.040), (0.040, 0.021, 0.044)))
-    for i, x in enumerate((-0.044, -0.018, 0.008, 0.032)):
-        top = (0.034, 0.047, 0.047, 0.036)[i]
-        f.add(f.chain([(x * 0.85, 0.032, -0.010), (x, 0.030, top * 0.55), (x * 1.02, 0.020, top + 0.009), (x * 0.98, -0.004, top + 0.010)],
-                      [0.0135, 0.0122, 0.0112, 0.0098], 0.004), 0.006)
-    f.add(f.chain([(0.018, 0.022, -0.060), (0.034, -0.006, -0.050), (0.026, -0.017, -0.026)], [0.0155, 0.0135, 0.0110], 0.005), 0.009)
-    w, e = (-0.030, 0.012, -0.092), (-0.130, -0.240, -0.190)
+    # True LEFT hand with palm facing viewer (-Y): thumb on the LEFT (-X), index-to-pinky running left (-X) to right (+X).
+    f = Field((-0.125, -0.14, -0.15), (0.095, 0.075, 0.085), 0.0032)
+    f.add(f.ellipsoid((-0.002, 0.028, -0.040), (0.040, 0.021, 0.044)))
+    for i, x in enumerate((-0.032, -0.008, 0.016, 0.039)):
+        top = (0.044, 0.049, 0.044, 0.033)[i]
+        r_scale = (1.00, 1.02, 0.96, 0.86)[i]
+        f.add(f.chain([
+            (x * 0.85, 0.030, -0.010),
+            (x, 0.028, top * 0.55),
+            (x * 1.02, 0.019, top + 0.009),
+            (x * 0.98, -0.004, top + 0.009),
+        ], [r * r_scale for r in (0.0132, 0.0120, 0.0110, 0.0096)], 0.004), 0.006)
+    # Left thumb on the LEFT (-X) side curving onto the lower-left front rim of the disc
+    f.add(f.chain([
+        (-0.030, 0.020, -0.056),
+        (-0.048, -0.004, -0.044),
+        (-0.036, -0.016, -0.020),
+    ], [0.0155, 0.0135, 0.0110], 0.005), 0.009)
+    w, e = (-0.018, 0.012, -0.092), (-0.125, -0.240, -0.190)
     arm(f, w, e)
     f.noise(0.0009, 190, seed=10)
     f.to_object('FP_Disc_Hand', 900, mats['glove'], col, uv_scale=16, ao_dist=0.012)

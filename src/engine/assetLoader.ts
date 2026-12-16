@@ -55,8 +55,8 @@ export function enforcePS1Materials(root: THREE.Object3D): void {
         const tex = std[slot];
         if (tex && tex.magFilter !== THREE.NearestFilter) {
           tex.magFilter = THREE.NearestFilter;
-          tex.minFilter = THREE.NearestFilter;
-          tex.generateMipmaps = false;
+          tex.minFilter = THREE.NearestMipmapLinearFilter;
+          tex.generateMipmaps = true;
           tex.needsUpdate = true;
         }
       });

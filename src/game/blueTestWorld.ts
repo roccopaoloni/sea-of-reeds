@@ -2161,8 +2161,9 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'hole_descend',
       label: 'E · GO DOWN',
-      position: new THREE.Vector3(0, holeY + 0.5, BLUE_HOLE_Z + 1.9),
-      radius: 3.4,
+      position: new THREE.Vector3(0, holeY + 0.1, BLUE_HOLE_Z),
+      size: [3.2, 1.4, 3.2],
+      radius: 2.6,
       enabled: () => !this.returnPhaseActive,
       onInteract: () => this.cb.onDescendHole(),
     });
@@ -2171,7 +2172,8 @@ export class BlueTestWorld {
       id: 'entry_rift',
       label: 'E · GO HOME',
       position: new THREE.Vector3(0, blueCanonTerrainHeight(0, 2.6) + 1.38, 2.6),
-      radius: 4.2,
+      size: [1.8, 2.5, 0.7],
+      radius: 2.8,
       enabled: () => this.returnPhaseActive,
       onInteract: () => this.cb.onReturnThroughRift(),
     });
@@ -2179,8 +2181,9 @@ export class BlueTestWorld {
     const r1Item: Interactable = {
       id: 'door_r1',
       label: 'E · TRY IT',
-      position: new THREE.Vector3(1.5, y0 + 1.2, -142),
-      radius: 2.3,
+      position: new THREE.Vector3(1.58, y0 + 1.17, -142),
+      size: [0.22, 2.34, 1.16],
+      radius: 1.9,
       onInteract: () => this.dispatchOrExec('door_r1', () => this.execDoorR1()),
     };
     this.interactables.push(r1Item);
@@ -2188,8 +2191,9 @@ export class BlueTestWorld {
     const r2Item: Interactable = {
       id: 'door_r2',
       label: 'E · PUSH',
-      position: new THREE.Vector3(1.5, y0 + 1.2, -152),
-      radius: 2.3,
+      position: new THREE.Vector3(1.58, y0 + 1.17, -152),
+      size: [0.22, 2.34, 1.16],
+      radius: 1.9,
       enabled: () => this.r2HandState === 'idle',
       onInteract: () => this.dispatchOrExec('door_r2_push', () => this.execDoorR2Push()),
     };
@@ -2198,8 +2202,9 @@ export class BlueTestWorld {
     const r3Item: Interactable = {
       id: 'door_r3',
       label: 'E · TRY IT',
-      position: new THREE.Vector3(1.5, y0 + 1.2, -162),
-      radius: 2.3,
+      position: new THREE.Vector3(1.58, y0 + 1.17, -162),
+      size: [0.22, 2.34, 1.16],
+      radius: 1.9,
       onInteract: () => this.dispatchOrExec('door_r3', () => this.execDoorR3()),
     };
     this.interactables.push(r3Item);
@@ -2207,8 +2212,9 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'door_l3',
       label: 'E · OPEN',
-      position: new THREE.Vector3(-1.5, y0 + 1.2, -162),
-      radius: 2.3,
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -162),
+      size: [0.22, 2.34, 1.16],
+      radius: 1.9,
       enabled: () => !this.l3Opened,
       onInteract: () => this.dispatchOrExec('door_l3_open', () => this.execDoorL3Open()),
     });
@@ -2216,8 +2222,9 @@ export class BlueTestWorld {
     const l2Item: Interactable = {
       id: 'door_l2',
       label: 'E · LOOK',
-      position: new THREE.Vector3(-1.5, y0 + 1.2, -152),
-      radius: 2.3,
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -152),
+      size: [0.22, 2.34, 1.16],
+      radius: 1.9,
       onInteract: () => this.dispatchOrExec('door_l2', () => this.execDoorL2()),
     };
     this.interactables.push(l2Item);
@@ -2225,8 +2232,9 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'door_l1',
       label: 'E · TURN THE KEY',
-      position: new THREE.Vector3(-1.5, y0 + 1.2, -142),
-      radius: 2.35,
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -142),
+      size: [0.22, 2.34, 1.16],
+      radius: 1.9,
       enabled: () => !this.l1Unlocked,
       onInteract: () => this.dispatchOrExec('door_l1_unlock', () => this.execDoorL1Unlock()),
     });
@@ -2234,9 +2242,10 @@ export class BlueTestWorld {
     const l1ForceItem: Interactable = {
       id: 'door_l1_force',
       label: 'E · PUSH',
-      // Centered on the doorway threshold so both trapped players inside L-1 AND teammates in the corridor can force it open
-      position: new THREE.Vector3(-1.62, y0 + 1.2, -142),
-      radius: 2.65,
+      // Fitted to Door L-1's slab so both trapped players inside L-1 AND teammates in the corridor can force it open
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -142),
+      size: [0.28, 2.34, 1.16],
+      radius: 2.0,
       enabled: () =>
         this.screechTriggered &&
         this.doors['L1'].currentAngle < 0.72,
@@ -2247,8 +2256,9 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'l1_clipping',
       label: 'E · TAKE CLIPPINGS',
-      position: new THREE.Vector3(-3.35, y0 + 1.5, -144.1),
-      radius: 2.4,
+      position: new THREE.Vector3(-3.38, y0 + 1.52, -144.16),
+      size: [1.05, 0.72, 0.14],
+      radius: 1.85,
       enabled: () => this.l1Unlocked && !this.clippingTaken,
       onInteract: () => this.dispatchOrExec('l1_clipping', () => this.execClippingTaken(true)),
     });
@@ -2256,8 +2266,9 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'l1_book',
       label: 'E · READ',
-      position: new THREE.Vector3(-4.18, y0 + 0.3, -142.65),
-      radius: 2.45,
+      position: new THREE.Vector3(-4.18, y0 + 0.05, -142.65),
+      size: [0.34, 0.12, 0.40],
+      radius: 1.95,
       enabled: () => this.l1Unlocked && !this.screechTriggered,
       onInteract: () => this.dispatchOrExec('l1_book_screech', () => this.triggerScreechEvent()),
     });
@@ -2265,8 +2276,9 @@ export class BlueTestWorld {
     const d7Item: Interactable = {
       id: 'door_07',
       label: 'E · LISTEN',
-      position: new THREE.Vector3(0, y0 + 1.25, BLUE_CORRIDOR_END_Z + 0.9),
-      radius: 2.85,
+      position: new THREE.Vector3(0, y0 + 1.17, BLUE_CORRIDOR_END_Z),
+      size: [1.16, 2.34, 0.24],
+      radius: 2.05,
       enabled: () => this.door7ScarePhase === 'idle' || this.door7ScarePhase === 'done',
       onInteract: () => this.dispatchOrExec('door7_scare', () => this.execDoor7Scare()),
     };
@@ -2275,8 +2287,9 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'shaft_cable_blocked',
       label: 'E · PULL THE CABLE',
-      position: new THREE.Vector3(0, y0 + 1.2, BLUE_HOLE_Z - 1.2),
-      radius: 3.4,
+      position: new THREE.Vector3(0, y0 + 1.35, BLUE_HOLE_Z + 0.1),
+      size: [0.55, 2.6, 0.55],
+      radius: 2.3,
       enabled: () => !this.returnPhaseActive && !this.areAllBunkerDoorsExplored(),
       onInteract: () => this.cb.onTryReturnTooEarly(),
     });

@@ -532,7 +532,8 @@ export class VioletBlankCity {
         id: 'v_blank_house_room',
         label: 'E · INSPECT BLANK INTERIOR',
         position: new THREE.Vector3(-21.2, 1.15, -22.2),
-        radius: 3.6,
+        size: [1.6, 1.6, 1.6],
+        radius: 2.4,
         enabled: () => !this.blankHouseFound,
         onInteract: () => {
           this.blankHouseFound = true;
@@ -543,7 +544,8 @@ export class VioletBlankCity {
         id: 'v_blank_shop_shelves',
         label: 'E · INSPECT BLANK SHELVES',
         position: new THREE.Vector3(21.8, 1.25, -20.8),
-        radius: 3.8,
+        size: [1.2, 2.0, 2.2],
+        radius: 2.4,
         enabled: () => !this.blankShopFound,
         onInteract: () => {
           this.blankShopFound = true;
@@ -554,7 +556,8 @@ export class VioletBlankCity {
         id: 'v_civic_notice',
         label: 'E · READ LOCKDOWN NOTICE',
         position: new THREE.Vector3(23.8, 0.85, 5.15),
-        radius: 3.0,
+        size: [0.8, 0.9, 0.5],
+        radius: 2.0,
         enabled: () => true,
         onInteract: () => {
           this.noticeRead = true;
@@ -565,7 +568,8 @@ export class VioletBlankCity {
         id: 'v_blank_flat_breach',
         label: 'E · EXAMINE CRACKED WALL',
         position: new THREE.Vector3(-37.2, 1.25, 1.5),
-        radius: 3.6,
+        size: [0.6, 2.2, 1.8],
+        radius: 2.4,
         enabled: () => !this.flatBreached,
         onInteract: () => {
           this.triggerFlatBreach();

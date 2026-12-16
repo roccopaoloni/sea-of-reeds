@@ -54,7 +54,8 @@ export class HubHaunt {
     this.line.build(false);
     this.line.group.visible = false;
     interactables.push({
-      id: 'hub_phone', label: 'E · ANSWER', position: PHONE, radius: 2.1,
+      id: 'hub_phone', label: 'E · ANSWER', position: new THREE.Vector3(-1.46, 1.48, -2.48),
+      size: [0.26, 0.32, 0.16], radius: 1.7,
       enabled: () => this.rings > 0 && !this.answered,
       onInteract: () => {
         this.answered = true;
