@@ -276,26 +276,41 @@ def build_hands(mats, col):
     f.to_object('FP_Lantern_Hand', 900, mats['glove'], col, uv_scale=16, ao_dist=0.012)
     sleeve('FP_Lantern_Sleeve', w, e, mats, col, (0, 0, 0))
 
-    # --- Left hand holding the disc by its rim. Origin at the disc's centre, its face toward the viewer (-Y).
-    # True LEFT hand with palm facing viewer (-Y): thumb on the LEFT (-X), index-to-pinky running left (-X) to right (+X).
-    f = Field((-0.125, -0.14, -0.15), (0.095, 0.075, 0.085), 0.0032)
-    f.add(f.ellipsoid((-0.002, 0.028, -0.040), (0.040, 0.021, 0.044)))
-    for i, x in enumerate((-0.032, -0.008, 0.016, 0.039)):
-        top = (0.044, 0.049, 0.044, 0.033)[i]
-        r_scale = (1.00, 1.02, 0.96, 0.86)[i]
-        f.add(f.chain([
-            (x * 0.85, 0.030, -0.010),
-            (x, 0.028, top * 0.55),
-            (x * 1.02, 0.019, top + 0.009),
-            (x * 0.98, -0.004, top + 0.009),
-        ], [r * r_scale for r in (0.0132, 0.0120, 0.0110, 0.0096)], 0.004), 0.006)
-    # Left thumb on the LEFT (-X) side curving onto the lower-left front rim of the disc
+    # --- Left hand holding the disc from behind to hold & press it flat onto the mirror.
+    # Origin is at the disc's centre (radius 0.046, thickness 0.014, faces at y = +/-0.007).
+    # True LEFT hand with BACK OF HAND facing viewer (-Y) and PALM facing forward (+Y, toward mirror):
+    # thumb on the RIGHT (+X, medial/inner side), index->middle->ring->pinky running right (+X) to left (-X).
+    f = Field((-0.145, -0.175, -0.165), (0.095, 0.045, 0.080), 0.0030)
+    # Metacarpal palm body seated behind (-Y) and below (-Z) the disc so the glowing stone stays visible above the grip
+    f.add(f.ellipsoid((-0.012, -0.030, -0.056), (0.041, 0.020, 0.038), rot_x=-0.12))
+    # 4 fingers from INDEX (+X, right) -> MIDDLE -> RING -> PINKY (-X, far left),
+    # arching up from the back-of-hand knuckles (-Y) to grip around the upper & left rim of the disc (+Y)
+    finger_specs = [
+        # Index (right-top rim)
+        ([(0.019, -0.028, -0.026), (0.028, -0.022, 0.006), (0.027, -0.010, 0.036), (0.022, 0.004, 0.045)],
+         [0.0126, 0.0114, 0.0104, 0.0092]),
+        # Middle (top rim)
+        ([(-0.003, -0.031, -0.025), (-0.004, -0.024, 0.010), (-0.005, -0.011, 0.042), (-0.005, 0.004, 0.050)],
+         [0.0130, 0.0118, 0.0108, 0.0095]),
+        # Ring (upper-left rim)
+        ([(-0.025, -0.029, -0.028), (-0.033, -0.021, 0.002), (-0.036, -0.009, 0.029), (-0.032, 0.004, 0.037)],
+         [0.0122, 0.0110, 0.0100, 0.0088]),
+        # Pinky (outer-left rim)
+        ([(-0.044, -0.025, -0.036), (-0.052, -0.016, -0.012), (-0.053, -0.006, 0.008), (-0.046, 0.004, 0.015)],
+         [0.0112, 0.0100, 0.0090, 0.0080]),
+    ]
+    for pts, rads in finger_specs:
+        f.add(f.chain(pts, rads, 0.004), 0.0055)
+    # Left thumb on the RIGHT (+X, inner) side extending from lower-right palm to pinch the right rim of the disc
     f.add(f.chain([
-        (-0.030, 0.020, -0.056),
-        (-0.048, -0.004, -0.044),
-        (-0.036, -0.016, -0.020),
-    ], [0.0155, 0.0135, 0.0110], 0.005), 0.009)
-    w, e = (-0.018, 0.012, -0.092), (-0.125, -0.240, -0.190)
+        (0.018, -0.026, -0.068),
+        (0.042, -0.019, -0.044),
+        (0.052, -0.007, -0.018),
+        (0.046, 0.004, 0.000),
+    ], [0.0155, 0.0138, 0.0120, 0.0104], 0.005), 0.0085)
+    # Natural straight-flowing left wrist & forearm coming from lower-left-camera (-X, -Y, -Z)
+    w, e = (-0.026, -0.056, -0.104), (-0.160, -0.285, -0.205)
+    f.add(f.capsule((-0.014, -0.036, -0.072), w, 0.026, 0.030), 0.016)
     arm(f, w, e)
     f.noise(0.0009, 190, seed=10)
     f.to_object('FP_Disc_Hand', 900, mats['glove'], col, uv_scale=16, ao_dist=0.012)

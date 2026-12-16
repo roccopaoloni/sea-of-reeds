@@ -49,6 +49,7 @@ export interface BluePS1Textures {
   concreteCeiling: THREE.CanvasTexture;
   steelDoor: THREE.CanvasTexture;
   meltedBrown: THREE.CanvasTexture;
+  meltedBrownBump: THREE.CanvasTexture;
   woodCrate: THREE.CanvasTexture;
   cerealBox: THREE.CanvasTexture;
   blanket: THREE.CanvasTexture;
@@ -286,37 +287,175 @@ export function createBluePS1Textures(): BluePS1Textures {
     1
   );
 
-  // 8. Canon brown melted-plastic Unclean residue (viscous, glossy, dark amber-brown streaks)
+  // 8. Canon thick viscous brown goo / melted Unclean sludge (seamless heightfield -> rich albedo + matching bump map!)
+  const sludgeRes = 256;
+  const sludgeH = new Float32Array(sludgeRes * sludgeRes);
+  {
+    const rnd = mulberry32(808);
+    const TAU = Math.PI * 2;
+    // Generate wrapped thick vertical viscous drip lobes & bulbous globs
+    const drips: Array<{ u: number; v0: number; len: number; width: number; amp: number; sway: number; phase: number }> = [];
+    for (let i = 0; i < 34; i++) {
+      drips.push({
+        u: rnd(),
+        v0: rnd(),
+        len: 0.24 + rnd() * 0.52,
+        width: 0.022 + rnd() * 0.036,
+        amp: 0.28 + rnd() * 0.34,
+        sway: (rnd() - 0.5) * 0.022,
+        phase: rnd() * TAU,
+      });
+    }
+    const globs: Array<{ u: number; v: number; ru: number; rv: number; amp: number }> = [];
+    for (let i = 0; i < 48; i++) {
+      const r = 0.024 + rnd() * 0.055;
+      globs.push({
+        u: rnd(),
+        v: rnd(),
+        ru: r * (0.8 + rnd() * 0.5),
+        rv: r * (1.0 + rnd() * 0.8),
+        amp: 0.16 + rnd() * 0.24,
+      });
+    }
+
+    const wrapDelta = (d: number) => {
+      let x = d - Math.floor(d + 0.5);
+      if (x > 0.5) x -= 1;
+      if (x < -0.5) x += 1;
+      return x;
+    };
+
+    for (let py = 0; py < sludgeRes; py++) {
+      const v = py / sludgeRes;
+      for (let px = 0; px < sludgeRes; px++) {
+        const u = px / sludgeRes;
+        // Heavy gravity-sagging thick curtains / folds
+        const foldWarp = 0.24 * Math.sin(u * TAU * 2 + 0.4) + 0.14 * Math.cos(u * TAU * 5 - 1.1) + 0.07 * Math.sin(u * TAU * 9);
+        const sagWave = Math.sin((v + foldWarp) * TAU * 3);
+        const sagWave2 = Math.sin((v * 2 - foldWarp * 1.3) * TAU * 2 + Math.cos(u * TAU * 3));
+        let h = 0.36 + 0.22 * Math.pow(0.5 + 0.5 * sagWave, 0.72) + 0.11 * (0.5 + 0.5 * sagWave2);
+
+        // Micro ripples across the thick surface
+        h += 0.045 * Math.sin(u * TAU * 11 + v * TAU * 4 + Math.sin(v * TAU * 7) * 1.4);
+
+        // Thick meandering vertical goo streams with swollen teardrop bulbs at their lower tips
+        for (let i = 0; i < drips.length; i++) {
+          const d = drips[i];
+          const dv = (v - d.v0 + 1) % 1;
+          if (dv > d.len) continue;
+          const t = dv / d.len; // 0 at top -> 1 at heavy dripping tip
+          const centerU = d.u + Math.sin(t * Math.PI * 2 + d.phase) * d.sway;
+          const du = wrapDelta(u - centerU);
+          // Slight pinch in middle, bulbous swell near the bottom tip (t ~ 0.82)
+          const tipSwell = 1.0 + 0.48 * Math.exp(-Math.pow((t - 0.84) / 0.16, 2));
+          const halfW = d.width * tipSwell * (t < 0.12 ? t / 0.12 : 1.0) * (t > 0.92 ? (1.0 - t) / 0.08 : 1.0);
+          if (halfW <= 0.001) continue;
+          const xn = du / halfW;
+          if (xn * xn < 1.0) {
+            const dome = Math.sqrt(1.0 - xn * xn);
+            const tipBoost = 1.0 + 0.38 * Math.exp(-Math.pow((t - 0.84) / 0.18, 2));
+            h += dome * d.amp * tipBoost;
+          }
+        }
+
+        // Clumpy viscous blisters & trapped lumps
+        for (let i = 0; i < globs.length; i++) {
+          const g = globs[i];
+          const du = wrapDelta(u - g.u) / g.ru;
+          const dv = wrapDelta(v - g.v) / g.rv;
+          const r2 = du * du + dv * dv;
+          if (r2 < 1.0) {
+            const s = 1.0 - r2;
+            h += s * s * g.amp;
+          }
+        }
+
+        sludgeH[py * sludgeRes + px] = h;
+      }
+    }
+
+    // Normalize heightfield to [0, 1]
+    let minH = Infinity;
+    let maxH = -Infinity;
+    for (let i = 0; i < sludgeH.length; i++) {
+      if (sludgeH[i] < minH) minH = sludgeH[i];
+      if (sludgeH[i] > maxH) maxH = sludgeH[i];
+    }
+    const invSpan = 1 / Math.max(0.001, maxH - minH);
+    for (let i = 0; i < sludgeH.length; i++) {
+      sludgeH[i] = Math.min(1, Math.max(0, (sludgeH[i] - minH) * invSpan));
+    }
+  }
+
   const meltedBrown = makeCanvasTex(
-    128,
-    128,
+    sludgeRes,
+    sludgeRes,
     (ctx, w, h) => {
-      const rnd = mulberry32(808);
-      ctx.fillStyle = '#261308';
-      ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 180; i++) {
-        const x = rnd() * w;
-        const y = rnd() * h;
-        const r = 6 + rnd() * 20;
-        const g = ctx.createRadialGradient(x, y, 1, x, y, r);
-        g.addColorStop(0, rnd() > 0.35 ? 'rgba(84, 42, 14, 0.55)' : 'rgba(18, 8, 3, 0.72)');
-        g.addColorStop(1, 'rgba(30, 14, 5, 0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+      const sample = (x: number, y: number) => sludgeH[((y + h) % h) * w + ((x + w) % w)];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const hv = sample(x, y);
+          // Slope for baked gravity-lit volume + glossy oily highlight streaks on upper rounded lips
+          const gx = (sample(x + 1, y) - sample(x - 1, y)) * 6.5;
+          const gy = (sample(x, y + 1) - sample(x, y - 1)) * 6.5;
+          const invLen = 1 / Math.sqrt(gx * gx + gy * gy + 1.0);
+          const nx = -gx * invLen;
+          const ny = -gy * invLen;
+          const nz = invLen;
+
+          // Top-front directional shading + strong glossy rim glint on thick rounded edges
+          const diff = Math.max(0, nx * 0.25 + ny * -0.58 + nz * 0.77);
+          const spec = Math.pow(Math.max(0, nx * 0.18 + ny * -0.45 + nz * 0.87), 16.0);
+          const cavity = 0.28 + 0.72 * Math.pow(hv, 0.78);
+
+          // Rich dark viscous sludge palette: near-black wet crevices -> thick earthy chocolate-amber bulges
+          const rBase = 26 + hv * 74;
+          const gBase = 13 + hv * 40;
+          const bBase = 6 + hv * 16;
+
+          const shade = cavity * (0.48 + 0.78 * diff);
+          const r = Math.min(255, Math.max(0, Math.round(rBase * shade + spec * 135)));
+          const g = Math.min(255, Math.max(0, Math.round(gBase * shade + spec * 96)));
+          const b = Math.min(255, Math.max(0, Math.round(bBase * shade + spec * 56)));
+
+          const idx = (y * w + x) * 4;
+          data[idx] = r;
+          data[idx + 1] = g;
+          data[idx + 2] = b;
+          data[idx + 3] = 255;
+        }
       }
-      // Vertical melted drips
-      for (let i = 0; i < 55; i++) {
-        const x = (rnd() * w) | 0;
-        const y0 = (rnd() * h * 0.5) | 0;
-        const len = 25 + ((rnd() * 85) | 0);
-        ctx.fillStyle = rnd() > 0.4 ? 'rgba(105, 56, 18, 0.42)' : 'rgba(16, 7, 2, 0.55)';
-        ctx.fillRect(x, y0, 2 + ((rnd() * 4) | 0), len);
-      }
+      ctx.putImageData(img, 0, 0);
     },
     2,
     2,
-    false // smooth glossy liquid look!
+    false,
+    true
   );
+
+  const meltedBrownBump = makeCanvasTex(
+    sludgeRes,
+    sludgeRes,
+    (ctx, w, h) => {
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+      for (let i = 0; i < w * h; i++) {
+        const v = Math.min(255, Math.max(0, Math.round(sludgeH[i] * 255)));
+        data[i * 4] = v;
+        data[i * 4 + 1] = v;
+        data[i * 4 + 2] = v;
+        data[i * 4 + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+    },
+    2,
+    2,
+    false,
+    true
+  );
+  meltedBrownBump.colorSpace = THREE.NoColorSpace;
 
   const woodCrate = makeCanvasTex(
     64,
@@ -441,6 +580,7 @@ export function createBluePS1Textures(): BluePS1Textures {
     concreteCeiling,
     steelDoor,
     meltedBrown,
+    meltedBrownBump,
     woodCrate,
     cerealBox,
     blanket,

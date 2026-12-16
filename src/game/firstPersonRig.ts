@@ -190,7 +190,7 @@ export class FirstPersonRig {
     this.pistolGroup.add(this.muzzleLight);
 
     // --- LEFT HAND: PERSONAL COLOR-SHIFTED SCP-093 STONE DISC ---
-    this.discGroup.position.set(-0.24, -0.22, -0.38);
+    this.discGroup.position.set(-0.23, -0.19, -0.38);
     this.root.add(this.discGroup);
 
     this.discMat = new THREE.MeshStandardMaterial({
@@ -462,26 +462,27 @@ export class FirstPersonRig {
       const ret = this.discHandRetract;
       const easeRet = ret * ret * (3 - 2 * ret);
 
-      let dx = THREE.MathUtils.lerp(-0.24, -0.015, easeR);
-      let dy = THREE.MathUtils.lerp(-0.22, -0.045, easeR);
+      let dx = THREE.MathUtils.lerp(-0.23, -0.015, easeR);
+      let dy = THREE.MathUtils.lerp(-0.19, -0.045, easeR);
       let dz = THREE.MathUtils.lerp(-0.38, -0.58, easeR);
 
       if (easeRet > 0.001) {
-        dx = THREE.MathUtils.lerp(dx, -0.28, easeRet);
-        dy = THREE.MathUtils.lerp(dy, -0.48, easeRet);
+        dx = THREE.MathUtils.lerp(dx, -0.27, easeRet);
+        dy = THREE.MathUtils.lerp(dy, -0.46, easeRet);
         dz = THREE.MathUtils.lerp(dz, -0.26, easeRet);
       }
 
+      // Hold pose angles the left hand slightly inward; reaching straightens the palm/disc flush onto the mirror glass
       this.discGroup.position.set(dx, dy, dz);
       this.discGroup.rotation.set(
-        THREE.MathUtils.lerp(0, 0.36, easeR) * (1 - easeRet * 0.6),
-        THREE.MathUtils.lerp(0, -0.16, easeR) * (1 - easeRet),
-        THREE.MathUtils.lerp(0, -0.18, easeR) * (1 - easeRet)
+        THREE.MathUtils.lerp(-0.08, -0.02, easeR) - easeRet * 0.24,
+        THREE.MathUtils.lerp(0.24, 0.03, easeR) * (1 - easeRet * 0.5),
+        THREE.MathUtils.lerp(-0.06, -0.02, easeR) * (1 - easeRet)
       );
     } else {
       const dDrop = (1 - this.discLift) * 0.26;
-      this.discGroup.position.set(-0.24 + this.swayX * 0.7 - bx * 0.65, -0.22 + this.swayY * 0.7 - by * 0.65 - dDrop, -0.38);
-      this.discGroup.rotation.set(-(1 - this.discLift) * 0.4, 0, 0);
+      this.discGroup.position.set(-0.23 + this.swayX * 0.7 - bx * 0.65, -0.19 + this.swayY * 0.7 - by * 0.65 - dDrop, -0.38);
+      this.discGroup.rotation.set(-0.08 - (1 - this.discLift) * 0.4, 0.24, -0.06);
     }
 
     // Exponential spring recoil + dry-fire hammer nudge + muzzle flash decay

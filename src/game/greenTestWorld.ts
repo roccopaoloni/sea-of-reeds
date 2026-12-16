@@ -8,7 +8,8 @@ import { batchStatic } from '../engine/batchStatic';
 import { PS1_SNAP_GLSL, ps1ifyStatic } from '../engine/ps1Materials';
 import { GreenActionType, GreenWorldSnapshot } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
-import { HollowMilitia, SeepMass } from './canonMonsters';
+import { HollowMilitia } from './canonMonsters';
+import { WallBlob } from './wallBlob';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures } from './ps1Textures';
 import {
@@ -90,6 +91,12 @@ export interface GreenTestCallbacks {
   onInspectJewelry: () => void;
   onWipeWindowReveal300: () => void;
   onGroaningVibration: () => void;
+  onWallBlobMumble: (pos: THREE.Vector3, muffled: boolean, whisperLine: string | null) => void;
+  onWallBlobScreech: (pos: THREE.Vector3) => void;
+  onLingerHouseCue: (stage: 1 | 2 | 3) => void;
+  onCrowdBlinkStep: (nearestDist: number) => void;
+  onRiftWarning: (stage: 'degrading' | 'cable_snap' | 'closing') => void;
+  onGreenSignalLost: (reason: 'watchers' | 'rift_closed') => void;
   onReturnTooEarly: () => void;
   onReturnThroughRift: () => void;
   onNetworkAction?: (action: GreenActionType) => void;
@@ -176,6 +183,7 @@ export class GreenTestWorld {
   private dustBasePositions: Float32Array | null = null;
   private cellarFlickerLight: THREE.PointLight | null = null;
   private windowBeamMat: THREE.ShaderMaterial | null = null;
+  private bunkerOverheadLight: THREE.PointLight | null = null;
   private bunkerDeskLight: THREE.PointLight | null = null;
 
   // Loaded Blender scene roots & named animated nodes
@@ -213,7 +221,7 @@ export class GreenTestWorld {
   private bunkerTetherDrop: THREE.Mesh | null = null;
   private tunnelPeeringFigure: THREE.Group;
   private tunnelVoidLight: THREE.PointLight;
-  private bunkerSeep: SeepMass;
+  private bunkerBlob: WallBlob;
   private farmlandMilitia: HollowMilitia;
   private grassInst: THREE.InstancedMesh | null = null;
   public playerSlowFactor = 1.0;
@@ -246,6 +254,17 @@ export class GreenTestWorld {
   // ~300 Sculpted Nightmare Achromatic Watchers around the farmhouse (InstancedMesh from watcher_horror.glb!)
   private crowdGroup = new THREE.Group();
   private crowd = new WatcherCrowd({ farFadeStart: 28, farFadeEnd: 88 });
+  private crowdInitialPos: Array<{ x: number; z: number; yaw: number }> = [];
+
+  // Post-window lingering escalation (Option A encirclement + Option C closing rift -> Signal Lost)
+  public lingerElapsed = 0;
+  public riftCloseProgress = 0;
+  public signalLostReason: null | 'watchers' | 'rift_closed' = null;
+  private houseLingerStage = 0;
+  private crowdStepTimer = 6.2;
+  private riftWarn55 = false;
+  private riftWarn68 = false;
+  private riftWarn84 = false;
 
   // Story progression state flags
   public hatchOpened = false;
@@ -315,10 +334,11 @@ export class GreenTestWorld {
     this.scene.add(this.crowdGroup);
 
     // Canon Green Test extra horrors:
-    // 1) Living SeepMass oozing from the bunker's Lifeweb/Ethernet socket ("something seeped through it")
-    this.bunkerSeep = new SeepMass(this.bunkerFogColor, { radius: 0.72, armCount: 3, fogDensity: 0.022 });
-    this.bunkerSeep.group.position.set(21.1, GREEN_BUNKER_Y + 0.05, -11.75);
-    this.scene.add(this.bunkerSeep.group);
+    // 1) Pitiful wall-trapped amalgamated-people blob emerging from the bunker's Ethernet wall port
+    //    Mounted flush on the South concrete wall inner face (Z = -11.63) so it protrudes cleanly into the bunker
+    this.bunkerBlob = new WallBlob(this.bunkerFogColor, 0.022);
+    this.bunkerBlob.group.position.set(21.35, GREEN_BUNKER_Y, -11.63);
+    this.scene.add(this.bunkerBlob.group);
 
     // 2) Distant Blessed Militia sentinel watching from the green farmland mist (vanishes when approached!)
     this.farmlandMilitia = new HollowMilitia();
@@ -633,18 +653,11 @@ export class GreenTestWorld {
     // Vast 1200m x 1200m rolling farmland (exact scale & vertex-color blend language as Blue!)
     const size = 1200;
     const segs = 160;
+    const cell = size / segs; // 7.5m exact coarse grid spacing
     const rawGeo = new THREE.PlaneGeometry(size, size, segs, segs);
     rawGeo.rotateX(-Math.PI / 2);
 
-    const pos = rawGeo.attributes.position as THREE.BufferAttribute;
-    const uv = rawGeo.attributes.uv as THREE.BufferAttribute;
-    const colors = new Float32Array(pos.count * 3);
-
-    for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i);
-      const vz = pos.getZ(i);
-      pos.setY(i, greenTerrainHeight(vx, vz));
-
+    const writeGroundColor = (out: Float32Array, idx: number, vx: number, vz: number) => {
       // Blend dead dark barren tilled soil inside the abandoned field -> deep verdant meadow outside!
       const dxTilled = Math.max(0, -26.0 - vx, vx - 9.0);
       const dzTilled = Math.max(0, -18.0 - vz, vz - 20.0);
@@ -663,12 +676,29 @@ export class GreenTestWorld {
       const r = THREE.MathUtils.lerp(0.28, 0.42, meadowT) - furrowDark - onTrack * 0.10;
       const g = THREE.MathUtils.lerp(0.26, 0.64, meadowT) - furrowDark - onTrack * 0.12;
       const b = THREE.MathUtils.lerp(0.20, 0.40, meadowT) - furrowDark * 0.7 - onTrack * 0.08;
-      colors[i * 3] = Math.max(0.12, r);
-      colors[i * 3 + 1] = Math.max(0.14, g);
-      colors[i * 3 + 2] = Math.max(0.11, b);
+      out[idx * 3] = Math.max(0.12, r);
+      out[idx * 3 + 1] = Math.max(0.14, g);
+      out[idx * 3 + 2] = Math.max(0.11, b);
+    };
+
+    const pos = rawGeo.attributes.position as THREE.BufferAttribute;
+    const uv = rawGeo.attributes.uv as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      pos.setY(i, greenTerrainHeight(vx, vz));
+      writeGroundColor(colors, i, vx, vz);
     }
 
-    // Carve clean yard cutout on coarse 1200m mesh, seamlessly filled by a 0.5m-resolution inner yard mesh below!
+    // Carve an EXACT 4x5 coarse-grid cutout (X in [7.5..37.5], Z in [-30.0..7.5]) so the
+    // high-res inner yard meets the outer mesh edge-to-edge with ZERO overlap and ZERO z-fighting seam!
+    const yMinX = 7.5;
+    const yMaxX = 37.5;
+    const yMinZ = -30.0;
+    const yMaxZ = 7.5;
+
     const idxAttr = rawGeo.index!;
     const kept: number[] = [];
     for (let i = 0; i < idxAttr.count; i += 3) {
@@ -677,7 +707,7 @@ export class GreenTestWorld {
       const c = idxAttr.getX(i + 2);
       const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
       const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
-      const inInnerYard = cx > 11.5 && cx < 30.5 && cz > -22.5 && cz < 0.5;
+      const inInnerYard = cx > yMinX && cx < yMaxX && cz > yMinZ && cz < yMaxZ;
       if (!inInnerYard) {
         kept.push(a, b, c);
       }
@@ -698,23 +728,37 @@ export class GreenTestWorld {
     });
     this.scene.add(new THREE.Mesh(geo, groundMat));
 
-    // High-resolution 0.5m inner yard patch around the farmhouse & shelter stairs (ZERO jagged stairwell tears!)
-    const yardW = 28;
-    const yardD = 30;
-    const yardGeoRaw = new THREE.PlaneGeometry(yardW, yardD, 56, 60);
+    // High-resolution 0.25m inner yard patch filling [7.5..37.5] x [-30.0..7.5] with identical UVs & vertex colors
+    const yardW = yMaxX - yMinX; // 30m
+    const yardD = yMaxZ - yMinZ; // 37.5m
+    const yardGeoRaw = new THREE.PlaneGeometry(yardW, yardD, Math.round(yardW * 4), Math.round(yardD * 4));
     yardGeoRaw.rotateX(-Math.PI / 2);
-    yardGeoRaw.translate(21.0, 0.0, -11.0); // X in [7..35], Z in [-26..4]
+    yardGeoRaw.translate(0.5 * (yMinX + yMaxX), 0.0, 0.5 * (yMinZ + yMaxZ));
     const yPos = yardGeoRaw.attributes.position as THREE.BufferAttribute;
     const yUv = yardGeoRaw.attributes.uv as THREE.BufferAttribute;
     const yCols = new Float32Array(yPos.count * 3);
+    const sampleCoarseEdgeY = (vx: number, vz: number): number => {
+      const onXEdge = Math.abs(vx - yMinX) < 1e-3 || Math.abs(vx - yMaxX) < 1e-3;
+      const onZEdge = Math.abs(vz - yMinZ) < 1e-3 || Math.abs(vz - yMaxZ) < 1e-3;
+      if (onXEdge && !onZEdge) {
+        const z0 = Math.floor(vz / cell) * cell;
+        const t = (vz - z0) / cell;
+        return THREE.MathUtils.lerp(greenTerrainHeight(vx, z0), greenTerrainHeight(vx, z0 + cell), t);
+      }
+      if (onZEdge && !onXEdge) {
+        const x0 = Math.floor(vx / cell) * cell;
+        const t = (vx - x0) / cell;
+        return THREE.MathUtils.lerp(greenTerrainHeight(x0, vz), greenTerrainHeight(x0 + cell, vz), t);
+      }
+      return greenTerrainHeight(vx, vz);
+    };
     for (let i = 0; i < yPos.count; i++) {
       const vx = yPos.getX(i);
       const vz = yPos.getZ(i);
-      yPos.setY(i, greenTerrainHeight(vx, vz) + 0.008);
-      yUv.setXY(i, vx / (size / 140), vz / (size / 140));
-      yCols[i * 3] = 0.42;
-      yCols[i * 3 + 1] = 0.62;
-      yCols[i * 3 + 2] = 0.39;
+      yPos.setY(i, sampleCoarseEdgeY(vx, vz));
+      // Match PlaneGeometry(1200, 1200) UV mapping exactly so plainsGround.repeat (140x140) tiles seamlessly!
+      yUv.setXY(i, (vx + size * 0.5) / size, (size * 0.5 - vz) / size);
+      writeGroundColor(yCols, i, vx, vz);
     }
     const yIdx = yardGeoRaw.index!;
     const yKept: number[] = [];
@@ -724,8 +768,8 @@ export class GreenTestWorld {
       const c = yIdx.getX(i + 2);
       const cx = (yPos.getX(a) + yPos.getX(b) + yPos.getX(c)) / 3;
       const cz = (yPos.getZ(a) + yPos.getZ(b) + yPos.getZ(c)) / 3;
-      const inExactStairwell = cx > 16.92 && cx < 19.08 && cz > -6.38 && cz < -2.68;
-      const inExactHouse = cx > 14.32 && cx < 27.68 && cz > -19.68 && cz < -6.32;
+      const inExactStairwell = cx > 17.0 && cx < 19.0 && cz > -6.25 && cz < -2.75;
+      const inExactHouse = cx > 14.25 && cx < 27.75 && cz > -19.75 && cz < -6.25;
       if (!inExactStairwell && !inExactHouse) {
         yKept.push(a, b, c);
       }
@@ -996,7 +1040,7 @@ export class GreenTestWorld {
     this.cellarFlickerLight = addPt(0x98ad8a, 1.55, 9.5, 20.5, -1.35, -14.5);
 
     // 2. White Concrete Bunker: stark clinical overhead bulb cone + WARM tungsten desk lamp pool (echoing Blue Room 2!)
-    addPt(0xd2f0d8, 4.6, 12.0, 21.0, -11.9, -16.2);
+    this.bunkerOverheadLight = addPt(0xd2f0d8, 4.6, 12.0, 21.0, -11.9, -16.2);
     this.buildVolumetricCone(0xb2dec0, 0.075, 2.0, 2.8, new THREE.Vector3(21.0, -13.0, -16.2));
     this.bunkerDeskLight = addPt(0xffb45c, 4.4, 6.8, 24.15, -13.25, -14.35);
     addPt(0xb8d4be, 1.4, 8.5, 20.5, -8.5, -14.5); // white shaft bounce
@@ -1022,16 +1066,25 @@ export class GreenTestWorld {
   }
 
   private buildTunnelPeeringFigure(): THREE.Group {
-    // Terrifying sculpted Nightmare Watcher leaning WAY out over the circular bulkhead rim staring straight down the shaft!
+    // Terrifying sculpted Nightmare Watcher kneeling on the South cellar edge of the open hatch,
+    // leaning North (-Z) right over the shaft opening so its skull & hands hang cleanly inside the
+    // shaft looking STRAIGHT DOWN (-Y) at the player at the bottom of the ladder (ZERO wall clipping!).
     this.tunnelWatcherMat = createNightmareWatcherMaterial({
       instanced: false,
-      rimStrength: 0.48,
-      farFadeStart: 12.0,
-      farFadeEnd: 30.0,
+      rimStrength: 0.56,
+      farFadeStart: 14.0,
+      farFadeEnd: 34.0,
     });
+    // Light from below/shaft side so the downward-facing skull & hands read starkly against the opening
+    this.tunnelWatcherMat.uniforms.uKey.value.set(0.18, -0.88, 0.42);
+    this.tunnelWatcherMat.uniforms.uExposure.value = 0.78;
+
     const g = new THREE.Group();
+    // Face North (-Z) from the South rim of the shaft (opposite the North ladder & open hatch lid)
+    g.rotation.y = Math.PI;
     const fallbackHead = new THREE.Mesh(new THREE.SphereGeometry(0.19, 18, 14), this.tunnelWatcherMat);
     fallbackHead.scale.set(0.84, 1.24, 0.90);
+    fallbackHead.position.set(0, 0.08, 1.35);
     g.add(fallbackHead);
     this.tunnelWatcherHead = fallbackHead;
 
@@ -1039,19 +1092,20 @@ export class GreenTestWorld {
       .then((proto) => {
         g.clear();
         const rig = instantiateWatcherHorror(proto, this.tunnelWatcherMat!);
-        // Tilt the stooped horror forward horizontally over the bright circular shaft rim so its hollow-socketed skull
-        // & both elongated 5-fingered clawed hands grip the hatch edge looking STRAIGHT DOWN at the player!
-        rig.group.position.set(0, -1.62, -0.52);
-        rig.group.rotation.x = 1.28;
-        rig.head.rotation.set(0.32, 0, 0.16);
-        rig.armL.rotation.set(-1.05, 0, -0.18);
-        rig.armR.rotation.set(-1.05, 0, 0.18);
+        // Kneeling/crouched on the cellar floor (Y = -3.40) at South edge Z = -13.18;
+        // bending forward (+X around local X while facing -Z) places shoulders at Z ≈ -14.45 and
+        // head at Z ≈ -14.72 (dead center inside the [-15.12..-13.88] shaft opening!), facing straight down!
+        rig.group.position.set(0, -0.42, 0.0);
+        rig.group.rotation.x = 1.24;
+        rig.head.rotation.set(0.24, 0, 0.14);
+        rig.armL.rotation.set(-0.95, 0, -0.22);
+        rig.armR.rotation.set(-0.95, 0, 0.22);
         g.add(rig.group);
         this.tunnelWatcherHead = rig.head;
       })
       .catch(() => {});
 
-    g.position.set(20.5, -3.55, -14.12);
+    g.position.set(20.5, GREEN_CELLAR_Y, -13.18);
     return g;
   }
 
@@ -1173,7 +1227,7 @@ export class GreenTestWorld {
    * The one that looks in. From the bottom of the steps the field cannot be seen, so the last third of the crossing
    * comes to the door instead: the face fills it, and listens.
    */
-  private updateShelterFace(dt: number, elapsed: number, playerPos: THREE.Vector3, playerSpeed: number, lanternOn: boolean, crouch: number, safe: boolean): void {
+  private updateShelterFace(dt: number, elapsed: number, playerPos: THREE.Vector3, playerSpeed: number, lanternOn: boolean, crouch: number, safe: boolean, isSpectating = false): void {
     const c = this.shelterFace;
     const u = this.uncleanStealthProgress;
     const cue = (id: 'arrive' | 'ghost' | 'lunge', at: boolean): void => {
@@ -1186,14 +1240,14 @@ export class GreenTestWorld {
     const here = THREE.MathUtils.smoothstep(u, 0.28, 0.42) * (1 - THREE.MathUtils.smoothstep(u, 0.68, 0.76));
     const nearSteps = playerPos.z > -7.8 && playerPos.x > 15 && playerPos.x < 21;
     // Coming up because the mimic voice lied, or making noise / shining light near the open bulkhead
-    if (u > 0.76 && u < 1 && playerPos.z > -3.4 && nearSteps && !safe) this.faceNoise += dt * 1.4;
-    if (here > 0.72 && nearSteps && !safe && (playerSpeed > 0.12 || lanternOn || crouch < 0.3)) this.faceNoise += dt;
+    if (!isSpectating && u > 0.76 && u < 1 && playerPos.z > -3.4 && nearSteps && !safe) this.faceNoise += dt * 1.4;
+    if (!isSpectating && here > 0.72 && nearSteps && !safe && (playerSpeed > 0.12 || lanternOn || crouch < 0.3)) this.faceNoise += dt;
     else this.faceNoise = Math.max(0, this.faceNoise - dt * 0.65);
 
     if (this.faceNoise > 1.35 && this.faceLunge === 0) this.faceLunge = 0.02;
     if (this.faceLunge > 0) {
       // Ducking back deep into the dark cellar lets you escape an early lunge instead of unfair unavoidable death!
-      if (safe && this.faceLunge < 0.45) {
+      if ((safe || isSpectating) && this.faceLunge < 0.45) {
         this.faceLunge = Math.max(0, this.faceLunge - dt * 1.2);
       } else {
         this.faceLunge += dt;
@@ -1225,7 +1279,7 @@ export class GreenTestWorld {
     const want = away.lerp(rest, THREE.MathUtils.smoothstep(show, 0, 1));
     if (go > 0) want.lerp(new THREE.Vector3(playerPos.x, playerPos.y + 1.3, playerPos.z + 1.5), go * go);
     c.group.position.add(want.sub(w));
-    if (this.faceLunge > 0.85 && !this.uncleanKilledPlayer) {
+    if (!isSpectating && this.faceLunge > 0.85 && !this.uncleanKilledPlayer) {
       this.uncleanKilledPlayer = true;
       this.cb.onUncleanKilledPlayer();
     }
@@ -1299,6 +1353,7 @@ export class GreenTestWorld {
       const scale = 0.90 + rand() * 0.21;
       const roll = (rand() - 0.5) * 0.22;
       this.crowd.add(x, y - 0.04, z, yaw, scale, roll);
+      this.crowdInitialPos.push({ x, z, yaw });
       placed++;
     }
 
@@ -1674,7 +1729,7 @@ export class GreenTestWorld {
       position: new THREE.Vector3(0, greenTerrainHeight(0, 28.4) + 1.4, 28.0),
       size: [1.8, 2.5, 0.7],
       radius: 2.6,
-      enabled: () => true,
+      enabled: () => this.riftCloseProgress < 1.0 && !this.signalLostReason,
       get label() {
         return self.windowWiped ? 'E · GO HOME' : 'NOT YET';
       },
@@ -1723,6 +1778,7 @@ export class GreenTestWorld {
       case 'inspect_ethernet':
         if (this.ethernetInspected) return;
         this.ethernetInspected = true;
+        this.bunkerBlob.triggerEmerge();
         this.cb.onInspectEthernet();
         break;
 
@@ -1730,7 +1786,7 @@ export class GreenTestWorld {
         if (this.tunnelFigureSeen) return;
         this.tunnelFigureSeen = true;
         this.tunnelPeeringFigure.visible = true;
-        this.tunnelPeeringFigure.position.set(20.5, -3.55, -14.12);
+        this.tunnelPeeringFigure.position.set(20.5, GREEN_CELLAR_Y, -13.18);
         this.tunnelVoidLight.intensity = 4.6;
         this.tunnelFigureTimer = 3.4;
         this.tunnelFigureWithdrawing = false;
@@ -1870,7 +1926,10 @@ export class GreenTestWorld {
       this.clippingsTaken = true;
       if (this.clippingsMesh) this.clippingsMesh.visible = false;
     }
-    if (snap.ethernetInspected) this.ethernetInspected = true;
+    if (snap.ethernetInspected) {
+      this.ethernetInspected = true;
+      this.bunkerBlob.snapEmerged();
+    }
     if (snap.tunnelFigureSeen) this.tunnelFigureSeen = true;
     if (snap.hatchClosedAfterBunker) {
       this.hatchClosedAfterBunker = true;
@@ -1907,8 +1966,80 @@ export class GreenTestWorld {
     this.groanTriggered = snap.groanTriggered;
   }
 
+  /** Reset post-window escape sprint cleanly after a Signal Lost failure so retry starts fresh. */
+  public resetWindowEscapeForRetry(): void {
+    this.lingerElapsed = 0;
+    this.riftCloseProgress = 0;
+    this.signalLostReason = null;
+    this.houseLingerStage = 0;
+    this.crowdStepTimer = 6.2;
+    this.riftWarn55 = false;
+    this.riftWarn68 = false;
+    this.riftWarn84 = false;
+    this.groanTriggered = false;
+    this.restoreCrowdPositions();
+    if (this.entryRiftMesh) {
+      this.entryRiftMesh.visible = true;
+      this.entryRiftMesh.scale.set(1, 1, 1);
+      (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 1.0;
+    }
+    if (this.entryRiftGlow) {
+      this.entryRiftGlow.intensity = 5.2;
+    }
+  }
+
+  private restoreCrowdPositions(): void {
+    const n = Math.min(this.crowd.members.length, this.crowdInitialPos.length);
+    for (let i = 0; i < n; i++) {
+      const m = this.crowd.members[i];
+      const init = this.crowdInitialPos[i];
+      m.x = init.x;
+      m.z = init.z;
+      m.y = greenTerrainHeight(init.x, init.z) - 0.04;
+      m.yaw = init.yaw;
+    }
+    if (this.crowdRevealed) {
+      this.crowd.update(new THREE.Vector3(14.3, 4.85, -11.5), 0, true);
+    }
+  }
+
+  /** Step all 300 Watchers inward toward `goal` during a blink-frame, keeping them outside the farmhouse walls. */
+  private advanceCrowdToward(goalX: number, goalZ: number, stepMin: number, stepMax: number): number {
+    let nearest = Infinity;
+    for (let i = 0; i < this.crowd.members.length; i++) {
+      const m = this.crowd.members[i];
+      const dx = goalX - m.x;
+      const dz = goalZ - m.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.4) {
+        const step = Math.min(Math.max(0, d - 1.1), stepMin + ((i * 37) % 11) / 10 * (stepMax - stepMin));
+        const nx = m.x + (dx / d) * step;
+        const nz = m.z + (dz / d) * step;
+        const insideHouse = nx > 13.7 && nx < 28.3 && nz > -20.3 && nz < -5.8;
+        if (!insideHouse) {
+          m.x = nx;
+          m.z = nz;
+          m.y = greenTerrainHeight(nx, nz) - 0.04;
+        }
+      }
+      const nd = Math.hypot(goalX - m.x, goalZ - m.z);
+      if (nd < nearest) nearest = nd;
+    }
+    return nearest;
+  }
+
   public reset(): void {
     this.clearShelterFace();
+    this.bunkerBlob.reset();
+    this.lingerElapsed = 0;
+    this.riftCloseProgress = 0;
+    this.signalLostReason = null;
+    this.houseLingerStage = 0;
+    this.crowdStepTimer = 6.2;
+    this.riftWarn55 = false;
+    this.riftWarn68 = false;
+    this.riftWarn84 = false;
+    this.restoreCrowdPositions();
     this.scarecrowTurned = false;
     this.scarecrow?.position.set(-2.5, 0, 2);
     this.hatchOpened = false;
@@ -1966,7 +2097,11 @@ export class GreenTestWorld {
     if (this.windowBeamMat) this.windowBeamMat.uniforms.uOpacity.value = 0.06;
     if (this.grassMat) this.grassMat.uniforms.uWindBoost.value = 1.0;
     (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.0;
-    if (this.entryRiftMesh) (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 0.0;
+    if (this.entryRiftMesh) {
+      this.entryRiftMesh.visible = true;
+      this.entryRiftMesh.scale.set(1, 1, 1);
+      (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 0.0;
+    }
     if (this.laptopScreenMat) {
       this.laptopScreenMat.emissiveIntensity = 0;
       this.laptopScreenMat.color.setHex(0x161c17);
@@ -2000,7 +2135,8 @@ export class GreenTestWorld {
     crouchBlend: number,
     lanternOn: boolean,
     speedRatio: number,
-    isHostOrSolo: boolean
+    isHostOrSolo: boolean,
+    isSpectating = false
   ): { dreadBoost: number } {
     let dreadBoost = 0;
 
@@ -2018,8 +2154,8 @@ export class GreenTestWorld {
     if (this.entryRiftMesh) {
       (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
     }
-    if (this.entryRiftGlow) {
-      this.entryRiftGlow.intensity = (this.windowWiped ? 5.2 : 2.6) + Math.sin(elapsed * 3.0) * 0.65;
+    if (this.entryRiftGlow && !this.crowdRevealed) {
+      this.entryRiftGlow.intensity = 2.6 + Math.sin(elapsed * 3.0) * 0.65;
     }
 
     if (this.tunnelWatcherMat) {
@@ -2133,12 +2269,30 @@ export class GreenTestWorld {
       piv.obj.rotation[piv.axis] += piv.current;
     }
 
-    // Update Bunker Lifeweb SeepMass (real ankle snare + slow!) & Farmland Militia Stalker
+    // Update Bunker Pitiful Wall-Trapped Amalgam Blob & Farmland Militia Stalker
     this.playerSlowFactor = 1.0;
+    const blobRes = this.bunkerBlob.update(dt, elapsed, playerPos, camera, lanternOn, zone === 'bunker');
     if (zone === 'bunker') {
-      const sRes = this.bunkerSeep.update(dt, elapsed, playerPos);
-      if (sRes.grabbing) this.playerSlowFactor = Math.min(this.playerSlowFactor, sRes.slowFactor);
-      if (sRes.proximity > 0.25) dreadBoost = Math.max(dreadBoost, sRes.proximity * 0.52);
+      const blobPos = new THREE.Vector3(21.35, GREEN_BUNKER_Y + 0.95, -12.05);
+      if (blobRes.muffledTick) {
+        this.cb.onWallBlobMumble(blobPos, true, null);
+      } else if (blobRes.mumbleTick) {
+        this.cb.onWallBlobMumble(blobPos, false, blobRes.whisperLine);
+      }
+      if (blobRes.screechTick) {
+        this.cb.onWallBlobScreech(blobPos);
+      }
+      if (this.bunkerOverheadLight) {
+        if (blobRes.pain > 0.15) {
+          const flick = Math.sin(elapsed * 41.0) * Math.sin(elapsed * 19.0) > 0.25 ? 0.9 : 4.6;
+          this.bunkerOverheadLight.intensity = flick;
+        } else {
+          this.bunkerOverheadLight.intensity = 4.6;
+        }
+      }
+      if (blobRes.proximity > 0.2) {
+        dreadBoost = Math.max(dreadBoost, blobRes.proximity * 0.36 + blobRes.pain * 0.45);
+      }
     }
     if (zone === 'exterior' && this.farmlandMilitia.group.visible) {
       // Creeps closer along the ridge ONLY when you look away (Weeping-Angel stalker!), retreats if you close in!
@@ -2211,8 +2365,9 @@ export class GreenTestWorld {
         this.tunnelFigureWithdrawing = true;
       }
       if (this.tunnelFigureWithdrawing) {
-        this.tunnelPeeringFigure.position.z += dt * 1.65;
-        this.tunnelPeeringFigure.position.y += dt * 0.35;
+        // Pull back South onto the cellar floor & rise out of the hatch rim cleanly
+        this.tunnelPeeringFigure.position.z += dt * 1.45;
+        this.tunnelPeeringFigure.position.y += dt * 0.45;
         this.tunnelVoidLight.intensity = Math.max(0, this.tunnelVoidLight.intensity - dt * 5.5);
       }
       if (this.tunnelFigureTimer <= 0) {
@@ -2245,6 +2400,7 @@ export class GreenTestWorld {
 
     // 9. Trigger Crawling Torso Unclean Stealth Watch when approaching cellar shelter steps after bunker!
     if (
+      !isSpectating &&
       isHostOrSolo &&
       this.hatchClosedAfterBunker &&
       !this.uncleanStealthActive &&
@@ -2258,7 +2414,7 @@ export class GreenTestWorld {
     }
 
     // 10. Animate TWO Colossal Grotesque Crawling Torso Unclean (Forward Crawl + REAL Aggro, Pursuit & Kill!)
-    if (this.uncleanStealthActive && !this.uncleanKilledPlayer) {
+    if (this.uncleanStealthActive && (!this.uncleanKilledPlayer || isSpectating)) {
       dreadBoost = Math.max(dreadBoost, this.uncleanHunting ? 0.96 : 0.68);
       const stealthDurationSec = 24.0;
       if (isHostOrSolo && !this.uncleanHunting) {
@@ -2273,8 +2429,8 @@ export class GreenTestWorld {
       const exposedOnSteps = zone === 'exterior' || playerPos.z > -6.2;
       const safeDeepInDarkCellar = zone === 'cellar' && playerPos.z < -8.0 && !lanternOn;
       const shiningLight = lanternOn && (zone === 'exterior' || playerPos.z > -7.8);
-      this.updateShelterFace(dt, elapsed, playerPos, speedRatio, lanternOn, crouchBlend, safeDeepInDarkCellar);
-      const noisy = outsideInOpen || shiningLight || (exposedOnSteps && (speedRatio > 0.38 || crouchBlend < 0.30));
+      this.updateShelterFace(dt, elapsed, playerPos, speedRatio, lanternOn, crouchBlend, safeDeepInDarkCellar, isSpectating);
+      const noisy = !isSpectating && (outsideInOpen || shiningLight || (exposedOnSteps && (speedRatio > 0.38 || crouchBlend < 0.30)));
 
       this.uncleanAlertLook = THREE.MathUtils.lerp(this.uncleanAlertLook, noisy || this.uncleanHunting ? 1.0 : 0.0, Math.min(1, dt * 3.0));
 
@@ -2327,7 +2483,7 @@ export class GreenTestWorld {
 
           // Kill player if the lunging hunter reaches them outside or at the exposed stairwell mouth!
           const distToPlayer = Math.hypot(playerPos.x - rig.curX, playerPos.z - rig.curZ);
-          if (isHostOrSolo && distToPlayer < 10.2 && !safeDeepInDarkCellar) {
+          if (!isSpectating && distToPlayer < 10.2 && !safeDeepInDarkCellar && !this.uncleanKilledPlayer) {
             this.uncleanKilledPlayer = true;
             if (this.uncleanMistMat) this.uncleanMistMat.uniforms.uCloseKill.value = 0.95;
             this.cb.onUncleanKilledPlayer();
@@ -2384,7 +2540,7 @@ export class GreenTestWorld {
 
     if (!this.uncleanStealthActive && this.shelterFace.group.visible) this.clearShelterFace();
 
-    // 11. Update ~300 Sculpted Nightmare Watchers (stare up at window when indoors, track player outdoors on egress!)
+    // 11. Update ~300 Sculpted Nightmare Watchers + Post-Window Lingering (Blink-Step Encirclement + Closing Rift -> SIGNAL LOST)
     if (this.crowdRevealed) {
       const lookUp = zone === 'house2' || zone === 'house1';
       const target = lookUp
@@ -2392,12 +2548,88 @@ export class GreenTestWorld {
         : new THREE.Vector3(playerPos.x, playerPos.y + 1.55, playerPos.z);
       this.crowd.update(target, elapsed);
 
-      if (zone === 'house2') {
-        dreadBoost = Math.max(dreadBoost, 0.64);
-      } else if (zone === 'exterior') {
-        dreadBoost = Math.max(dreadBoost, 0.68);
-        if (isHostOrSolo && !this.groanTriggered && playerPos.z > 10.5) {
-          this.dispatchOrApply('groaning_vibration');
+      if (!this.signalLostReason || isSpectating) {
+        this.lingerElapsed += dt;
+        // Rift collapses steadily once revealed: generous indoors (85s), urgent outdoors (42s moving / 30s idling)
+        const closeRate = zone === 'exterior' ? (speedRatio < 0.08 ? 1 / 30 : 1 / 42) : 1 / 85;
+        this.riftCloseProgress = Math.min(1, this.riftCloseProgress + dt * closeRate);
+
+        const p = this.riftCloseProgress;
+        if (this.entryRiftMesh) {
+          this.entryRiftMesh.visible = p < 1.0;
+          this.entryRiftMesh.scale.set(Math.max(0.04, 1 - p * 0.95), Math.max(0.12, 1 - p * 0.82), 1);
+        }
+        if (this.entryRiftGlow) {
+          const flick = p > 0.52 && Math.sin(elapsed * (18 + p * 36)) > 0.65 ? 0.35 : 1.0;
+          this.entryRiftGlow.intensity =
+            p >= 1.0 ? 0 : Math.max(0, (5.2 * (1 - p * 0.88) + Math.sin(elapsed * (3.2 + p * 12)) * 0.7) * flick);
+        }
+
+        if (!isSpectating) {
+          if (!this.riftWarn55 && p >= 0.55) {
+            this.riftWarn55 = true;
+            this.cb.onRiftWarning('degrading');
+          }
+          if (!this.riftWarn68 && p >= 0.68) {
+            this.riftWarn68 = true;
+            this.cb.onRiftWarning('cable_snap');
+          }
+          if (!this.riftWarn84 && p >= 0.84) {
+            this.riftWarn84 = true;
+            this.cb.onRiftWarning('closing');
+          }
+        }
+
+        if (lookUp) {
+          dreadBoost = Math.max(dreadBoost, 0.64 + p * 0.28);
+          if (this.houseLingerStage < 1 && this.lingerElapsed >= 16) {
+            this.houseLingerStage = 1;
+            this.cb.onLingerHouseCue(1);
+          } else if (this.houseLingerStage < 2 && this.lingerElapsed >= 28) {
+            this.houseLingerStage = 2;
+            this.advanceCrowdToward(21.0, -13.0, 2.8, 4.2);
+            this.crowd.update(target, elapsed, true);
+            this.cb.onLingerHouseCue(2);
+          } else if (this.houseLingerStage < 3 && this.lingerElapsed >= 42) {
+            this.houseLingerStage = 3;
+            this.advanceCrowdToward(21.0, -13.0, 3.0, 4.5);
+            this.crowd.update(target, elapsed, true);
+            this.cb.onLingerHouseCue(3);
+          }
+        } else if (zone === 'exterior') {
+          if (!isSpectating && isHostOrSolo && !this.groanTriggered && playerPos.z > 10.5) {
+            this.dispatchOrApply('groaning_vibration');
+          }
+
+          // Track nearest Watcher distance and advance the 300 Watchers on blink-dropouts!
+          let nearest = Infinity;
+          for (let i = 0; i < this.crowd.members.length; i++) {
+            const m = this.crowd.members[i];
+            const d = Math.hypot(playerPos.x - m.x, playerPos.z - m.z);
+            if (d < nearest) nearest = d;
+          }
+          dreadBoost = Math.max(dreadBoost, 0.68, THREE.MathUtils.clamp(1 - (nearest - 2.2) / 14.0, 0.68, 0.98));
+
+          const idleAccel = speedRatio < 0.08 ? 1.45 : 1.0;
+          this.crowdStepTimer -= dt * idleAccel;
+          if (this.crowdStepTimer <= 0) {
+            this.crowdStepTimer = THREE.MathUtils.lerp(5.6, 2.4, p);
+            nearest = this.advanceCrowdToward(playerPos.x, playerPos.z, 2.5, 3.8);
+            this.crowd.update(target, elapsed, true);
+            this.cb.onCrowdBlinkStep(nearest);
+          }
+
+          if (!isSpectating && nearest < 2.25) {
+            this.signalLostReason = 'watchers';
+            this.cb.onGreenSignalLost('watchers');
+          }
+        } else {
+          dreadBoost = Math.max(dreadBoost, 0.56 + p * 0.30);
+        }
+
+        if (!isSpectating && !this.signalLostReason && p >= 1.0) {
+          this.signalLostReason = 'rift_closed';
+          this.cb.onGreenSignalLost('rift_closed');
         }
       }
     }

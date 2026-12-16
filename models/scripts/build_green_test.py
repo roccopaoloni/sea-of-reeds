@@ -814,6 +814,137 @@ def build_bicycle(prefix, loc, yaw, tilt_x, frame_mat, mats, col, step_through=F
             rot=(tilt_x, 0, yaw), mat=mats["wood_dark"], col=col, bevel=0.015)
 
 
+def build_dining_chair(prefix, loc, yaw, mats, col, tipped=False):
+    """Build a proper 1950s farmhouse wooden dining chair with 4 legs, apron, seat, and slatted backrest."""
+    c = Vector(loc)
+    rot_e = Euler((1.44, 0.14, yaw), 'XYZ') if tipped else Euler((0.0, 0.0, yaw), 'XYZ')
+    rot_m = rot_e.to_matrix()
+    # When tipped on its side, raise origin so the side edge rests cleanly on the floor
+    base_offset = Vector((0.0, 0.0, 0.23)) if tipped else Vector((0.0, 0.0, 0.0))
+
+    def cp(lx, ly, lz):
+        return c + base_offset + rot_m @ Vector((lx, ly, lz))
+
+    seat_z = 0.45
+    # 4 legs reaching cleanly to floor (z=0..0.44)
+    for sx in (-0.18, 0.18):
+        for sy in (-0.18, 0.18):
+            add_box(f"{prefix}_leg_{sx:+.2f}_{sy:+.2f}", (0.044, 0.044, seat_z),
+                    loc=cp(sx, sy, seat_z * 0.5), rot=rot_e, mat=mats["wood_dark"], col=col)
+    # Side stretchers tying legs together
+    for sy in (-0.18, 0.18):
+        add_box(f"{prefix}_str_{sy:+.2f}", (0.34, 0.026, 0.03),
+                loc=cp(0.0, sy, 0.16), rot=rot_e, mat=mats["wood_dark"], col=col)
+    # Seat slab
+    add_box(f"{prefix}_seat", (0.44, 0.44, 0.048),
+            loc=cp(0.0, 0.0, seat_z + 0.02), rot=rot_e, mat=mats["wood_old"], col=col, bevel=0.01)
+    # Backrest stiles (-X is the back edge of the chair; chair faces +X in local space)
+    for sy in (-0.18, 0.18):
+        add_box(f"{prefix}_stile_{sy:+.2f}", (0.042, 0.044, 0.50),
+                loc=cp(-0.19, sy, seat_z + 0.27), rot=rot_e, mat=mats["wood_dark"], col=col)
+    # Two horizontal backrest slats + top rail
+    for si, sz in enumerate((0.64, 0.78, 0.91)):
+        add_box(f"{prefix}_slat_{si}", (0.026, 0.36, 0.075 if si == 2 else 0.055),
+                loc=cp(-0.19, 0.0, sz), rot=rot_e, mat=mats["wood_old"], col=col)
+
+
+def build_laid_out_dress(prefix, loc, mats, col, dress_mat=None):
+    """Sculpt a recognizable 1950s Sunday dress laid flat on the master bedspread (collar, sleeves, cinched waist, pleated A-line skirt)."""
+    cx, cy, cz = loc
+    d_mat = dress_mat or mats["cloth_pink"]
+    trim_mat = mats["cloth_cream"]
+
+    # Sculpted draped 1950s dress body lying flat along X (shoulders at +X, flared pleated skirt at -X)
+    bm = bmesh.new()
+    nx, ny = 22, 14
+    grid_top = []
+    grid_bot = []
+    for ix in range(nx + 1):
+        u = ix / float(nx)  # 0 = skirt hem (-X), 1 = shoulder/collar (+X)
+        x_local = -0.60 + u * 1.12
+        # Iconic 1950s hourglass/A-line width profile
+        if u < 0.56:
+            # Flared A-line skirt narrowing smoothly up to the cinched waist (u=0.56)
+            t = u / 0.56
+            half_w = 0.40 * (1.0 - t) ** 0.78 + 0.145 * t
+        else:
+            # Fitted bodice widening from waist (0.145) to shoulders (0.22) then tapering at neck
+            t = (u - 0.56) / 0.44
+            half_w = 0.145 + 0.085 * math.sin(min(1.0, t * 1.15) * math.pi * 0.75)
+        row_t = []
+        row_b = []
+        for iy in range(ny + 1):
+            v = (iy / float(ny)) * 2.0 - 1.0  # -1..+1 across width
+            y_local = v * half_w
+            # Scoop neckline cutout at shoulder end (u > 0.88, |v| < 0.42)
+            x_adj = x_local
+            if u > 0.86:
+                neck_dip = max(0.0, 1.0 - (v / 0.48) ** 2)
+                x_adj -= neck_dip * 0.09 * ((u - 0.86) / 0.14)
+            # Soft vertical skirt pleats & natural fabric thickness lying over the quilt
+            pleat = 0.0
+            if u < 0.58:
+                skirt_env = (1.0 - u / 0.58)
+                pleat = (0.018 * math.cos(v * math.pi * 5.0) + 0.008 * math.sin(v * math.pi * 3.0)) * skirt_env
+            edge_drop = (1.0 - v * v) ** 0.5
+            z_top = 0.016 + 0.022 * edge_drop + pleat + 0.006 * math.sin(u * 9.0 + v * 4.0)
+            row_t.append(bm.verts.new(Vector((cx + x_adj, cy + y_local, cz + max(0.008, z_top)))))
+            row_b.append(bm.verts.new(Vector((cx + x_adj, cy + y_local, cz + 0.002))))
+        grid_top.append(row_t)
+        grid_bot.append(row_b)
+
+    for ix in range(nx):
+        for iy in range(ny):
+            bm.faces.new((grid_top[ix][iy], grid_top[ix + 1][iy], grid_top[ix + 1][iy + 1], grid_top[ix][iy + 1]))
+            bm.faces.new((grid_bot[ix][iy + 1], grid_bot[ix + 1][iy + 1], grid_bot[ix + 1][iy], grid_bot[ix][iy]))
+    # Stitch outer hem/side perimeter so mesh is closed
+    for ix in range(nx):
+        bm.faces.new((grid_bot[ix][0], grid_bot[ix + 1][0], grid_top[ix + 1][0], grid_top[ix][0]))
+        bm.faces.new((grid_top[ix][ny], grid_top[ix + 1][ny], grid_bot[ix + 1][ny], grid_bot[ix][ny]))
+    for iy in range(ny):
+        bm.faces.new((grid_top[0][iy], grid_top[0][iy + 1], grid_bot[0][iy + 1], grid_bot[0][iy]))
+        bm.faces.new((grid_bot[nx][iy], grid_bot[nx][iy + 1], grid_top[nx][iy + 1], grid_top[nx][iy]))
+    create_mesh_obj(f"{prefix}_Body", bm, d_mat, col, smooth=True, uv_scale=2.2)
+
+    # Short puffed 1950s sleeves laid gently out to left & right of shoulders
+    for sgn, stag in ((-1, "L"), (1, "R")):
+        add_box(f"{prefix}_Sleeve{stag}", (0.22, 0.24, 0.036),
+                loc=(cx + 0.36, cy + sgn * 0.28, cz + 0.022),
+                rot=(0.0, 0.0, sgn * -0.42), mat=d_mat, col=col, bevel=0.014, smooth=True)
+        add_box(f"{prefix}_Cuff{stag}", (0.21, 0.045, 0.038),
+                loc=(cx + 0.31, cy + sgn * 0.37, cz + 0.023),
+                rot=(0.0, 0.0, sgn * -0.42), mat=trim_mat, col=col, bevel=0.008)
+
+    # Crisp cream Peter Pan collar petals at neckline
+    for sgn, ctag in ((-1, "L"), (1, "R")):
+        add_box(f"{prefix}_Collar{ctag}", (0.11, 0.11, 0.018),
+                loc=(cx + 0.44, cy + sgn * 0.085, cz + 0.036),
+                rot=(0.0, 0.0, sgn * 0.38), mat=trim_mat, col=col, bevel=0.008)
+
+    # Cinched cream fabric waist sash & small bow at u=0.56 (x_local ≈ +0.03)
+    add_box(f"{prefix}_Belt", (0.065, 0.31, 0.036),
+            loc=(cx + 0.03, cy, cz + 0.026), mat=trim_mat, col=col, bevel=0.01)
+    add_box(f"{prefix}_BowL", (0.055, 0.08, 0.028),
+            loc=(cx + 0.02, cy - 0.045, cz + 0.048), rot=(0, 0, 0.32), mat=trim_mat, col=col, bevel=0.008)
+    add_box(f"{prefix}_BowR", (0.055, 0.08, 0.028),
+            loc=(cx + 0.02, cy + 0.045, cz + 0.048), rot=(0, 0, -0.32), mat=trim_mat, col=col, bevel=0.008)
+
+
+def build_crumpled_cloth(prefix, loc, yaw, mat, col, scale=1.0):
+    """Build an organic draped cloth pile on the floor instead of a flat rectangular box."""
+    c = Vector(loc)
+    rot_m = Euler((0, 0, yaw), 'XYZ').to_matrix()
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=6, y_segments=6, size=0.44 * scale)
+    for v in bm.verts:
+        r = math.hypot(v.co.x, v.co.y) / (0.24 * scale)
+        dome = max(0.0, 1.0 - r * r)
+        fold = 0.018 * math.sin(v.co.x * 24.0 + v.co.y * 14.0) + 0.014 * math.cos(v.co.y * 20.0)
+        z = max(0.006, 0.012 + (0.055 * dome + fold) * scale)
+        v.co = c + rot_m @ Vector((v.co.x * 1.15, v.co.y * 0.88, z))
+    create_mesh_obj(prefix, bm, mat, col, smooth=True, uv_scale=2.2)
+
+
 def build_bunk(prefix, loc, width, length, mats, col, mattress_mat):
     """Build a 1950s bunker metal-frame bunk (single or couple size)."""
     cx, cy, cz = loc
@@ -1353,20 +1484,55 @@ def build_green_farmhouse(mats, col):
         add_box(f"G_Spoiled_{si}a", (0.22, 0.24, 0.12), loc=(fx_c - 0.04, fy_c - 0.16, fz0 + fz + 0.075), mat=mats["spoiled_food"], col=col, bevel=0.03)
         add_cyl(f"G_Spoiled_{si}b", 0.06, 0.05, 0.21, segs=8, loc=(fx_c + 0.02, fy_c + 0.18, fz0 + fz + 0.12), mat=mats["cloth_cream"], col=col)
     add_cyl("G_FridgeRancidPuddle", 0.24, 0.24, 0.012, segs=10, loc=(fx_c - 0.05, fy_c + 0.04, fz0 + 0.25), mat=mats["spoiled_food"], col=col)
-    # Kitchen Table + 2 Chairs (one knocked crooked!) + dusty plates/mugs
+    # Kitchen Table + 4 Legged Dining Chairs (one knocked over!) + Four Places Laid for Dinner!
     add_box("G_KitTable", (1.25, 1.65, 0.07), loc=(23.6, 12.6, z_f1 + 0.78), mat=mats["wood_old"], col=col)
     for tx in (23.08, 24.12):
         for ty in (11.88, 13.32):
             add_box(f"G_KitTabLeg_{tx:.1f}_{ty:.1f}", (0.07, 0.07, 0.76), loc=(tx, ty, z_f1 + 0.38), mat=mats["wood_dark"], col=col)
-    # Upright kitchen chair + tipped crooked chair
-    add_box("G_KitChair1Seat", (0.44, 0.44, 0.06), loc=(22.72, 12.55, z_f1 + 0.46), rot=(0, 0, 0.22), mat=mats["wood_old"], col=col)
-    add_box("G_KitChair1Back", (0.06, 0.42, 0.52), loc=(22.52, 12.51, z_f1 + 0.72), rot=(0, 0, 0.22), mat=mats["wood_old"], col=col)
-    add_box("G_KitChair2Tipped", (0.44, 0.44, 0.46), loc=(24.48, 11.45, z_f1 + 0.24), rot=(1.35, 0.15, -0.6), mat=mats["wood_dark"], col=col)
-    # Kitchen sink faucet + dusty plates & mug
+    # 4 proper legged 1950s dining chairs around the table (2 West, 2 East — one knocked on its side!)
+    build_dining_chair("G_KitChair1", (22.74, 12.16, z_f1), yaw=0.14, mats=mats, col=col)
+    build_dining_chair("G_KitChair2", (22.64, 13.08, z_f1), yaw=-0.30, mats=mats, col=col)
+    build_dining_chair("G_KitChair3", (24.48, 13.06, z_f1), yaw=math.pi + 0.16, mats=mats, col=col)
+    build_dining_chair("G_KitChair4Tipped", (24.68, 11.86, z_f1), yaw=math.pi - 0.48, mats=mats, col=col, tipped=True)
+    # Kitchen sink faucet
     add_box("G_KitSink", (0.58, 0.76, 0.08), loc=(27.10, 8.6, z_f1 + 0.90), mat=mats["chrome_50s"], col=col)
     add_cyl("G_KitFaucet", 0.02, 0.02, 0.24, segs=6, loc=(27.38, 8.6, z_f1 + 1.04), mat=mats["chrome_50s"], col=col)
-    add_cyl("G_KitPlate1", 0.13, 0.12, 0.02, segs=10, loc=(23.5, 12.35, z_f1 + 0.83), mat=mats["cloth_cream"], col=col)
-    add_cyl("G_KitMug1", 0.045, 0.042, 0.10, segs=8, loc=(23.75, 12.75, z_f1 + 0.87), mat=mats["cloth_cream"], col=col)
+    # Four complete dinner place settings (plates, silverware, folded napkins, cups/glasses) + central serving dish!
+    tab_z = z_f1 + 0.815
+    place_settings = [
+        (23.22, 12.16, 1.0, False),   # West-South
+        (23.22, 13.04, 1.0, False),   # West-North
+        (23.98, 13.04, -1.0, False),  # East-North
+        (23.98, 12.16, -1.0, True),   # East-South (near tipped chair — glass knocked on its side!)
+    ]
+    for pi, (px, py, inward_x, knocked) in enumerate(place_settings):
+        # Ceramic dinner plate + dark inner food/grime residue
+        add_cyl(f"G_KitPlateRim_{pi}", 0.135, 0.115, 0.018, segs=12, loc=(px, py, tab_z + 0.009), mat=mats["cloth_cream"], col=col)
+        add_cyl(f"G_KitPlateWell_{pi}", 0.090, 0.088, 0.006, segs=10, loc=(px, py, tab_z + 0.018), mat=mats["spoiled_food"], col=col)
+        # Folded cloth napkin beside plate
+        add_box(f"G_KitNapkin_{pi}", (0.14, 0.11, 0.014),
+                loc=(px - inward_x * 0.02, py - inward_x * 0.20, tab_z + 0.007),
+                rot=(0, 0, 0.08 * (pi - 1.5)), mat=mats["cloth_plaid"], col=col)
+        # Fork & knife flanking plate
+        add_box(f"G_KitFork_{pi}", (0.18, 0.016, 0.008),
+                loc=(px, py - inward_x * 0.17, tab_z + 0.018), mat=mats["chrome_50s"], col=col)
+        add_box(f"G_KitKnife_{pi}", (0.19, 0.018, 0.008),
+                loc=(px, py + inward_x * 0.17, tab_z + 0.006), mat=mats["chrome_50s"], col=col)
+        # Drinking glass / mug (one tipped on its side at the knocked chair!)
+        gx = px + inward_x * 0.14
+        gy = py + inward_x * 0.15
+        if knocked:
+            add_cyl(f"G_KitCup_{pi}", 0.042, 0.036, 0.11, segs=8, loc=(gx, gy, tab_z + 0.042),
+                    rot=(1.52, 0.0, 0.55), mat=mats["glass_bottle"], col=col)
+        else:
+            add_cyl(f"G_KitCup_{pi}", 0.042, 0.036, 0.105, segs=8, loc=(gx, gy, tab_z + 0.054),
+                    mat=mats["cloth_cream"] if pi % 2 == 0 else mats["glass_bottle"], col=col)
+    # Shared central family casserole pot & salt/pepper shakers
+    add_cyl("G_KitDinnerPot", 0.145, 0.13, 0.11, segs=12, loc=(23.60, 12.60, tab_z + 0.055), mat=mats["iron_dark"], col=col)
+    add_cyl("G_KitDinnerPotLid", 0.14, 0.12, 0.025, segs=12, loc=(23.66, 12.56, tab_z + 0.118),
+            rot=(0.12, -0.18, 0.3), mat=mats["iron_dark"], col=col)
+    add_cyl("G_KitSalt", 0.022, 0.020, 0.075, segs=8, loc=(23.54, 12.84, tab_z + 0.038), mat=mats["cloth_cream"], col=col)
+    add_cyl("G_KitPepper", 0.022, 0.020, 0.075, segs=8, loc=(23.64, 12.88, tab_z + 0.038), mat=mats["wood_dark"], col=col)
 
     # --- 1950s Living Area Props ---
     # 1950s Brick Fireplace & Wooden Mantel on South Living Wall (Y=6.55, X=17.8)
@@ -1507,19 +1673,78 @@ def build_green_farmhouse(mats, col):
     add_box("G_MasterHeadboard", (0.14, 1.92, 1.18), loc=(27.18, 10.6, z_f2 + 0.59), mat=mats["wood_dark"], col=col)
     for py in (10.12, 11.08):
         add_box(f"G_MasterPillow_{py:.1f}", (0.38, 0.62, 0.14), loc=(26.86, py, z_f2 + 0.67), mat=mats["cloth_cream"], col=col, bevel=0.03)
-    # Several pieces of glinting Jewelry laid out neatly on the bedspread!
-    add_torus_ring("G_JewelryNecklace", major_r=0.14, minor_r=0.015, major_segs=14, minor_segs=6,
-                   loc=(25.65, 10.55, z_f2 + 0.67), mat=mats["jewelry_gold"], col=col)
-    add_torus_ring("G_JewelryRing1", major_r=0.045, minor_r=0.01, major_segs=10, minor_segs=5,
-                   loc=(25.45, 10.22, z_f2 + 0.67), mat=mats["jewelry_gold"], col=col)
-    add_box("G_JewelryBox", (0.20, 0.16, 0.09), loc=(25.52, 10.94, z_f2 + 0.70), rot=(0, 0, 0.25), mat=mats["book_leather"], col=col)
-    add_torus_ring("G_JewelryBrooch", major_r=0.06, minor_r=0.014, major_segs=10, minor_segs=5,
-                   loc=(25.82, 10.88, z_f2 + 0.67), mat=mats["jewelry_gold"], col=col)
+    # Sculpted 1950s Sunday Dress laid out neatly on the bedspread ("Someone laid a dress out on the bed...")
+    build_laid_out_dress("G_MasterDress", (25.95, 10.65, z_f2 + 0.66), mats=mats, col=col, dress_mat=mats["cloth_pink"])
+    # Several pieces of glinting Jewelry laid out neatly beside the dress collar & waist!
+    add_torus_ring("G_JewelryNecklace", major_r=0.13, minor_r=0.015, major_segs=14, minor_segs=6,
+                   loc=(26.18, 10.02, z_f2 + 0.67), mat=mats["jewelry_gold"], col=col)
+    add_torus_ring("G_JewelryRing1", major_r=0.042, minor_r=0.01, major_segs=10, minor_segs=5,
+                   loc=(25.84, 10.00, z_f2 + 0.67), mat=mats["jewelry_gold"], col=col)
+    add_box("G_JewelryBox", (0.18, 0.14, 0.07), loc=(26.20, 11.24, z_f2 + 0.69), rot=(0, 0, 0.22), mat=mats["wood_dark"], col=col, bevel=0.01)
+    add_torus_ring("G_JewelryBrooch", major_r=0.055, minor_r=0.014, major_segs=10, minor_segs=5,
+                   loc=(25.92, 11.22, z_f2 + 0.67), mat=mats["jewelry_gold"], col=col)
 
-    # Thrown-open Wardrobe next to the bed + Clothes scattered everywhere on the floor!
-    add_box("G_WardrobeBody", (0.72, 1.48, 2.05), loc=(26.95, 7.8, z_f2 + 1.02), mat=mats["wood_dark"], col=col)
-    add_box("G_WardrobeDoorL", (0.07, 0.68, 1.92), loc=(26.25, 7.12, z_f2 + 1.02), rot=(0, 0, -1.18), mat=mats["wood_old"], col=col)
-    add_box("G_WardrobeDoorR", (0.07, 0.68, 1.92), loc=(26.25, 8.48, z_f2 + 1.02), rot=(0, 0, 1.24), mat=mats["wood_old"], col=col)
+    # Thrown-open HOLLOW Wardrobe next to the bed (with hanging rod, hangers, clothes, top shelf & shoes!)
+    wx_c, wy_c, wz0 = 26.95, 7.80, z_f2
+    ww, wd, wh = 0.72, 1.48, 2.05
+    wt = 0.06
+    # Hollow 5-wall cabinet shell (Back East, Side South, Side North, Bottom Plinth, Top Crown)
+    add_box("G_WardrobeBack", (wt, wd, wh), loc=(wx_c + ww * 0.5 - wt * 0.5, wy_c, wz0 + wh * 0.5), mat=mats["wood_dark"], col=col)
+    add_box("G_WardrobeSideS", (ww, wt, wh), loc=(wx_c, wy_c - wd * 0.5 + wt * 0.5, wz0 + wh * 0.5), mat=mats["wood_dark"], col=col)
+    add_box("G_WardrobeSideN", (ww, wt, wh), loc=(wx_c, wy_c + wd * 0.5 - wt * 0.5, wz0 + wh * 0.5), mat=mats["wood_dark"], col=col)
+    add_box("G_WardrobeFloor", (ww, wd, 0.14), loc=(wx_c, wy_c, wz0 + 0.07), mat=mats["wood_dark"], col=col)
+    add_box("G_WardrobeTop", (ww + 0.06, wd + 0.06, 0.09), loc=(wx_c - 0.01, wy_c, wz0 + wh - 0.04), mat=mats["wood_dark"], col=col)
+    # Interior top shelf + folded linens & hatbox
+    add_box("G_WardrobeShelf", (ww - 0.12, wd - wt * 2.0, 0.035), loc=(wx_c + 0.02, wy_c, wz0 + 1.72), mat=mats["wood_old"], col=col)
+    add_box("G_WardrobeLinen1", (0.36, 0.42, 0.12), loc=(wx_c + 0.02, wy_c - 0.36, wz0 + 1.80), rot=(0, 0, 0.08), mat=mats["cloth_cream"], col=col, bevel=0.02)
+    add_box("G_WardrobeLinen2", (0.32, 0.36, 0.09), loc=(wx_c + 0.02, wy_c - 0.34, wz0 + 1.90), rot=(0, 0, -0.12), mat=mats["cloth_green"], col=col, bevel=0.02)
+    add_cyl("G_WardrobeHatbox", 0.17, 0.17, 0.18, segs=12, loc=(wx_c + 0.02, wy_c + 0.34, wz0 + 1.83), mat=mats["cloth_pink"], col=col)
+    # Closet clothes rod spanning inside cavity
+    rod_x, rod_z = wx_c - 0.02, wz0 + 1.56
+    add_cyl("G_WardrobeRod", 0.016, 0.016, wd - wt * 2.0, segs=8, loc=(rod_x, wy_c, rod_z), rot=(math.pi * 0.5, 0, 0), mat=mats["chrome_50s"], col=col)
+    # Hanging 1950s garments on wooden hangers + 2 crooked empty hangers (rifled through!)
+    hanging_items = [
+        (wy_c - 0.54, 0.96, 0.055, mats["cloth_blue"], 0.08),
+        (wy_c - 0.40, 1.08, 0.062, mats["cloth_cream"], -0.05),
+        (wy_c - 0.25, 0.88, 0.052, mats["cloth_plaid"], 0.11),
+        (wy_c - 0.06, 1.14, 0.068, mats["cloth_green"], -0.09),
+        (wy_c + 0.24, 1.02, 0.060, mats["cloth_pink"], 0.14),
+        (wy_c + 0.46, 0.92, 0.058, mats["burlap"], -0.06),
+    ]
+    for hi, (hy, hlen, hthick, hmat, htilt) in enumerate(hanging_items):
+        # Hanger hook + triangular crossbar
+        add_cyl(f"G_HangerHook_{hi}", 0.008, 0.008, 0.08, segs=5, loc=(rod_x, hy, rod_z - 0.03), mat=mats["iron_dark"], col=col)
+        add_box(f"G_HangerBar_{hi}", (0.42, 0.022, 0.024), loc=(rod_x, hy, rod_z - 0.09), rot=(htilt, 0, 0), mat=mats["wood_old"], col=col)
+        # Tapered hanging garment body (narrower at shoulders, gently flared toward hem)
+        add_loft(
+            f"G_WardrobeGarment_{hi}",
+            [
+                ellipse_ring(rod_x, hy, rod_z - 0.12 - hlen, 0.24, hthick * 0.85, segs=8),
+                ellipse_ring(rod_x, hy, rod_z - 0.12 - hlen * 0.45, 0.21, hthick * 0.72, segs=8),
+                ellipse_ring(rod_x, hy, rod_z - 0.11, 0.22, hthick * 0.45, segs=8),
+            ],
+            mat=hmat, col=col, smooth=True
+        )
+    # 2 empty crooked hangers where outfits were yanked out in haste
+    for ei, ey in enumerate((wy_c + 0.09, wy_c + 0.36)):
+        add_cyl(f"G_EmptyHangerHook_{ei}", 0.007, 0.007, 0.08, segs=5, loc=(rod_x, ey, rod_z - 0.03), mat=mats["iron_dark"], col=col)
+        add_box(f"G_EmptyHanger_{ei}", (0.38, 0.018, 0.022), loc=(rod_x, ey, rod_z - 0.10), rot=(0.24 * (1 if ei == 0 else -1), 0, 0.28), mat=mats["wood_old"], col=col)
+    # Pair of shoes & crumpled fallen blouse on the wardrobe floor
+    add_box("G_WardrobeShoeL", (0.24, 0.09, 0.08), loc=(wx_c - 0.06, wy_c - 0.42, wz0 + 0.18), rot=(0, 0, 0.18), mat=mats["wood_dark"], col=col, bevel=0.015)
+    add_box("G_WardrobeShoeR", (0.24, 0.09, 0.08), loc=(wx_c - 0.02, wy_c - 0.26, wz0 + 0.18), rot=(0, 0, -0.22), mat=mats["wood_dark"], col=col, bevel=0.015)
+    build_crumpled_cloth("G_WardrobeFloorCloth", (wx_c - 0.05, wy_c + 0.22, wz0 + 0.14), yaw=0.6, mat=mats["cloth_cream"], col=col, scale=0.82)
+
+    # Properly hinged thrown-open Wardrobe Doors anchored at front corners (X = wx_c - ww*0.5), swung outward (-X) into room!
+    wf_x = wx_c - ww * 0.5
+    for sgn, dtag, dang in ((-1, "L", 1.88), (1, "R", -1.80)):
+        hy_hinge = wy_c + sgn * (wd * 0.5 - wt * 0.5)
+        dm = Euler((0, 0, dang), 'XYZ').to_matrix()
+        # Door panel extends along local (-sgn * Y) by 0.68m from hinge
+        d_center = Vector((wf_x, hy_hinge, wz0 + wh * 0.5)) + dm @ Vector((0.0, -sgn * 0.34, 0.0))
+        add_box(f"G_WardrobeDoor{dtag}", (0.05, 0.68, wh - 0.12), loc=d_center, rot=(0, 0, dang), mat=mats["wood_old"], col=col)
+        h_pos = Vector((wf_x, hy_hinge, wz0 + 1.04)) + dm @ Vector((-0.045, -sgn * 0.58, 0.0))
+        add_box(f"G_WardrobeHandle{dtag}", (0.03, 0.03, 0.14), loc=h_pos, rot=(0, 0, dang), mat=mats["brass"], col=col)
+
     scattered_master = [
         (25.2, 8.2, mats["cloth_plaid"], 0.4),
         (24.5, 7.6, mats["cloth_blue"], -0.6),
@@ -1529,7 +1754,7 @@ def build_green_farmhouse(mats, col):
         (24.1, 10.8, mats["cloth_blue"], -1.2),
     ]
     for ci, (cx, cy, cmat, r_z) in enumerate(scattered_master):
-        add_box(f"G_MasterCloth_{ci}", (0.48, 0.36, 0.05), loc=(cx, cy, z_f2 + 0.025), rot=(0, 0, r_z), mat=cmat, col=col, bevel=0.015)
+        build_crumpled_cloth(f"G_MasterCloth_{ci}", (cx, cy, z_f2), yaw=r_z, mat=cmat, col=col, scale=1.0)
 
     # --- Shared Children's Bedroom (Right door: X = 14.4..19.7, Y = 6.4..16.5) ---
     # Boy's bed (North-West) & Girl's bed (South-West)

@@ -16,6 +16,7 @@ export interface DirectorFrame {
   reeds: boolean;
   area: string;
   hush: boolean;
+  online?: boolean;
   ground: (x: number, z: number) => number | null;
 }
 
@@ -24,6 +25,7 @@ export interface DirectorFx {
   shake: (n: number) => void;
   blackout: (sec: number) => void;
   setLantern: (on: boolean) => void;
+  onRequestBehindScare?: () => void;
 }
 
 type Beat =
@@ -59,14 +61,14 @@ const RULES: BeatRule[] = [
   { beat: 'far_figure', at: 0.36, cost: 0.16, every: 56, when: (f) => f.outdoors },
   { beat: 'radio_hijack', at: 0.40, cost: 0.14, every: 92, when: () => true },
   { beat: 'hum', at: 0.42, cost: 0.14, every: 105, when: () => true },
-  { beat: 'silence', at: 0.44, cost: 0.12, every: 78, when: () => true },
   { beat: 'ghost_hint', at: 0.46, cost: 0.18, every: 110, when: (f) => !f.area.startsWith('blue') },
-  { beat: 'vacuum', at: 0.50, cost: 0.18, every: 92, when: () => true },
-  { beat: 'breath', at: 0.52, cost: 0.20, every: 66, when: (f) => !f.moving },
-  { beat: 'lantern', at: 0.54, cost: 0.22, every: 88, when: (f) => f.lanternOn },
-  { beat: 'peripheral_peek', at: 0.58, cost: 0.26, every: 76, when: (f) => f.moving },
-  { beat: 'order', at: 0.60, cost: 0.34, every: 96, when: (f) => !f.sprinting },
-  { beat: 'behind', at: 0.72, cost: 0.72, every: 145, when: (f) => f.moving },
+  { beat: 'breath', at: 0.52, cost: 0.20, every: 74, when: (f) => !f.moving },
+  { beat: 'silence', at: 0.56, cost: 0.16, every: 190, when: () => true },
+  { beat: 'lantern', at: 0.58, cost: 0.24, every: 118, when: (f) => f.lanternOn },
+  { beat: 'peripheral_peek', at: 0.60, cost: 0.26, every: 88, when: (f) => f.moving },
+  { beat: 'vacuum', at: 0.64, cost: 0.20, every: 220, when: () => true },
+  { beat: 'order', at: 0.66, cost: 0.36, every: 138, when: (f) => !f.sprinting },
+  { beat: 'behind', at: 0.86, cost: 0.82, every: 360, when: (f) => f.moving },
 ];
 
 type Order = 'ghost_lantern' | 'ghost_stop' | 'ghost_behind' | 'ghost_slow';
@@ -89,6 +91,8 @@ export class HorrorDirector {
   public breathing = 0;
   private last = new Map<Beat, number>();
   private clock = 0;
+  private levelAge = 0;
+  private behindCountThisLevel = 0;
   private gap = 14;
   private figure = new SoloWatcher('man', 0.38);
   private figureMode: 'none' | 'far' | 'peek' | 'behind' | 'caught' = 'none';
@@ -136,8 +140,10 @@ export class HorrorDirector {
     this.area = area;
     this.root = areaRoot(area);
     if (!preserveTension) {
-      this.tension = this.root === 'blue' ? 0.08 : 0.28;
-      this.gap = this.root === 'blue' ? 20 : 12;
+      this.tension = this.root === 'blue' ? 0.08 : 0.22;
+      this.gap = this.root === 'blue' ? 20 : 14;
+      this.levelAge = 0;
+      this.behindCountThisLevel = 0;
     } else {
       this.gap = Math.max(this.gap, 5);
     }
@@ -158,6 +164,7 @@ export class HorrorDirector {
 
   public update(dt: number, elapsed: number, f: DirectorFrame): void {
     this.clock += dt;
+    this.levelAge += dt;
     if (f.area !== this.area) {
       const sameLevel = areaRoot(f.area) === this.root && this.root !== '';
       this.reset(f.area, sameLevel);
@@ -209,34 +216,39 @@ export class HorrorDirector {
       this.gap = Math.max(this.gap, 6);
       return;
     }
-    // Faster tension build so the director reliably reaches high-tier psychological peaks
-    this.tension = Math.min(1, this.tension + dt * (f.moving ? 0.022 : 0.014));
+    // Steady tension build so atmospheric beats carry the dread and high-tier scares stay rare
+    this.tension = Math.min(1, this.tension + dt * (f.moving ? 0.014 : 0.009));
     this.gap -= dt;
     if (this.gap > 0 || this.voice.busy || this.order) return;
 
     const open = RULES.filter(
-      (r) => this.tension >= r.at && this.clock - (this.last.get(r.beat) ?? -999) > r.every && r.when(f)
+      (r) =>
+        this.tension >= r.at &&
+        this.clock - (this.last.get(r.beat) ?? -999) > r.every &&
+        (r.beat !== 'behind' || (this.levelAge >= 95 && this.behindCountThisLevel < 2)) &&
+        r.when(f)
     );
     if (open.length === 0) {
       this.gap = 2.5;
       return;
     }
     open.sort((a, b) => this.weight(b) - this.weight(a));
-    const pick = open[Math.random() < 0.65 ? 0 : Math.floor(Math.random() * open.length)];
+    const pick = open[Math.random() < 0.55 ? 0 : Math.floor(Math.random() * open.length)];
     if (this.play(pick.beat, f)) {
       this.last.set(pick.beat, this.clock);
       this.tension = Math.max(0, this.tension - pick.cost);
       // True relief valley after peak beats vs shorter build gaps
-      this.gap = pick.cost >= 0.3 ? 18 + Math.random() * 14 : 11 + Math.random() * 13;
+      this.gap = pick.cost >= 0.3 ? 22 + Math.random() * 16 : 12 + Math.random() * 14;
     } else {
       this.gap = 1.8;
     }
   }
 
   private weight(r: BeatRule): number {
-    const waitFactor = Math.min(2.2, (this.clock - (this.last.get(r.beat) ?? -120)) / r.every);
-    // Bias strongly toward high-tier beats once tension is high!
-    return waitFactor + r.at * 1.45 + r.cost * 0.9;
+    const waitFactor = Math.min(2.0, (this.clock - (this.last.get(r.beat) ?? -120)) / r.every);
+    // Do NOT artificially force 'behind' to rank #1 every time it unlocks; keep sudden-silence scares seldom!
+    if (r.beat === 'behind') return waitFactor * 0.55 + 0.45;
+    return waitFactor + r.at * 1.15 + r.cost * 0.55;
   }
 
   private offset(ahead: number, side: number): THREE.Vector3 {
@@ -351,24 +363,23 @@ export class HorrorDirector {
         this.audio.playOneShot('sfx_switch', { volume: 0.34, rate: 0.78 });
         this.lampTimer = 1.35 + Math.random() * 1.1;
         this.dread = Math.max(this.dread, 0.56);
-        if (this.tension > 0.76) this.placeAhead(f, 3.2, 'behind');
+        if (!f.online && this.levelAge >= 95 && this.behindCountThisLevel < 1 && this.tension > 0.88 && Math.random() < 0.22) {
+          this.placeAhead(f, 3.2, 'behind');
+        }
         return true;
       case 'behind': {
-        // Anchor the figure physically behind you — NO orbiting away when you turn to look!
-        const p = this.offset(-2.5, side * 0.35);
-        const y = f.ground(p.x, p.z);
-        if (y === null) return false;
-        p.y = y;
-        this.figure.group.position.copy(p);
-        this.figure.face(this.camPos, 0.28);
-        f.scene.add(this.figure.group);
-        this.figureMode = 'behind';
-        this.figureAge = 0;
-        this.horror.holdBreath(5.8);
-        this.schedule(1100, () => {
-          if (this.figureMode === 'behind') this.horror.breath(side * 0.4, 0.9);
-        });
-        return true;
+        // Seldom trigger gate so the sudden-silence + watcher jumpscare stays genuinely unsettling
+        if (Math.random() > 0.42) {
+          this.last.set('behind', this.clock - 260);
+          return false;
+        }
+        // In multiplayer, ask the host to grant the scare to strictly ONE player at a time
+        if (f.online) {
+          this.last.set('behind', this.clock - 280);
+          this.fx.onRequestBehindScare?.();
+          return false;
+        }
+        return this.executeBehind(f, side);
       }
       case 'order': {
         const id = this.orders[(this.obeyed + this.refused) % this.orders.length];
@@ -382,6 +393,38 @@ export class HorrorDirector {
         return true;
       }
     }
+  }
+
+  /** Triggered exclusively on the single host-selected target player in multiplayer. */
+  public triggerBehindFromHost(f: DirectorFrame): boolean {
+    if (f.hush || this.figureMode !== 'none') return false;
+    f.camera.getWorldPosition(this.camPos);
+    f.camera.getWorldDirection(this.camDir);
+    const side = Math.random() < 0.5 ? -1 : 1;
+    if (!this.executeBehind(f, side)) return false;
+    this.last.set('behind', this.clock);
+    this.tension = Math.max(0, this.tension - 0.82);
+    this.gap = Math.max(this.gap, 26 + Math.random() * 14);
+    return true;
+  }
+
+  private executeBehind(f: DirectorFrame, side: number): boolean {
+    // Anchor the figure physically behind you — NO orbiting away when you turn to look!
+    const p = this.offset(-2.5, side * 0.35);
+    const y = f.ground(p.x, p.z);
+    if (y === null) return false;
+    p.y = y;
+    this.figure.group.position.copy(p);
+    this.figure.face(this.camPos, 0.28);
+    f.scene.add(this.figure.group);
+    this.figureMode = 'behind';
+    this.figureAge = 0;
+    this.behindCountThisLevel++;
+    this.horror.holdBreath(5.8);
+    this.schedule(1100, () => {
+      if (this.figureMode === 'behind') this.horror.breath(side * 0.4, 0.9);
+    });
+    return true;
   }
 
   private placeAhead(f: DirectorFrame, dist: number, mode: 'behind' | 'caught'): boolean {

@@ -66,14 +66,14 @@ export class RemotePlayerAvatar {
   private targetYaw = 0;
   private targetPitch = 0;
   private targetCrouch = 0;
-  private currentCrouch = 0;
-  private moveSpeed = 0;
+  public currentCrouch = 0;
+  public moveSpeed = 0;
   private grounded = true;
   private climbing = false;
   private hasPose = false;
   private lobbyHasDisc = false;
   private poseHasDisc = false;
-  private lanternOn = false;
+  public lanternOn = false;
   private speaking = false;
   private discColor: DiscColor = 'blue';
   private tempVec = new THREE.Vector3();

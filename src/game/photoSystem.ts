@@ -35,9 +35,15 @@ export class PhotoSystem {
   private rt = new THREE.WebGLRenderTarget(SIZE, SIZE, { type: THREE.UnsignedByteType });
   // Match FOV 34 to the 62vmin square viewfinder framing at camera zoom FOV 44!
   private shotCam = new THREE.PerspectiveCamera(34, 1, 0.1, 500);
-  private figure = new SoloWatcher('man', 0.5);
+  private figures: Record<'man' | 'woman' | 'child', SoloWatcher> = {
+    man: new SoloWatcher('man', 0.5),
+    woman: new SoloWatcher('woman', 0.46),
+    child: new SoloWatcher('child', 0.48),
+  };
   private bulb = new THREE.PointLight(0xdfe9ff, 0, 34, 1.4);
-  private sinceFigure = 1;
+  private sinceFigure = 0;
+  private levelAnomalies = 0;
+  private lastStyle = -1;
   private finderEl: HTMLDivElement;
   private finderFilmEl: HTMLDivElement;
   private printEl: HTMLDivElement;
@@ -93,12 +99,17 @@ export class PhotoSystem {
 
   public forget(): void {
     this.photos = [];
+    this.sinceFigure = 0;
+    this.levelAnomalies = 0;
+    this.lastStyle = -1;
+    this.spoke.clear();
     this.save();
   }
 
   public loadFilm(): void {
     this.film = FILM_PER_TEST;
-    this.sinceFigure = 1;
+    this.sinceFigure = 0;
+    this.levelAnomalies = 0;
   }
 
   private save(): void {
@@ -176,10 +187,35 @@ export class PhotoSystem {
     this.horror.cameraShot();
 
     const n = this.evidence;
-    const dist = [15.5, 10.0, 6.2, 3.6, 2.2][Math.min(4, n)];
-    const due = this.sinceFigure >= 1 || Math.random() < 0.48;
+    const specialComment = subject.comment?.(camera) ?? null;
+    const maxThisLevel = area === 'red' && n < 3 ? 3 : 2;
+    const redNeedsNow = area === 'red' && n < 3 && this.film < 3 - n;
+
+    // Make anomalous photos feel genuinely unexpected instead of firing on almost every shot:
+    // - Never hijack the very first photo of a fresh run (lets photo_first breathe naturally)
+    // - Require at least 2 clean shots between anomalies (unless Red is running low on film for ending evidence)
+    // - Cap at 2 anomalies per level (3 in Red if short on evidence)
+    // - Usually let special lore subjects (Giant, Crowd, Auditor, Mirror, etc.) stand on their own
+    let due = false;
+    if (redNeedsNow) {
+      due = true;
+    } else if (this.photos.length > 0 && this.levelAnomalies < maxThisLevel && this.sinceFigure >= 2) {
+      const chance =
+        this.sinceFigure === 2 ? 0.24 : this.sinceFigure === 3 ? 0.42 : this.sinceFigure === 4 ? 0.65 : 0.88;
+      const suppressForSpecial = specialComment !== null && Math.random() < 0.72;
+      due = !suppressForSpecial && Math.random() < chance;
+    }
+
+    // Vary distance with jitter so anomalies don't follow a robotic fixed ladder every time
+    const baseDist = [15.5, 11.2, 7.0, 4.2, 2.5][Math.min(4, n)];
+    const dist = baseDist * (0.84 + Math.random() * 0.36);
     const spot = due ? subject.standAt(camera, dist) : null;
-    this.sinceFigure = spot ? 0 : this.sinceFigure + 1;
+    if (spot) {
+      this.sinceFigure = 0;
+      this.levelAnomalies++;
+    } else {
+      this.sinceFigure++;
+    }
 
     camera.getWorldPosition(this.shotCam.position);
     camera.getWorldQuaternion(this.shotCam.quaternion);
@@ -189,25 +225,87 @@ export class PhotoSystem {
     this.bulb.intensity = 52;
     scene.add(this.bulb);
 
+    // Choose a varied staging style so photographic anomalies stay eerie and unpredictable:
+    // 0: turned_away -> snaps toward lens on closer print
+    // 1: edge_peek -> leans in from the left/right side of frame with harsh head tilt
+    // 2: stooped_close -> hunched low staring upward at the flash
+    // 3: distant_stalk -> tall still silhouette in the deep flash
+    // 4: pair (when evidence >= 2) -> two figures (second lurking half a step behind)
+    const stylePool = n >= 2 ? [0, 1, 2, 3, 4] : [0, 1, 2, 3];
+    const filteredStyles = stylePool.filter((st) => st !== this.lastStyle);
+    const style = filteredStyles[Math.floor(Math.random() * filteredStyles.length)];
+    if (spot) this.lastStyle = style;
+
+    // Keep 'man' for the first two evidence beats ("He's wearing one of our harnesses"), then vary cast
+    const primaryKind: 'man' | 'woman' | 'child' =
+      n < 2 ? 'man' : (['man', 'woman', 'child'] as const)[Math.floor(Math.random() * 3)];
+    const primaryFig = this.figures[primaryKind];
+    const secondaryKind: 'woman' | 'child' = primaryKind === 'child' ? 'woman' : 'child';
+    const secondaryFig = this.figures[secondaryKind];
+    const usePair = Boolean(spot) && style === 4;
+    const peekSide = Math.random() < 0.5 ? -1 : 1;
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.shotCam.quaternion);
+    camRight.y = 0;
+    if (camRight.lengthSq() > 1e-4) camRight.normalize();
+
     const prints: string[] = [];
-    const steps = spot ? [1, 0.36] : [1];
-    if (spot) scene.add(this.figure.group);
-    for (const s of steps) {
+    const steps = spot ? [1, 0.38] : [1];
+    if (spot) {
+      scene.add(primaryFig.group);
+      if (usePair) scene.add(secondaryFig.group);
+    }
+    const subtleLeak = !spot && Math.random() < 0.22;
+    for (let si = 0; si < steps.length; si++) {
+      const s = steps[si];
       if (spot) {
-        const f = this.figure.group.position.copy(spot);
+        const f = primaryFig.group.position.copy(spot);
         f.x = THREE.MathUtils.lerp(this.shotCam.position.x, spot.x, s);
         f.z = THREE.MathUtils.lerp(this.shotCam.position.z, spot.z, s);
+        if (style === 1 && si === 0) {
+          // Off-center peripheral framing on the first print
+          const lat = Math.min(1.6, Math.hypot(f.x - this.shotCam.position.x, f.z - this.shotCam.position.z) * 0.2);
+          f.x += camRight.x * peekSide * lat;
+          f.z += camRight.z * peekSide * lat;
+        }
         const flat = Math.hypot(f.x - this.shotCam.position.x, f.z - this.shotCam.position.z);
         if (flat < 0.95) {
           const k = 0.95 / Math.max(0.01, flat);
           f.x = this.shotCam.position.x + (f.x - this.shotCam.position.x) * k;
           f.z = this.shotCam.position.z + (f.z - this.shotCam.position.z) * k;
         }
-        this.figure.face(this.shotCam.position, 0.1 + (1 - s) * 0.4);
+        primaryFig.group.scale.set(1, style === 2 ? 0.86 : 1, 1);
+        const tilt =
+          style === 1
+            ? peekSide * 0.42
+            : style === 2
+              ? -0.34
+              : (Math.random() < 0.5 ? -1 : 1) * (0.12 + (1 - s) * 0.35);
+        primaryFig.face(this.shotCam.position, tilt);
+        if (style === 0 && si === 0) {
+          // Facing away on the first print, snapped around staring at the lens on the second print
+          primaryFig.group.rotation.y += Math.PI;
+        }
+        if (usePair) {
+          const p2 = secondaryFig.group.position.copy(f);
+          p2.x += camRight.x * -peekSide * 0.85;
+          p2.z += camRight.z * -peekSide * 0.85;
+          secondaryFig.group.scale.setScalar(secondaryKind === 'child' ? 0.92 : 1.0);
+          secondaryFig.face(this.shotCam.position, -tilt * 0.85);
+        }
       }
-      prints.push(this.expose(scene));
+      const fxMode: 'normal' | 'leak' | 'anomaly' | 'anomaly_close' = spot
+        ? si === 0
+          ? 'anomaly'
+          : 'anomaly_close'
+        : subtleLeak
+          ? 'leak'
+          : 'normal';
+      prints.push(this.expose(scene, fxMode));
     }
-    scene.remove(this.figure.group);
+    primaryFig.group.scale.set(1, 1, 1);
+    secondaryFig.group.scale.set(1, 1, 1);
+    scene.remove(primaryFig.group);
+    if (usePair) scene.remove(secondaryFig.group);
     scene.remove(this.bulb);
     rig.forEach((c) => (c.visible = true));
 
@@ -231,7 +329,7 @@ export class PhotoSystem {
     img.style.animation = '';
     this.printTimer = 6.5;
 
-    this.remark(photo, subject.comment?.(camera) ?? null);
+    this.remark(photo, specialComment);
     return true;
   }
 
@@ -252,7 +350,7 @@ export class PhotoSystem {
     }, 3100);
   }
 
-  private expose(scene: THREE.Scene): string {
+  private expose(scene: THREE.Scene, fxMode: 'normal' | 'leak' | 'anomaly' | 'anomaly_close' = 'normal'): string {
     const r = this.renderer;
     budgetLights(scene, this.shotCam);
     r.setRenderTarget(this.rt);
@@ -262,21 +360,38 @@ export class PhotoSystem {
     r.setRenderTarget(null);
 
     const img = this.devImg;
+    const isAnom = fxMode === 'anomaly' || fxMode === 'anomaly_close';
+    const streakX = Math.floor((0.18 + Math.random() * 0.64) * SIZE);
+    const tearY = Math.floor((0.25 + Math.random() * 0.5) * SIZE);
+    const leakSide = Math.random() < 0.5 ? 0 : 1;
+
     for (let y = 0; y < SIZE; y++) {
+      const tearShift = fxMode === 'anomaly_close' && Math.abs(y - tearY) < 4 ? (y % 2 === 0 ? 3 : -2) : 0;
       for (let x = 0; x < SIZE; x++) {
-        const s = ((SIZE - 1 - y) * SIZE + x) * 4;
+        const sx = THREE.MathUtils.clamp(x + tearShift, 0, SIZE - 1);
+        const s = ((SIZE - 1 - y) * SIZE + sx) * 4;
         const d = (y * SIZE + x) * 4;
         const cx = x / SIZE - 0.5;
         const cy = y / SIZE - 0.5;
-        const vig = 1 - (cx * cx + cy * cy) * 1.15;
-        const grain = (Math.random() - 0.5) * 18;
+        const vig = 1 - (cx * cx + cy * cy) * (isAnom ? 1.48 : 1.15);
+        const grain = (Math.random() - 0.5) * (isAnom ? 26 : 18);
         const r0 = Math.sqrt(Math.min(1, (px[s] / 255) * 2.1)) * vig;
         const g0 = Math.sqrt(Math.min(1, (px[s + 1] / 255) * 2.1)) * vig;
         const b0 = Math.sqrt(Math.min(1, (px[s + 2] / 255) * 2.1)) * vig;
         const l = r0 * 0.3 + g0 * 0.59 + b0 * 0.11;
-        img.data[d] = 22 + (r0 * 0.55 + l * 0.5) * 214 + grain;
-        img.data[d + 1] = 26 + (g0 * 0.55 + l * 0.46) * 204 + grain;
-        img.data[d + 2] = 32 + (b0 * 0.5 + l * 0.38) * 186 + grain;
+        // Anomalous prints develop colder/desaturated with a faint darkroom chemical streak
+        const streak = isAnom && Math.abs(x - streakX) <= 1 ? -14 : 0;
+        const edgeDist = leakSide === 0 ? x / SIZE : 1 - x / SIZE;
+        const leak = fxMode === 'leak' ? Math.max(0, 1 - edgeDist * 6.5) * 34 : 0;
+        if (isAnom) {
+          img.data[d] = 16 + (r0 * 0.32 + l * 0.72) * 212 + grain + streak;
+          img.data[d + 1] = 20 + (g0 * 0.34 + l * 0.70) * 206 + grain + streak;
+          img.data[d + 2] = 26 + (b0 * 0.38 + l * 0.68) * 202 + grain + streak;
+        } else {
+          img.data[d] = 22 + (r0 * 0.55 + l * 0.5) * 214 + grain + leak;
+          img.data[d + 1] = 26 + (g0 * 0.55 + l * 0.46) * 204 + grain + leak * 0.65;
+          img.data[d + 2] = 32 + (b0 * 0.5 + l * 0.38) * 186 + grain + leak * 0.25;
+        }
         img.data[d + 3] = 255;
       }
     }

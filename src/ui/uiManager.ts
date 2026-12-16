@@ -604,21 +604,56 @@ export class UIManager {
     }, sec * 1000);
   }
 
-  public showLevelReport(title: string, o: { isHost: boolean; survivors: number; total: number }): void {
+  public showLevelReport(title: string, o: { isHost: boolean; survivors: number; total: number; autoRetrySec?: number }): void {
     this.beginModal('complete');
+    const wiped = o.survivors === 0;
     const buttons = o.isHost
-      ? `${o.survivors === 0 ? '<button class="btn primary" id="r-retry">TRY AGAIN</button>' : ''}<button class="btn ${o.survivors ? 'primary' : ''}" id="r-hub">BACK TO THE ANNEX</button><button class="btn" id="r-leave">LEAVE LOBBY</button>`
-      : '<span class="dim">WAITING FOR HOST</span><button class="btn" id="r-leave">LEAVE LOBBY</button>';
+      ? `${wiped ? '<button class="btn primary" id="r-retry">TRY AGAIN</button>' : ''}<button class="btn ${o.survivors ? 'primary' : ''}" id="r-hub">BACK TO THE ANNEX</button><button class="btn" id="r-leave">LEAVE LOBBY</button>`
+      : `<span class="dim">${wiped && o.autoRetrySec ? 'RECONNECTING SUBJECTS…' : 'WAITING FOR HOST'}</span><button class="btn" id="r-leave">LEAVE LOBBY</button>`;
+    const heading = wiped ? `${this.esc(title)} · SIGNAL LOST` : this.esc(title);
+    const body = o.survivors
+      ? `${o.total} went in. ${o.survivors} came out.`
+      : o.autoRetrySec
+        ? 'All carrier signals lost. Retrying checkpoint…'
+        : 'No carrier signal.';
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:420px;">
-        <div class="modal-title">${this.esc(title)}</div>
-        <p style="margin-bottom:18px;">${o.survivors ? `${o.total} went in. ${o.survivors} came out.` : 'No carrier signal.'}</p>
+        <div class="modal-title">${heading}</div>
+        <p style="margin-bottom:18px;">${body}</p>
         <div class="modal-actions">${buttons}</div>
       </div></div>`;
     for (const [id, fn] of [
       ['r-retry', this.actions.onRetryReturnSprint],
       ['r-hub', this.actions.onReturnToHub],
       ['r-leave', this.actions.onLeaveLobby],
+    ] as const) {
+      this.modalEl.querySelector(`#${id}`)?.addEventListener('click', () => {
+        this.actions.onClickSound();
+        fn();
+      });
+    }
+  }
+
+  /** Hard VHS/tether carrier loss screen (no Inside sequence) for Green end-of-level linger failures. */
+  public showSignalLost(reason: 'watchers' | 'rift_closed'): void {
+    this.cancelCard();
+    this.beginModal('complete');
+    const detail =
+      reason === 'watchers'
+        ? 'Carrier tone severed. Telemetry terminated as unmarked figures closed around subject position.'
+        : 'Aperture sealed prior to retrieval. Tether slack — no carrier signal.';
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:440px;">
+        <div class="modal-title" style="letter-spacing:0.18em;">SIGNAL LOST</div>
+        <p style="margin-bottom:18px;opacity:0.86;">${this.esc(detail)}</p>
+        <div class="modal-actions">
+          <button class="btn primary" id="r-retry">TRY AGAIN</button>
+          <button class="btn" id="r-hub">BACK TO THE ANNEX</button>
+        </div>
+      </div></div>`;
+    for (const [id, fn] of [
+      ['r-retry', this.actions.onRetryReturnSprint],
+      ['r-hub', this.actions.onReturnToHub],
     ] as const) {
       this.modalEl.querySelector(`#${id}`)?.addEventListener('click', () => {
         this.actions.onClickSound();

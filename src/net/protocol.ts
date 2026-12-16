@@ -256,4 +256,6 @@ export type NetMessage =
   | { type: 'violet_action'; payload: VioletActionPayload }
   | { type: 'violet_snapshot'; state: VioletWorldSnapshot }
   | { type: 'giant_event'; event: GiantSyncEvent }
-  | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number };
+  | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number }
+  | { type: 'director_haunt_req'; peerId: string }
+  | { type: 'director_haunt'; targetId: string };

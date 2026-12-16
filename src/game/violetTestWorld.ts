@@ -2317,7 +2317,8 @@ export class VioletTestWorld {
     camera: THREE.Camera,
     zone: VioletZone,
     isPlaying = true,
-    allPlayers?: VioletPlayerRef[]
+    allPlayers?: VioletPlayerRef[],
+    isSpectating = false
   ): void {
     // Zone-based GLB visibility: prevents exterior X.E.A. tower shell from intersecting interior Floor 74
     // while keeping the full real downtown skyline & expressways live outside Street, Lobby & Floor 114 windows!
@@ -2582,6 +2583,7 @@ export class VioletTestWorld {
 
     // Trigger Expressway Climax the instant the player exits X.E.A. back onto the street after Floor 74!
     if (
+      !isSpectating &&
       zone === 'street' &&
       this.watchersPanicDone &&
       !this.climaxActive &&
@@ -2591,8 +2593,8 @@ export class VioletTestWorld {
     }
 
     // Terrifying Multi-Stage Street Climax: Guards Mauled One by One + Giant Drops onto Avenue + Pursuing Husk!
-    if (isPlaying && this.climaxActive && this.southUnclean && !this.climaxKilledPlayer) {
-      this.updateClimaxAssault(dt, elapsed, playerPos, zone);
+    if (isPlaying && this.climaxActive && this.southUnclean && (!this.climaxKilledPlayer || isSpectating)) {
+      this.updateClimaxAssault(dt, elapsed, playerPos, zone, isSpectating);
     }
 
     // Update evaporating brown gel droplets, concrete debris & facial wound liquid spray particles
@@ -2661,7 +2663,7 @@ export class VioletTestWorld {
    * Visceral, terrified escape down the bruised-violet avenue as the Colossal Unclean climbs off the
    * expressway and the 4 armed guards are picked off / mauled one by one right in front of you!
    */
-  private updateClimaxAssault(dt: number, elapsed: number, playerPos: THREE.Vector3, zone: VioletZone): void {
+  private updateClimaxAssault(dt: number, elapsed: number, playerPos: THREE.Vector3, zone: VioletZone, isSpectating = false): void {
     const giant = this.southUnclean!;
     this.climaxElapsed += dt;
     this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, 0.98, dt * 2.2);
@@ -2817,7 +2819,7 @@ export class VioletTestWorld {
           this.spawnConcreteDebris(this.climaxSlamTarget.clone().add(new THREE.Vector3(0, 0.5, 0)), 5);
           const distToSlam = Math.hypot(playerPos.x - this.climaxSlamTarget.x, playerPos.z - this.climaxSlamTarget.z);
           this.cb.onClimaxSlamImpact?.(this.climaxSlamTarget.clone(), distToSlam < 6.5);
-          if (!this.isNetworkClient && zone === 'street' && distToSlam < 2.1 && playerPos.z < 13.0) {
+          if (!isSpectating && zone === 'street' && distToSlam < 2.1 && playerPos.z < 13.0) {
             this.climaxKilledPlayer = true;
             this.cb.onUncleanCaughtPlayer();
             return;
@@ -2856,7 +2858,7 @@ export class VioletTestWorld {
             hp.z += (dz / Math.max(0.1, d)) * speed * dt;
             this.climaxHusk.stride += dt * speed * 3.1;
             this.climaxHusk.group.rotation.y = Math.atan2(dx, dz);
-            if (!this.isNetworkClient && zone === 'street' && d < 1.25 && playerPos.z < 13.2) {
+            if (!isSpectating && zone === 'street' && d < 1.25 && playerPos.z < 13.2) {
               this.climaxKilledPlayer = true;
               this.cb.onUncleanCaughtPlayer();
               return;
@@ -2885,14 +2887,14 @@ export class VioletTestWorld {
       }
 
       // Auto-escape the instant the player dives through the violet mirror rift in panic!
-      if (!this.climaxAutoExtracted && zone === 'street' && playerPos.z > 13.6 && Math.abs(playerPos.x) < 2.45) {
+      if (!isSpectating && !this.climaxAutoExtracted && zone === 'street' && playerPos.z > 13.6 && Math.abs(playerPos.x) < 2.45) {
         this.climaxAutoExtracted = true;
         this.cb.onReturnThroughRift();
         return;
       }
 
       // Final hard catch if player refuses to move or runs out of time (> 26s without staggering)
-      if (!this.isNetworkClient && zone === 'street' && this.southUncleanLungeTimer > 26.0 && playerPos.z < 12.6) {
+      if (!isSpectating && zone === 'street' && this.southUncleanLungeTimer > 26.0 && playerPos.z < 12.6) {
         this.climaxKilledPlayer = true;
         this.cb.onUncleanCaughtPlayer();
       }

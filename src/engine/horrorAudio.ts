@@ -941,6 +941,151 @@ export class HorrorAudio {
     this.noiseBurst(o, t + 0.14, 0.45, 0.65, 'lowpass', 980, 180, 1.1);
   }
 
+  /** Pitiful wall-trapped amalgam wet unintelligible babbling/whimpering (multiple ruined throats trying to form words). */
+  public blobMumble(pos?: THREE.Vector3, power = 1, muffled = false): void {
+    const o = this.out((muffled ? 0.28 : 0.56) * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+
+    const master = ctx.createBiquadFilter();
+    master.type = 'lowpass';
+    master.frequency.value = muffled ? 460 : 1450;
+    master.connect(o);
+
+    // 4-6 erratic wet syllable pulses swept through human vowel formants so it sounds like garbled speech
+    const syllables = muffled ? 3 : 4 + Math.floor(Math.random() * 3);
+    const vowelF1 = [320, 440, 560, 680, 390];
+    const vowelF2 = [860, 1180, 1480, 960, 1320];
+    let cur = t;
+    for (let s = 0; s < syllables; s++) {
+      const dur = 0.14 + Math.random() * 0.20;
+      const baseF = 98 + Math.random() * 68;
+      const vIdx = Math.floor(Math.random() * vowelF1.length);
+
+      const src = ctx.createOscillator();
+      src.type = 'sawtooth';
+      src.frequency.setValueAtTime(baseF * (0.94 + Math.random() * 0.12), cur);
+      src.frequency.linearRampToValueAtTime(baseF * (0.78 + Math.random() * 0.20), cur + dur);
+
+      // Trembling sob vibrato
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 13 + Math.random() * 9;
+      const vg = ctx.createGain();
+      vg.gain.value = 26;
+      vib.connect(vg);
+      vg.connect(src.detune);
+
+      // Dual vocal-tract formant resonators
+      const f1 = ctx.createBiquadFilter();
+      f1.type = 'bandpass';
+      f1.frequency.setValueAtTime(vowelF1[vIdx], cur);
+      f1.frequency.linearRampToValueAtTime(vowelF1[(vIdx + 1) % vowelF1.length] * 0.85, cur + dur);
+      f1.Q.value = 5.2;
+
+      const f2 = ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.frequency.setValueAtTime(vowelF2[vIdx], cur);
+      f2.frequency.linearRampToValueAtTime(vowelF2[(vIdx + 2) % vowelF2.length] * 0.9, cur + dur);
+      f2.Q.value = 6.0;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, cur);
+      g.gain.linearRampToValueAtTime(0.24, cur + dur * 0.26);
+      g.gain.exponentialRampToValueAtTime(0.0001, cur + dur);
+
+      src.connect(f1);
+      src.connect(f2);
+      f1.connect(g);
+      f2.connect(g);
+      g.connect(master);
+
+      src.start(cur);
+      vib.start(cur);
+      src.stop(cur + dur + 0.03);
+      vib.stop(cur + dur + 0.03);
+
+      // Wet liquid throat pop between syllables
+      if (!muffled && Math.random() < 0.65) {
+        const pop = ctx.createOscillator();
+        pop.type = 'sine';
+        pop.frequency.setValueAtTime(110 + Math.random() * 75, cur + dur * 0.5);
+        pop.frequency.exponentialRampToValueAtTime(310 + Math.random() * 140, cur + dur * 0.5 + 0.055);
+        const pg = ctx.createGain();
+        pg.gain.setValueAtTime(0.0001, cur + dur * 0.5);
+        pg.gain.linearRampToValueAtTime(0.16, cur + dur * 0.5 + 0.012);
+        pg.gain.exponentialRampToValueAtTime(0.0001, cur + dur * 0.5 + 0.065);
+        pop.connect(pg);
+        pg.connect(master);
+        pop.start(cur + dur * 0.5);
+        pop.stop(cur + dur * 0.5 + 0.075);
+      }
+
+      cur += dur + 0.04 + Math.random() * 0.14;
+    }
+
+    // Ragged trembling exhale underneath
+    this.noiseBurst(master, t + 0.04, Math.max(0.7, cur - t), muffled ? 0.18 : 0.34, 'bandpass', 620, 310, 2.2);
+  }
+
+  /** Pitiful wall-trapped amalgam agonized screech when flashlight shines directly on it! */
+  public blobLightScreech(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.78 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+
+    const sh = ctx.createWaveShaper();
+    sh.curve = this.getStingerCurve() as Float32Array<ArrayBuffer>;
+    sh.connect(o);
+
+    // Three overlapping agonized voices cracking upward then breaking into a wet choke-sob
+    for (const [f0, f1, f2, delay] of [
+      [340, 1480, 310, 0.0],
+      [520, 1160, 440, 0.04],
+      [215, 720, 155, 0.02],
+    ] as const) {
+      const st = t + delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, st);
+      osc.frequency.exponentialRampToValueAtTime(f1, st + 0.16);
+      osc.frequency.exponentialRampToValueAtTime(f1 * 0.88, st + 0.58);
+      osc.frequency.exponentialRampToValueAtTime(f2, st + 1.38);
+
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 24 + Math.random() * 14;
+      const vg = ctx.createGain();
+      vg.gain.value = 54;
+      vib.connect(vg);
+      vg.connect(osc.detune);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1420, st);
+      bp.frequency.exponentialRampToValueAtTime(640, st + 1.38);
+      bp.Q.value = 2.4;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(0.32, st + 0.03);
+      g.gain.linearRampToValueAtTime(0.26, st + 0.52);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + 1.42);
+
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(sh);
+      osc.start(st);
+      vib.start(st);
+      osc.stop(st + 1.46);
+      vib.stop(st + 1.46);
+    }
+
+    // Wet scrabbling hands slapping concrete + choking inhalation sob after the shriek
+    this.noiseBurst(o, t, 1.12, 0.72, 'bandpass', 2100, 520, 1.5);
+    this.noiseBurst(o, t + 1.08, 0.42, 0.42, 'bandpass', 580, 1280, 3.0);
+  }
+
   /** Hollow Militia heavy stop-motion boot thud + distant tarnished bronze cathedral bell resonance + chain clink! */
   public militiaBellStep(pos?: THREE.Vector3, power = 1): void {
     const o = this.out(0.58 * power, pos);

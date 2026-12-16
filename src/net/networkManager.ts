@@ -49,6 +49,7 @@ export interface NetworkCallbacks {
   onVioletSnapshot: (state: VioletWorldSnapshot) => void;
   onGiantEvent: (event: GiantSyncEvent) => void;
   onGiantPose: (pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number) => void;
+  onDirectorHaunt: (targetId: string) => void;
   onPeerDisconnected: (peerId: string) => void;
   onHostDisconnected: (reason: string) => void;
   getBlueSnapshotForJoiner: () => BlueWorldSnapshot | undefined;
@@ -91,6 +92,8 @@ export class NetworkManager {
 
   private latestPoses: Map<string, PlayerPose> = new Map();
   private poseBroadcastAccum = 0;
+  private nextDirectorHauntAt = 0;
+  private lastDirectorHauntTarget = '';
 
   private voice: VoiceAudioManager;
   private cb: NetworkCallbacks;
@@ -507,6 +510,11 @@ export class NetworkManager {
         break;
       }
 
+      case 'director_haunt_req': {
+        this.hostTryGrantDirectorHaunt(conn.peer);
+        break;
+      }
+
       default:
         break;
     }
@@ -629,6 +637,10 @@ export class NetworkManager {
         this.cb.onGiantPose(msg.pos, msg.yaw, msg.headYaw, msg.shotsHit);
         break;
 
+      case 'director_haunt':
+        this.cb.onDirectorHaunt(msg.targetId);
+        break;
+
       default:
         break;
     }
@@ -724,6 +736,7 @@ export class NetworkManager {
       p.alive = true;
       p.extracted = false;
     }
+    this.nextDirectorHauntAt = Date.now() + 95_000;
     this.broadcastLobbyState();
     this.broadcast({ type: 'enter_blue', crossingColor });
     this.cb.onEnterBlue(crossingColor);
@@ -740,6 +753,7 @@ export class NetworkManager {
       p.alive = true;
       p.extracted = false;
     }
+    this.nextDirectorHauntAt = Date.now() + 95_000;
     this.broadcastLobbyState();
     this.broadcast({ type: 'enter_green', crossingColor });
     this.cb.onEnterGreen(crossingColor);
@@ -756,6 +770,7 @@ export class NetworkManager {
       p.alive = true;
       p.extracted = false;
     }
+    this.nextDirectorHauntAt = Date.now() + 95_000;
     this.broadcastLobbyState();
     this.broadcast({ type: 'enter_violet', crossingColor });
     this.cb.onEnterViolet(crossingColor);
@@ -775,6 +790,7 @@ export class NetworkManager {
       p.alive = true;
       p.extracted = false;
     }
+    this.nextDirectorHauntAt = Date.now() + 95_000;
     this.levelLog = [];
     this.broadcastLobbyState();
     this.broadcast({ type: 'enter_level', area, crossingColor });
@@ -837,6 +853,42 @@ export class NetworkManager {
     }
     this.broadcast({ type: 'retry_return_sprint', lobby: this.lobby });
     this.cb.onRetryReturnSprint(this.lobby);
+  }
+
+  /** Ask the host to grant a sudden-silence watcher haunt to strictly ONE alive player in the lobby. */
+  public requestDirectorHaunt(): void {
+    if (!this.isOnline() || !this.lobby) return;
+    if (this.isHost()) {
+      this.hostTryGrantDirectorHaunt(this.myId);
+    } else {
+      this.sendToHost({ type: 'director_haunt_req', peerId: this.myId });
+    }
+  }
+
+  private hostTryGrantDirectorHaunt(requesterId: string): void {
+    if (!this.isHost() || !this.lobby || this.lobby.activeArea === 'hub') return;
+    const now = Date.now();
+    if (now < this.nextDirectorHauntAt) return;
+    const alive = this.lobby.players.filter((p) => p.alive && !p.extracted);
+    if (alive.length === 0) return;
+
+    // Pick strictly ONE player — avoid hitting the same person twice in a row when teammates are alive
+    const nonRepeat = alive.length > 1 ? alive.filter((p) => p.id !== this.lastDirectorHauntTarget) : alive;
+    const preferred = nonRepeat.find((p) => p.id === requesterId);
+    const target = preferred ?? nonRepeat[Math.floor(Math.random() * nonRepeat.length)];
+
+    this.lastDirectorHauntTarget = target.id;
+    // Long global room cooldown (~4.5–6.5 min) so the squad experiences this scare seldom and never simultaneously
+    this.nextDirectorHauntAt = now + 270_000 + Math.random() * 120_000;
+
+    if (target.id === this.myId) {
+      this.cb.onDirectorHaunt(target.id);
+    } else {
+      const conn = this.clientConns.get(target.id);
+      if (conn && conn.open) {
+        conn.send({ type: 'director_haunt', targetId: target.id } satisfies NetMessage);
+      }
+    }
   }
 
   public sendBlueAction(payload: Omit<BlueActionPayload, 'actorId'>): void {

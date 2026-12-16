@@ -5,7 +5,6 @@ import { batchStatic } from '../engine/batchStatic';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { BlueActionType, BlueWorldSnapshot, GiantSyncEvent } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
-import { SeepMass } from './canonMonsters';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures, createDoorStencilTexture } from './ps1Textures';
 import {
@@ -93,6 +92,9 @@ interface WatcherFigure {
   head: THREE.Object3D;
   armL?: THREE.Object3D;
   armR?: THREE.Object3D;
+  row: number;
+  baseX: number;
+  jitterZ: number;
   baseHeadPitch: number;
   baseHeadRoll: number;
   turnSpeed: number;
@@ -150,7 +152,12 @@ export class BlueTestWorld {
   private reedFlatten = 0;
   private readonly _bgScratch = new THREE.Color();
   public playerSlowFactor = 1.0;
-  private watchersCreepCooldown = 0;
+  /** 0..1 psychic/tape gaze-lock paralysis when staring too long at the Giant. */
+  public giantGazeLock = 0;
+  /** True when the player's crosshair is lined up to shoot the active Giant with the .38. */
+  public giantAimed = false;
+  /** True while the Giant is recoiling/staggered from a revolver shot. */
+  public giantStaggered = false;
 
   // Fine underground dust motes
   private dustPoints: THREE.Points | null = null;
@@ -164,7 +171,6 @@ export class BlueTestWorld {
   private watchersGroup = new THREE.Group();
   private watcherMat: THREE.ShaderMaterial | null = null;
   private watcherFigures: WatcherFigure[] = [];
-  private watchersCreptCount = 0;
   private entryRiftMesh: THREE.Mesh | null = null;
   private entryRiftGlow: THREE.PointLight | null = null;
 
@@ -201,7 +207,6 @@ export class BlueTestWorld {
   private l1SlammedBehind = false;
   private l1SlamPlayed = false;
   private l1AutoCloseTimer: number | null = null;
-  private l3Seep: SeepMass | null = null;
 
   // Door 7 gaunt peering figure + close-up Door 07 scare (silence -> 3 knocks -> silhouette -> slam + sludge + lamp blowout)
   private door7Figure = new THREE.Group();
@@ -240,6 +245,7 @@ export class BlueTestWorld {
   public r2BashCount = 0;
   public r2ScareCompleted = false;
   public returnPhaseActive = false;
+  public ambushStaged = false;
   public watchersRevealed = false;
   public ambientDread = 0;
 
@@ -309,7 +315,14 @@ export class BlueTestWorld {
   }
 
   public getCurrentObjectiveHint(underground: boolean): string {
-    if (this.returnPhaseActive) return this.watchersRevealed ? 'RUN' : 'BACK ALONG THE CABLE';
+    if (this.returnPhaseActive) {
+      if (this.giantActive) {
+        return this.giantGazeLock > 0.35
+          ? 'BREAK GAZE · LMB FIRE OR LOOK AWAY'
+          : 'RUN TO THE MIRROR · LMB FIRE .38';
+      }
+      return this.watchersRevealed ? 'RUN TO THE MIRROR' : 'BACK ALONG THE CABLE';
+    }
     if (!underground) return 'FOLLOW THE CABLE';
     const missing = this.getMissingBunkerDoorLabels();
     return missing.length > 0 ? `${7 - missing.length}/7 DOORS` : 'BACK TO THE CABLE';
@@ -317,6 +330,15 @@ export class BlueTestWorld {
 
   public getGiantWorldPosition(): THREE.Vector3 {
     return this.giantGroup.position.clone();
+  }
+
+  public getGiantHeadWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
+    if (this.giantRig?.head) {
+      this.giantRig.head.getWorldPosition(out);
+      out.y += 2.6;
+      return out;
+    }
+    return out.copy(this.giantGroup.position).add(new THREE.Vector3(0, 24.5, 0));
   }
 
   public isGiantActive(): boolean {
@@ -445,6 +467,10 @@ export class BlueTestWorld {
       this.activateReturnSurfaceState();
     }
     this.watchersRevealed = snap.watchersRevealed;
+    if (snap.watchersRevealed || snap.giantActive) {
+      this.ambushStaged = true;
+      this.watchersGroup.visible = true;
+    }
 
     if (snap.giantActive) {
       this.giantActive = true;
@@ -496,14 +522,33 @@ export class BlueTestWorld {
     }
   }
 
-  public recordGiantShotHit(): void {
+  public recordGiantShotHit(shooterPos?: THREE.Vector3): void {
     if (!this.giantActive) return;
     this.addGiantBulletMarksUpTo(this.giantShotsHit + 1);
     this.giantStaggerDir = this.giantShotsHit % 2 === 1 ? 1 : -1;
-    this.giantHeadTiltTarget = this.giantStaggerDir * 0.42;
-    this.giantStareTimer = Math.max(0, this.giantStareTimer - 3.8);
-    this.giantUnseenTimer = 0;
-    this.giantStaggerTimer = 2.6;
+    this.giantHeadTiltTarget = this.giantStaggerDir * 0.48;
+    // Shatters gaze paralysis immediately & buys a clean ~5.2s window to sprint away!
+    this.giantStareTimer = 0;
+    this.giantGazeLock = 0;
+    this.playerSlowFactor = 1.0;
+    this.giantUnseenTimer = -1.6;
+    this.giantStaggerTimer = 3.6;
+
+    // Knock the Giant slightly back north if it was looming dangerously close
+    if (shooterPos) {
+      const dx = this.giantPos.x - shooterPos.x;
+      const dz = this.giantPos.z - shooterPos.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 26.0 && d > 0.1) {
+        const push = 5.5;
+        this.giantPos.x += (dx / d) * push;
+        this.giantPos.z = Math.min(this.giantPos.z - 4.0, this.giantPos.z + (dz / d) * push);
+        const gy = blueCanonTerrainHeight(this.giantPos.x, this.giantPos.z);
+        this.giantGroup.position.set(this.giantPos.x, gy - 1.4, this.giantPos.z);
+        if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
+      }
+    }
+
     this.spawnGiantIchorSpray();
     this.cb.onGiantShotHit?.();
   }
@@ -546,20 +591,25 @@ export class BlueTestWorld {
     if (ev.kind === 'shot_hit') {
       this.addGiantBulletMarksUpTo(ev.shotsHit);
       this.giantStaggerDir = this.giantShotsHit % 2 === 1 ? 1 : -1;
-      this.giantHeadTiltTarget = this.giantStaggerDir * 0.42;
-      this.giantStaggerTimer = 2.6;
+      this.giantHeadTiltTarget = this.giantStaggerDir * 0.48;
+      this.giantStareTimer = 0;
+      this.giantGazeLock = 0;
+      this.playerSlowFactor = 1.0;
+      this.giantStaggerTimer = 3.6;
       this.spawnGiantIchorSpray();
       this.cb.onGiantShotHit?.();
       return;
     }
     if (ev.kind === 'unseen_advance') {
       this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
-      this.cb.onGiantUnseenAdvance(ev.dist ?? 40);
+      this.escalateWatchersToward(localPlayerPos, ev.dist ?? 34);
+      this.cb.onGiantUnseenAdvance(ev.dist ?? 34);
       return;
     }
     if (ev.kind === 'stare_dropout') {
       this.setRemoteGiantPose(ev.pos, ev.yaw, ev.headYaw, ev.shotsHit, true);
-      this.cb.onGiantStareDropout(ev.dist ?? 40);
+      this.escalateWatchersToward(localPlayerPos, ev.dist ?? 34);
+      this.cb.onGiantStareDropout(ev.dist ?? 34);
       return;
     }
     if (ev.kind === 'loom_close') {
@@ -1194,8 +1244,10 @@ export class BlueTestWorld {
     const rustMat = new THREE.MeshStandardMaterial({ color: 0x4c2b1c, roughness: 0.82, metalness: 0.38 });
     const brownSludgeMat = new THREE.MeshStandardMaterial({
       map: this.tex.meltedBrown,
-      roughness: 0.16,
-      metalness: 0.1,
+      bumpMap: this.tex.meltedBrownBump,
+      bumpScale: 0.14,
+      roughness: 0.14,
+      metalness: 0.12,
     });
     const darkSmearMat = new THREE.MeshStandardMaterial({
       color: 0x170d08,
@@ -1476,23 +1528,125 @@ export class BlueTestWorld {
       this.clippingMeshes.push(p);
     });
 
-    // --- ROOM L3 (Melted Brown Plastic Room) ---
+    // --- ROOM L3 (Thick Brown Goo / Melted Unclean Sludge Room) ---
     this.buildRoomShell(-3.8, -162, 4.4, 4.6, y0, h, brownSludgeMat, floorMat, brownSludgeMat);
-    const l3Light = new THREE.PointLight(0xf4faf7, 10.5, 10.0, 1.45);
-    l3Light.position.set(-3.7, y0 + h - 0.25, -162);
+    const l3Light = new THREE.PointLight(0xdfe6d4, 5.8, 8.8, 1.55);
+    l3Light.position.set(-3.7, y0 + h - 0.3, -162);
     this.scene.add(l3Light);
-    for (let i = 0; i < 14; i++) {
-      const blob = new THREE.Mesh(new THREE.SphereGeometry(0.18 + (i % 3) * 0.08, 10, 10), brownSludgeMat);
-      blob.scale.set(0.55, 2.2 + (i % 3) * 0.6, 0.7);
-      const wallSide = i % 3;
-      if (wallSide === 0) blob.position.set(-5.88, y0 + 0.9 + (i % 4) * 0.45, -160.4 - (i % 5) * 0.8);
-      else if (wallSide === 1) blob.position.set(-2.5 - (i % 4) * 0.8, y0 + 1.1 + (i % 3) * 0.45, -164.15);
-      else blob.position.set(-2.6 - (i % 4) * 0.75, y0 + 1.2 + (i % 3) * 0.4, -159.85);
-      this.scene.add(blob);
+    const l3Fill = new THREE.PointLight(0x7c4820, 1.35, 6.2, 1.8);
+    l3Fill.position.set(-4.1, y0 + 1.15, -162);
+    this.scene.add(l3Fill);
+
+    // Sculpted 3D thick sagging goo curtains hugging all 3 interior walls + east doorway surround
+    // (real undulating thickness, bulging vertical lobes, and slumped heavy bases so walls read as coated in thick goo!)
+    const makeSludgeCurtain = (width: number, height: number, seed: number): THREE.Mesh => {
+      const geo = new THREE.PlaneGeometry(width, height, 18, 12);
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const px = pos.getX(i);
+        const py = pos.getY(i);
+        const u = px / width + 0.5;   // 0..1 across wall
+        const v = py / height + 0.5;  // 0 at floor .. 1 at ceiling
+        const baseSlump = Math.pow(Math.max(0, 1.0 - v * 2.3), 2.0) * 0.24;
+        const ceilSag = Math.pow(Math.max(0, (v - 0.72) / 0.28), 2.0) * 0.14;
+        const cornerBulge = Math.pow(Math.max(0, Math.abs(u - 0.5) * 2.0 - 0.72) / 0.28, 2.0) * 0.14;
+        const lobe1 = Math.sin(px * 2.7 + seed + Math.sin(py * 1.9 + seed) * 0.8) * 0.065;
+        const lobe2 = Math.cos(py * 3.4 - px * 1.4 + seed * 1.7) * 0.045;
+        const dripRib = Math.pow(0.5 + 0.5 * Math.sin(px * 6.2 + seed * 2.3), 2.2) * (0.045 + (1.0 - v) * 0.05);
+        const edgeFade = Math.min(1, Math.min(u, 1 - u) * 14.0) * Math.min(1, Math.min(v, 1 - v) * 14.0);
+        const thickness = 0.045 + (baseSlump + ceilSag + cornerBulge + Math.max(0, lobe1 + lobe2 + dripRib)) * (0.35 + 0.65 * edgeFade);
+        pos.setZ(i, thickness);
+      }
+      geo.computeVertexNormals();
+      return new THREE.Mesh(geo, brownSludgeMat);
+    };
+
+    // Back wall (-X = -5.88 facing +X)
+    const l3BackGoo = makeSludgeCurtain(4.45, h, 1.1);
+    l3BackGoo.position.set(-5.87, y0 + h * 0.5, -162);
+    l3BackGoo.rotation.y = Math.PI / 2;
+    this.scene.add(l3BackGoo);
+
+    // North wall (z = -164.17 facing +Z)
+    const l3NorthGoo = makeSludgeCurtain(4.25, h, 3.7);
+    l3NorthGoo.position.set(-3.8, y0 + h * 0.5, -164.17);
+    this.scene.add(l3NorthGoo);
+
+    // South wall (z = -159.83 facing -Z)
+    const l3SouthGoo = makeSludgeCurtain(4.25, h, 6.4);
+    l3SouthGoo.position.set(-3.8, y0 + h * 0.5, -159.83);
+    l3SouthGoo.rotation.y = Math.PI;
+    this.scene.add(l3SouthGoo);
+
+    // East wall segments flanking the L-3 doorway inside the room (x = -1.73 facing -X)
+    const l3EastNorthGoo = makeSludgeCurtain(1.55, h, 9.2);
+    l3EastNorthGoo.position.set(-1.73, y0 + h * 0.5, -163.48);
+    l3EastNorthGoo.rotation.y = -Math.PI / 2;
+    this.scene.add(l3EastNorthGoo);
+    const l3EastSouthGoo = makeSludgeCurtain(1.55, h, 11.8);
+    l3EastSouthGoo.position.set(-1.73, y0 + h * 0.5, -160.52);
+    l3EastSouthGoo.rotation.y = -Math.PI / 2;
+    this.scene.add(l3EastSouthGoo);
+
+    // Ceiling sagging goo sheet + hanging viscous stalactite drips with swollen bulbous tips
+    const l3CeilGooGeo = new THREE.PlaneGeometry(4.3, 4.45, 14, 14);
+    l3CeilGooGeo.rotateX(Math.PI / 2);
+    const l3CeilPos = l3CeilGooGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < l3CeilPos.count; i++) {
+      const cx = l3CeilPos.getX(i);
+      const cz = l3CeilPos.getZ(i);
+      const sag =
+        0.04 +
+        Math.pow(0.5 + 0.5 * Math.sin(cx * 2.1 + 0.4) * Math.cos(cz * 2.3 - 0.8), 1.6) * 0.14 +
+        Math.pow(0.5 + 0.5 * Math.sin(cx * 4.5 - cz * 3.8), 2.0) * 0.06;
+      l3CeilPos.setY(i, -sag);
     }
-    this.l3Seep = new SeepMass(new THREE.Color(0x0b1218), { radius: 0.92, armCount: 4, fogDensity: 0.03 });
-    this.l3Seep.group.position.set(-4.6, y0 + 0.04, -162.8);
-    this.scene.add(this.l3Seep.group);
+    l3CeilGooGeo.computeVertexNormals();
+    const l3CeilGoo = new THREE.Mesh(l3CeilGooGeo, brownSludgeMat);
+    l3CeilGoo.position.set(-3.8, y0 + h, -162);
+    this.scene.add(l3CeilGoo);
+
+    const dripCoords: Array<[number, number, number, number]> = [
+      [-5.2, -163.5, 0.56, 0.095],
+      [-4.6, -161.2, 0.72, 0.11],
+      [-3.9, -163.1, 0.48, 0.085],
+      [-3.1, -160.6, 0.64, 0.095],
+      [-5.3, -160.9, 0.44, 0.08],
+      [-2.5, -163.4, 0.52, 0.09],
+      [-4.2, -162.3, 0.82, 0.105],
+      [-2.8, -161.6, 0.38, 0.075],
+      [-5.0, -162.4, 0.62, 0.09],
+      [-3.4, -163.8, 0.58, 0.095],
+    ];
+    for (const [dx, dz, len, rad] of dripCoords) {
+      const stalk = new THREE.Mesh(new THREE.ConeGeometry(rad, len, 9), brownSludgeMat);
+      stalk.rotation.x = Math.PI;
+      stalk.position.set(dx, y0 + h - len * 0.5 - 0.02, dz);
+      this.scene.add(stalk);
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(rad * 0.68, 8, 8), brownSludgeMat);
+      tip.scale.set(0.85, 1.35, 0.85);
+      tip.position.set(dx, y0 + h - len - 0.01, dz);
+      this.scene.add(tip);
+    }
+
+    // Thick slumped goo pools spreading inward from the walls across the concrete floor
+    const floorPools: Array<[number, number, number, number, number]> = [
+      [-5.15, -162.1, 1.35, 2.05, 0.12],
+      [-4.15, -163.65, 1.75, 1.05, -0.08],
+      [-4.05, -160.35, 1.65, 0.98, 0.15],
+      [-3.55, -162.15, 1.15, 1.25, 0.42],
+      [-2.45, -163.45, 0.95, 0.88, -0.25],
+      [-2.55, -160.65, 0.92, 0.84, 0.31],
+      [-4.45, -161.4, 0.82, 0.96, 0.7],
+    ];
+    for (const [px, pz, rx, rz, rot] of floorPools) {
+      const poolGeo = new THREE.CylinderGeometry(1.0, 1.08, 0.045, 16);
+      const pool = new THREE.Mesh(poolGeo, brownSludgeMat);
+      pool.scale.set(rx, 1.0, rz);
+      pool.rotation.y = rot;
+      pool.position.set(px, y0 + 0.012, pz);
+      this.scene.add(pool);
+    }
 
     // --- ROOM R2 (Articulated Hand Scare) ---
     this.buildRoomShell(3.8, -152, 4.4, 4.6, y0, h, wallMat, floorMat, ceilMat);
@@ -1767,7 +1921,8 @@ export class BlueTestWorld {
       const row = Math.floor(i / 12);
       const col = (i % 12) - 5.5;
       const wx = col * (3.15 + row * 0.95) + (rnd() - 0.5) * 2.1;
-      const wz = -65 - row * 7.2 - rnd() * 4.2;
+      const jitterZ = rnd() * 4.2;
+      const wz = -65 - row * 7.2 - jitterZ;
       const wy = blueCanonTerrainHeight(wx, wz);
       const sc = 0.90 + rnd() * 0.20;
 
@@ -1784,6 +1939,9 @@ export class BlueTestWorld {
       this.watcherFigures.push({
         group: fig,
         head,
+        row,
+        baseX: wx,
+        jitterZ,
         baseHeadPitch,
         baseHeadRoll,
         turnSpeed: 3.0 + rnd() * 2.4,
@@ -1863,12 +2021,29 @@ export class BlueTestWorld {
       .catch(() => {});
   }
 
+  public isAimingAtGiant(camera: THREE.Camera): boolean {
+    if (!this.giantActive || this.giantKilledPlayer) return false;
+    const camPos = new THREE.Vector3();
+    const camDir = new THREE.Vector3();
+    camera.getWorldPosition(camPos);
+    camera.getWorldDirection(camDir);
+
+    const headWorld = this.getGiantHeadWorldPosition();
+    const torsoWorld = this.giantGroup.position.clone().add(new THREE.Vector3(0, 15.0, 0));
+    const toHead = headWorld.sub(camPos);
+    const toTorso = torsoWorld.sub(camPos);
+    const dist = Math.min(toHead.length(), toTorso.length());
+    if (dist > 165) return false;
+    const dot = Math.max(toHead.normalize().dot(camDir), toTorso.normalize().dot(camDir));
+    return dot >= 0.88;
+  }
+
   /**
    * Player fires the canon 5-shot .38 revolver at the watching Giant:
    * Leaves dark scarred craters across its featureless face, sprays dark ichor,
-   * and triggers a violent, unmistakable recoil stagger animation!
+   * shatters gaze-lock paralysis, and triggers a violent recoil stagger!
    */
-  public fireAtGiant(camera: THREE.Camera, applyLocally = true): boolean {
+  public fireAtGiant(camera: THREE.Camera, applyLocally = true, shooterPos?: THREE.Vector3): boolean {
     if (!this.giantActive) return false;
     const camPos = new THREE.Vector3();
     const camDir = new THREE.Vector3();
@@ -1878,30 +2053,43 @@ export class BlueTestWorld {
     const raycaster = new THREE.Raycaster(camPos, camDir, 1.0, 200.0);
     const hits = raycaster.intersectObjects(this.giantHitMeshes, false);
 
-    const headWorld = new THREE.Vector3();
-    if (this.giantRig?.head) {
-      this.giantRig.head.getWorldPosition(headWorld);
-      headWorld.y += 3.5;
-    } else {
-      headWorld.copy(this.giantGroup.position).add(new THREE.Vector3(0, 27, 0));
-    }
-    const toHead = headWorld.clone().sub(camPos);
-    const dist = toHead.length();
-    const dot = toHead.normalize().dot(camDir);
-
-    if (hits.length === 0 && (dot < 0.86 || dist > 165)) {
+    if (hits.length === 0 && !this.isAimingAtGiant(camera)) {
       return false;
     }
 
     if (applyLocally) {
-      this.recordGiantShotHit();
+      this.recordGiantShotHit(shooterPos ?? camPos);
     }
     return true;
   }
 
   /**
-   * Relocates the Giant closer in eerie motionless steps — strictly kept on the northern plains
-   * so it NEVER shows up inside or over the mirror exit portal at (0, 2.6)!
+   * Escalate all 37 Watchers closer in eerie lockstep whenever the Giant advances.
+   * Purely atmospheric: Watchers never block, harm, or grab the player—they simply
+   * draw closer behind your shoulders and flank the tether path, staring in silence.
+   */
+  private escalateWatchersToward(targetPos: THREE.Vector3, giantDist: number): void {
+    if (!this.watchersGroup.visible) return;
+    const frontZ = Math.min(-7.5, targetPos.z - Math.max(7.2, giantDist * 0.44));
+    const narrowT = THREE.MathUtils.clamp((50.0 - giantDist) / 36.0, 0, 1);
+    const latScale = THREE.MathUtils.lerp(1.0, 0.72, narrowT);
+
+    for (const w of this.watcherFigures) {
+      const desiredZ = frontZ - w.row * 5.4 - w.jitterZ * 0.85;
+      const nextZ = Math.min(-7.5, Math.max(w.group.position.z, desiredZ));
+      let nextX = targetPos.x + (w.baseX - targetPos.x * 0.25) * latScale;
+      // Leave a clean lane right along the player's tether path when very close so they flank without clipping
+      if (Math.abs(nextZ - targetPos.z) < 14.0 && Math.abs(nextX - targetPos.x) < 1.8) {
+        nextX = targetPos.x + (nextX >= targetPos.x ? 1.85 : -1.85);
+      }
+      const nextY = blueCanonTerrainHeight(nextX, nextZ) - 0.05;
+      w.group.position.set(nextX, nextY, nextZ);
+    }
+  }
+
+  /**
+   * Relocates the Giant proportionally closer behind the player (and escalates the 37 Watchers
+   * right along with it!) while keeping it strictly north of the mirror exit portal at (0, 2.6).
    */
   private relocateGiantCloser(
     targetPos: THREE.Vector3,
@@ -1909,41 +2097,41 @@ export class BlueTestWorld {
     snapLocalFace: boolean
   ): number {
     this.giantAdvanceStep++;
-    // Never snap-kill or step onto the player if they are already at the mirror portal threshold!
+    // Never snap-kill or step onto the player once they are stepping into the mirror portal threshold!
     const distToPortal = Math.hypot(targetPos.x, targetPos.z - 2.6);
-    if (distToPortal < 9.5) {
+    if (distToPortal < 7.0) {
       return Math.hypot(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
     }
 
     const toPlayer = new THREE.Vector3(targetPos.x - this.giantPos.x, 0, targetPos.z - this.giantPos.z);
     const dist = toPlayer.length();
 
-    // Final stage: already towering overhead (<= 20.5m) -> VHS Dropout Snap-Kill!
-    if (dist <= 20.5) {
+    // Final stage: already towering overhead (<= 15.5m) -> VHS Dropout Snap-Kill!
+    if (dist <= 15.5) {
       if (snapLocalFace) {
         this.snapGiantInFrontOfFaceDir(targetPos, targetDir);
       }
       return -1;
     }
 
-    // Advance closer: 24m leaps until <= 42m, then snap into crushing 16.5m overhead loom!
-    const targetDist = dist > 42.0 ? Math.max(24.0, dist - 24.0) : 16.5;
+    // Proportional closing ladder so it ALWAYS threatens a sprinting player (~5.15 m/s):
+    // 65m -> 36m -> 22m (loom warning!) -> 13.5m (overhead!) -> Snap-Kill!
+    const targetDist = dist > 44.0 ? 36.0 : dist > 26.0 ? 22.0 : 13.5;
     const step = Math.max(0, dist - targetDist);
-    if (step > 1.5) {
+    if (step > 1.2) {
       toPlayer.normalize();
       let nextX = this.giantPos.x + toPlayer.x * step;
       let nextZ = this.giantPos.z + toPlayer.z * step;
 
-      // Hard portal exclusion zone: Giant MUST remain north of the mirror portal (z <= -26) & >= 28m from (0, 2.6)
-      // and never jump ahead of a fleeing player onto the portal!
-      nextZ = Math.min(nextZ, -26.0, targetPos.z - 14.0);
+      // Stay strictly north of the player and never clip onto the mirror portal at (0, 2.6)
+      nextZ = Math.min(nextZ, -8.5, targetPos.z - 10.5);
       const portalDx = nextX;
       const portalDz = nextZ - 2.6;
       const portalDist = Math.hypot(portalDx, portalDz);
-      if (portalDist < 28.0) {
-        const pushScale = 28.0 / Math.max(0.1, portalDist);
+      if (portalDist < 11.0) {
+        const pushScale = 11.0 / Math.max(0.1, portalDist);
         nextX = portalDx * pushScale;
-        nextZ = Math.min(-26.0, 2.6 + portalDz * pushScale);
+        nextZ = Math.min(-8.5, 2.6 + portalDz * pushScale);
       }
 
       this.giantPos.x = nextX;
@@ -1955,7 +2143,9 @@ export class BlueTestWorld {
       this.giantGroup.rotation.y = bodyYaw;
     }
     const newDist = Math.hypot(targetPos.x - this.giantPos.x, targetPos.z - this.giantPos.z);
-    if (newDist <= 20.5 && !this.giantCloseWarned) {
+    // Escalate the 37 Watchers closer in eerie lockstep with the Giant
+    this.escalateWatchersToward(targetPos, newDist);
+    if (newDist <= 24.0 && !this.giantCloseWarned) {
       this.giantCloseWarned = true;
       this.cb.onGiantLoomClose();
     }
@@ -2320,7 +2510,9 @@ export class BlueTestWorld {
     this.returnPhaseActive = true;
     if (this.straightCable) this.straightCable.visible = false;
     this.angledCableGroup.visible = true;
-    this.watchersGroup.visible = true;
+    // Keep the 37 Watchers & Giant hidden while the player walks back over the empty plains;
+    // they materialize silently behind the player's back once they reach the 90-degree cable bend!
+    this.watchersGroup.visible = this.ambushStaged || this.watchersRevealed;
     if (this.entryRiftMesh) {
       (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 1.0;
     }
@@ -2328,6 +2520,37 @@ export class BlueTestWorld {
       this.grassMat.uniforms.uWindBoost.value = 1.75;
     }
     (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.85;
+  }
+
+  /**
+   * Silently place BOTH the 37 Watchers and the looming Giant behind the player's back
+   * (out of sight!) so they are ALREADY standing motionless in the fog the moment you turn around!
+   */
+  public stageReturnAmbushBehindPlayer(playerPos?: THREE.Vector3): void {
+    if (this.ambushStaged) return;
+    this.ambushStaged = true;
+    this.watchersGroup.visible = true;
+
+    const px = playerPos?.x ?? 0;
+    const pz = playerPos?.z ?? -52;
+    // Looming ~65m behind the bend in the cerulean mist, framed right behind the 37 Watchers
+    const gx = 24;
+    const gz = -112;
+    const gy = blueCanonTerrainHeight(gx, gz);
+    this.giantPos.set(gx, gy, gz);
+    this.giantGroup.position.set(gx, gy - 1.4, gz);
+    if (this.giantShaderMat) {
+      this.giantShaderMat.uniforms.uGroundY.value = gy;
+      this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
+    }
+    this.giantGroup.rotation.y = Math.atan2(px - gx, pz - gz);
+    this.giantGroup.visible = true;
+    this.applyGiantPoseAndStagger(0, 0.22, 0);
+  }
+
+  public showWatchersImmediately(): void {
+    this.ambushStaged = true;
+    this.watchersGroup.visible = true;
   }
 
   public triggerCableTwang(): void {
@@ -2358,6 +2581,10 @@ export class BlueTestWorld {
 
   public spawnWatchingColossus(playerPos?: THREE.Vector3): void {
     if (this.giantActive) return;
+    // If already silently staged behind the player's back, preserve its exact position so there is ZERO pop-in!
+    if (!this.ambushStaged) {
+      this.stageReturnAmbushBehindPlayer(playerPos);
+    }
     this.giantActive = true;
     this.giantKilledPlayer = false;
     this.giantStareTimer = 0;
@@ -2368,18 +2595,6 @@ export class BlueTestWorld {
     this.giantHeadTilt = 0;
     this.giantHeadTiltTarget = 0;
     if (this.giantShaderMat) this.giantShaderMat.uniforms.uCloseKill.value = 0.0;
-
-    // Looming ~96m away in the misty distant plains behind/beside the 37 Watchers
-    const gx = 36;
-    const gz = -126;
-    const gy = blueCanonTerrainHeight(gx, gz);
-    this.giantPos.set(gx, gy, gz);
-    this.giantGroup.position.set(gx, gy - 1.4, gz);
-    if (this.giantShaderMat) this.giantShaderMat.uniforms.uGroundY.value = gy;
-
-    const px = playerPos?.x ?? 0;
-    const pz = playerPos?.z ?? -48;
-    this.giantGroup.rotation.y = Math.atan2(px - gx, pz - gz);
     this.giantGroup.visible = true;
   }
 
@@ -2420,16 +2635,10 @@ export class BlueTestWorld {
       }
     }
     this.playerSlowFactor = 1.0;
-    let seepDread = 0;
     if (this.dustPoints && this.dustBasePositions) {
       const isUnder = playerPos.y < -15;
       this.dustPoints.visible = isUnder;
       if (isUnder) {
-        if (this.l3Seep) {
-          const sRes = this.l3Seep.update(dt, elapsed, playerPos);
-          if (sRes.grabbing) this.playerSlowFactor = Math.min(this.playerSlowFactor, sRes.slowFactor);
-          if (sRes.proximity > 0.2) seepDread = Math.max(seepDread, sRes.proximity * 0.55);
-        }
         const pAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pAttr.array as Float32Array;
         for (let i = 0; i < arr.length; i += 3) {
@@ -2728,19 +2937,8 @@ export class BlueTestWorld {
       this.angledEastCable.position.set(0, 0, 0);
     }
 
-    // 37 Watchers: weeping-angel advance when player looks away (with proper 4.5s cooldown so they don't double-snap in 33ms!)
-    this.watchersCreepCooldown = Math.max(0, this.watchersCreepCooldown - dt);
-    if (this.watchersRevealed && playerPos.y > -10 && camDir.z > 0.45 && this.watchersCreptCount < 2 && this.watchersCreepCooldown <= 0) {
-      this.watchersCreptCount++;
-      this.watchersCreepCooldown = 4.5;
-      for (let i = 0; i < Math.min(12, this.watcherFigures.length); i++) {
-        const fig = this.watcherFigures[i].group;
-        fig.position.z += 5.5;
-        fig.position.y = blueCanonTerrainHeight(fig.position.x, fig.position.z) - 0.05;
-      }
-    }
-
     // 37 Watchers: always eerily turned toward the nearest living surface player, tracking continuously
+    // (They escalate closer in lockstep with the Giant via escalateWatchersToward — never attacking on their own!)
     const activeSurfaceTargets: SurfacePlayerTarget[] =
       surfaceTargets && surfaceTargets.length > 0
         ? surfaceTargets
@@ -2796,6 +2994,12 @@ export class BlueTestWorld {
 
     // Monumental Mist-Shrouded Watching Giant (Host-authoritative AI; Clients interpolate host state)
     let giantStareDread = 0;
+    this.giantAimed = this.giantActive && !this.giantKilledPlayer ? this.isAimingAtGiant(camera) : false;
+    this.giantStaggered = this.giantStaggerTimer > 0;
+    if (!this.giantActive || this.giantKilledPlayer) {
+      this.giantGazeLock = Math.max(0, this.giantGazeLock - dt * 4.0);
+    }
+
     if (this.giantActive && !this.giantKilledPlayer && this.isNetworkClient) {
       this.giantPos.lerp(this.remoteGiantTargetPos, Math.min(1, dt * 10.0));
       const gy = blueCanonTerrainHeight(this.giantPos.x, this.giantPos.z);
@@ -2814,8 +3018,24 @@ export class BlueTestWorld {
       const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.52);
       if (this.giantStaggerTimer > 0) {
         this.giantStaggerTimer = Math.max(0, this.giantStaggerTimer - dt);
+        this.giantStareTimer = 0;
+        this.giantGazeLock = 0;
+      } else if (playerPos.y > -10) {
+        const localToGiant = new THREE.Vector3(this.giantPos.x - playerPos.x, 14.0 - playerPos.y, this.giantPos.z - playerPos.z);
+        const localLookDot = localToGiant.normalize().dot(camDir);
+        const stareLimit = horizDist <= 22.0 ? 2.4 : 2.8;
+        if (localLookDot > 0.50) {
+          this.giantStareTimer = Math.min(stareLimit, this.giantStareTimer + dt);
+          const rawLock = THREE.MathUtils.clamp((this.giantStareTimer - 0.55) / (stareLimit - 0.55), 0, 1);
+          this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, rawLock, 1 - Math.exp(-9 * dt));
+        } else {
+          this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 3.6);
+          this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-10 * dt));
+        }
+        this.playerSlowFactor = THREE.MathUtils.lerp(1.0, 0.16, Math.pow(this.giantGazeLock, 1.15));
+        giantStareDread = this.giantGazeLock;
       }
-      this.applyGiantPoseAndStagger(elapsed, pitchDown, 0);
+      this.applyGiantPoseAndStagger(elapsed, pitchDown, giantStareDread);
     } else if (this.giantActive && !this.giantKilledPlayer && activeSurfaceTargets.length > 0) {
       // Pick closest living surface player as Giant's primary target
       let target = activeSurfaceTargets[0];
@@ -2844,7 +3064,7 @@ export class BlueTestWorld {
       relYaw = THREE.MathUtils.clamp(relYaw, -0.95, 0.95);
       this.giantCurrentHeadYaw = THREE.MathUtils.lerp(this.giantCurrentHeadYaw, relYaw, dt * 1.4);
 
-      const subtleTilt = lookDot > 0.55 ? Math.sin(elapsed * 0.45) * 0.075 : 0;
+      const subtleTilt = lookDot > 0.50 ? Math.sin(elapsed * 0.45) * 0.085 : 0;
       this.giantHeadTilt = THREE.MathUtils.lerp(this.giantHeadTilt, this.giantHeadTiltTarget + subtleTilt, dt * 2.2);
       this.giantHeadTiltTarget = THREE.MathUtils.lerp(this.giantHeadTiltTarget, 0, dt * 0.45);
 
@@ -2852,12 +3072,17 @@ export class BlueTestWorld {
 
       const snapLocalFace = target.id === localPlayerId;
       if (this.giantStaggerTimer > 0) {
+        // Staggered by revolver hit: trance shattered, cannot advance until recovery finishes!
         this.giantStaggerTimer = Math.max(0, this.giantStaggerTimer - dt);
-      } else if (lookDot < 0.2) {
-        // 2. Looking AWAY too long -> silently snaps closer behind your back (or kills if already looming <= 20m!)
-        this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 0.8);
+        this.giantStareTimer = 0;
+        this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-12 * dt));
+        this.playerSlowFactor = 1.0;
+      } else if (lookDot < 0.28) {
+        // 2. Looking AWAY too long -> Giant + 37 Watchers snap proportionally closer behind your back!
+        this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 3.8);
+        this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-10 * dt));
         this.giantUnseenTimer += dt;
-        const unseenLimit = horizDist <= 20.5 ? 3.2 : 3.4;
+        const unseenLimit = horizDist <= 26.0 ? 2.0 : 2.3;
         if (this.giantUnseenTimer >= unseenLimit) {
           this.giantUnseenTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
@@ -2867,14 +3092,21 @@ export class BlueTestWorld {
             this.cb.onGiantUnseenAdvance(newDist);
           }
         }
-      } else if (lookDot > 0.58) {
-        // 3. Staring too long -> unbearable dread builds until a VHS dropout snaps it closer (or onto your face!)
-        this.giantUnseenTimer = 0;
+      } else if (lookDot > 0.50) {
+        // 3. Staring too long (Option A2) -> psychic/tape gaze-lock paralysis slows you to a crawl & tears the feed
+        //    until you either LOOK AWAY or SHOOT IT with the .38; full overload snaps Giant + Watchers closer!
+        this.giantUnseenTimer = Math.min(0, this.giantUnseenTimer);
         this.giantStareTimer += dt;
-        const stareLimit = horizDist <= 20.5 ? 4.2 : 5.4;
-        giantStareDread = THREE.MathUtils.clamp(this.giantStareTimer / stareLimit, 0, 1);
+        const stareLimit = horizDist <= 22.0 ? 2.4 : 2.8;
+        const rawLock = THREE.MathUtils.clamp((this.giantStareTimer - 0.55) / (stareLimit - 0.55), 0, 1);
+        this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, rawLock, 1 - Math.exp(-9 * dt));
+        giantStareDread = this.giantGazeLock;
+        if (snapLocalFace) {
+          this.playerSlowFactor = THREE.MathUtils.lerp(1.0, 0.16, Math.pow(this.giantGazeLock, 1.15));
+        }
         if (this.giantStareTimer >= stareLimit) {
-          this.giantStareTimer = 0;
+          // Stay partially trapped if the player refuses to break eye contact or shoot
+          this.giantStareTimer = stareLimit * 0.42;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
           if (newDist < 0) {
             this.cb.onGiantSnapKill(target.id);
@@ -2883,9 +3115,11 @@ export class BlueTestWorld {
           }
         }
       } else {
-        // Fix peripheral-vision freeze exploit: glancing diagonally still slowly creeps unseen timer
-        this.giantUnseenTimer += dt * 0.48;
-        if (this.giantUnseenTimer >= 3.8) {
+        // Diagonal glance: breaks stare paralysis, but slowly creeps unseen timer (no peripheral-vision freeze cheese)
+        this.giantStareTimer = Math.max(0, this.giantStareTimer - dt * 2.4);
+        this.giantGazeLock = THREE.MathUtils.lerp(this.giantGazeLock, 0, 1 - Math.exp(-8 * dt));
+        this.giantUnseenTimer += dt * 0.55;
+        if (this.giantUnseenTimer >= 2.5) {
           this.giantUnseenTimer = 0;
           const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
           if (newDist < 0) this.cb.onGiantSnapKill(target.id);
@@ -2894,11 +3128,17 @@ export class BlueTestWorld {
       }
       this.applyGiantPoseAndStagger(elapsed, pitchDown, giantStareDread);
     } else if (this.giantActive && this.giantKilledPlayer) {
+      this.giantGazeLock = 1.0;
       this.applyGiantPoseAndStagger(elapsed, 0.56, 1.0);
+    } else if (this.ambushStaged && !this.giantActive && this.giantGroup.visible) {
+      // Silently standing motionless behind the player's back waiting for them to turn around
+      const horizDist = Math.hypot(this.giantPos.x - playerPos.x, this.giantPos.z - playerPos.z);
+      const pitchDown = THREE.MathUtils.clamp((26.0 / Math.max(16.0, horizDist)) * 0.35, 0.05, 0.45);
+      this.applyGiantPoseAndStagger(elapsed, pitchDown, 0);
     }
 
     // Continuous ambient dread level (0..1)
-    let targetDread = Math.max(0.04, seepDread);
+    let targetDread = 0.04;
     if (playerPos.y < -10) {
       targetDread = this.corridorBlackout ? 0.68 : 0.22;
       if (this.screechTriggered) targetDread = Math.max(targetDread, 0.52);
@@ -2930,7 +3170,7 @@ export class BlueTestWorld {
    * tracking, Jacob's Ladder stare-dread seizures, violent hit-stagger recoil, and wrap-around kill lunge!
    */
   private applyGiantPoseAndStagger(elapsed: number, pitchDown: number, stareDread = 0): void {
-    const staggerT = THREE.MathUtils.clamp(this.giantStaggerTimer / 2.6, 0, 1);
+    const staggerT = THREE.MathUtils.clamp(this.giantStaggerTimer / 3.6, 0, 1);
     const closeKill = this.giantKilledPlayer ? 1.0 : 0.0;
 
     if (this.giantShaderMat) {
