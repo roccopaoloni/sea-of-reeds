@@ -139,3 +139,75 @@ export function makeBoxFromCenter(
     maxZ: cz + sz * 0.5,
   };
 }
+
+/**
+ * Substepped horizontal movement + circle-vs-AABB resolution so low-FPS frames on potato PCs
+ * can never tunnel through thin walls or doors.
+ */
+export function moveWithHorizontalCollisions(
+  pos: THREE.Vector3,
+  dx: number,
+  dz: number,
+  radius: number,
+  playerHeight: number,
+  colliders: BoxCollider[],
+  bounds?: WalkBounds
+): void {
+  const dist = Math.hypot(dx, dz);
+  const maxStep = Math.max(0.08, radius * 0.45);
+  const steps = Math.max(1, Math.min(6, Math.ceil(dist / maxStep)));
+  const sx = dx / steps;
+  const sz = dz / steps;
+  for (let i = 0; i < steps; i++) {
+    pos.x += sx;
+    pos.z += sz;
+    resolveHorizontalCollisions(pos, radius, playerHeight, colliders, bounds);
+  }
+}
+
+/** Returns false if standing up to `targetHeight` would clip the player's head into an overhead collider. */
+export function hasOverheadClearance(
+  pos: THREE.Vector3,
+  radius: number,
+  currentHeight: number,
+  targetHeight: number,
+  colliders: BoxCollider[]
+): boolean {
+  const checkRad = radius * 0.78;
+  const topY = pos.y + targetHeight;
+  const lowY = pos.y + currentHeight * 0.75;
+  for (const c of colliders) {
+    if (topY <= c.minY || lowY >= c.maxY) continue;
+    const cx = THREE.MathUtils.clamp(pos.x, c.minX, c.maxX);
+    const cz = THREE.MathUtils.clamp(pos.z, c.minZ, c.maxZ);
+    const ddx = pos.x - cx;
+    const ddz = pos.z - cz;
+    if (ddx * ddx + ddz * ddz < checkRad * checkRad) return false;
+  }
+  return true;
+}
+
+/** Prevents jumping straight through low ceilings/door headers. */
+export function clampCeilingHit(
+  pos: THREE.Vector3,
+  radius: number,
+  playerHeight: number,
+  velY: number,
+  colliders: BoxCollider[]
+): number {
+  if (velY <= 0) return velY;
+  const checkRad = radius * 0.72;
+  const headY = pos.y + playerHeight;
+  for (const c of colliders) {
+    if (headY <= c.minY || pos.y >= c.minY) continue;
+    const cx = THREE.MathUtils.clamp(pos.x, c.minX, c.maxX);
+    const cz = THREE.MathUtils.clamp(pos.z, c.minZ, c.maxZ);
+    const ddx = pos.x - cx;
+    const ddz = pos.z - cz;
+    if (ddx * ddx + ddz * ddz < checkRad * checkRad) {
+      pos.y = Math.min(pos.y, c.minY - playerHeight - 0.01);
+      return 0;
+    }
+  }
+  return velY;
+}

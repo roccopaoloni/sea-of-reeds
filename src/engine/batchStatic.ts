@@ -24,14 +24,24 @@ function heldBy(owner: object, scene: THREE.Object3D): Set<THREE.Object3D> {
 }
 
 /**
- * The level models are hundreds of tiny separate meshes, and the draw calls cost more than the triangles do.
- * Fuse everything that will never move on its own, per material and per patch of ground so culling still works.
- * Anything the level holds a reference to stays itself, and what hangs off it is only fused within it.
+ * Fuses static level meshes per material and spatial cell to slash draw calls for potato PCs,
+ * and properly disposes all temporary cloned geometries to prevent GPU memory leaks.
  */
 export function batchStatic(scene: THREE.Scene, owner: object): void {
   const held = heldBy(owner, scene);
   scene.updateMatrixWorld(true);
-  const buckets = new Map<string, { parent: THREE.Object3D; material: THREE.Material; meshes: THREE.Mesh[]; geos: THREE.BufferGeometry[]; order: number }>();
+  const buckets = new Map<
+    string,
+    {
+      parent: THREE.Object3D;
+      material: THREE.Material;
+      meshes: THREE.Mesh[];
+      geos: THREE.BufferGeometry[];
+      order: number;
+      castShadow: boolean;
+      receiveShadow: boolean;
+    }
+  >();
   const at = new THREE.Vector3();
   scene.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -39,7 +49,6 @@ export function batchStatic(scene: THREE.Scene, owner: object): void {
     if ((mesh as unknown as THREE.InstancedMesh).isInstancedMesh || (mesh as unknown as THREE.SkinnedMesh).isSkinnedMesh) return;
     if (Array.isArray(mesh.material) || mesh.geometry.morphAttributes.position) return;
     if (mesh.material.transparent || (mesh.material as THREE.ShaderMaterial).isShaderMaterial) return;
-    // Fuse into the loaded model itself, not the group around it: models are cached and handed to the next world
     let parent: THREE.Object3D = scene;
     let below: THREE.Object3D = mesh;
     for (let p = mesh.parent; p && p !== scene; p = p.parent) {
@@ -62,19 +71,50 @@ export function batchStatic(scene: THREE.Scene, owner: object): void {
     geo.computeBoundingSphere();
     at.copy(geo.boundingSphere!.center);
     const cell = `${Math.floor(at.x / CELL)},${Math.floor(at.y / 12)},${Math.floor(at.z / CELL)}`;
-    const key = [parent.uuid, mesh.material.uuid, mesh.renderOrder, Object.keys(geo.attributes).sort().join(), geo.index ? 'i' : 'n', cell].join('|');
+    const key = [
+      parent.uuid,
+      mesh.material.uuid,
+      mesh.renderOrder,
+      mesh.castShadow ? 'cs' : 'nc',
+      mesh.receiveShadow ? 'rs' : 'nr',
+      Object.keys(geo.attributes).sort().join(),
+      geo.index ? 'i' : 'n',
+      cell,
+    ].join('|');
     let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { parent, material: mesh.material, meshes: [], geos: [], order: mesh.renderOrder }));
+    if (!b) {
+      buckets.set(
+        key,
+        (b = {
+          parent,
+          material: mesh.material,
+          meshes: [],
+          geos: [],
+          order: mesh.renderOrder,
+          castShadow: mesh.castShadow,
+          receiveShadow: mesh.receiveShadow,
+        })
+      );
+    }
     b.meshes.push(mesh);
     b.geos.push(geo);
   });
+
   for (const b of buckets.values()) {
-    if (b.meshes.length < 2) continue;
+    if (b.meshes.length < 2) {
+      // Dispose the temporary cloned geometry so single-mesh buckets never leak!
+      for (const g of b.geos) g.dispose();
+      continue;
+    }
     const merged = mergeGeometries(b.geos);
+    // Always dispose temporary float-cloned input geometries after merging
+    for (const g of b.geos) g.dispose();
     if (!merged) continue;
     const out = new THREE.Mesh(merged, b.material);
     out.name = 'Batch';
     out.renderOrder = b.order;
+    out.castShadow = b.castShadow;
+    out.receiveShadow = b.receiveShadow;
     b.parent.add(out);
     b.meshes.forEach((m) => m.removeFromParent());
   }

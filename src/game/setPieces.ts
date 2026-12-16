@@ -93,7 +93,8 @@ export class BlueHall {
     switch (this.act) {
       case 'idle':
         // One of the dead lamps, ahead, with somebody under it who has their back to you
-        if (this.t > 2.5 && pos.z < -139 && !k.voice.busy) {
+        // (Do NOT gate on !k.voice.busy — blue_all_doors_done plays right as the player walks out!)
+        if (this.t > 1.8 && pos.z < -133) {
           const z = pos.z < -150 ? -141.5 : -136;
           w.relight(z, 1);
           this.figure.group.position.set(0.15, floor, z - 0.3);
@@ -101,7 +102,7 @@ export class BlueHall {
           w.scene.add(this.figure.group);
           k.audio.playOneShot('sfx_switch', { volume: 0.9, rate: 0.6, position: new THREE.Vector3(0, floor + 2.8, z) });
           k.horror.holdBreath(5);
-          k.voice.line('blue_lamp');
+          if (!k.voice.busy) k.voice.line('blue_lamp');
           this.to('lamp');
         }
         break;

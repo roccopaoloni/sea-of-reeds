@@ -5,7 +5,7 @@ import { loadGLBModel } from '../engine/assetLoader';
 import { ReedField } from './reedField';
 import { WatcherCrowd } from './watchers';
 import { batchStatic } from '../engine/batchStatic';
-import { ps1ifyStatic } from '../engine/ps1Materials';
+import { PS1_SNAP_GLSL, ps1ifyStatic } from '../engine/ps1Materials';
 import { GreenActionType, GreenWorldSnapshot } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
 import { HollowMilitia, SeepMass } from './canonMonsters';
@@ -215,6 +215,10 @@ export class GreenTestWorld {
   private tunnelVoidLight: THREE.PointLight;
   private bunkerSeep: SeepMass;
   private farmlandMilitia: HollowMilitia;
+  private grassInst: THREE.InstancedMesh | null = null;
+  public playerSlowFactor = 1.0;
+  private readonly _scareTo = new THREE.Vector3();
+  private readonly _scareDir = new THREE.Vector3();
   private tunnelFigureTimer = -1;
   private tunnelFigureWithdrawing = false;
 
@@ -339,7 +343,7 @@ export class GreenTestWorld {
     const bz = 2;
     const len2 = (bx - ax) ** 2 + (bz - az) ** 2;
     this.crop = new ReedField({
-      count: 11000,
+      count: 4200,
       minX: -44, maxX: 48, minZ: -40, maxZ: 52,
       heightAt: greenTerrainHeight,
       tint: new THREE.Color(0.3, 0.36, 0.22),
@@ -379,9 +383,10 @@ export class GreenTestWorld {
   private updateScarecrow(playerPos: THREE.Vector3, camera: THREE.Camera): void {
     const g = this.scarecrow;
     if (!g) return;
-    const to = new THREE.Vector3(g.position.x - camera.position.x, 1.6 - camera.position.y, g.position.z - camera.position.z);
-    const dist = to.length();
-    const seen = to.normalize().dot(camera.getWorldDirection(new THREE.Vector3())) > 0.55;
+    this._scareTo.set(g.position.x - camera.position.x, 1.6 - camera.position.y, g.position.z - camera.position.z);
+    const dist = this._scareTo.length();
+    camera.getWorldDirection(this._scareDir);
+    const seen = dist > 0.01 && this._scareTo.divideScalar(dist).dot(this._scareDir) > 0.55;
     if (!seen) {
       if (this.hatchClosedAfterBunker) {
         // Down from the field, and waiting in the yard
@@ -786,7 +791,12 @@ export class GreenTestWorld {
           vShade = 0.54 + 0.46 * uv.y;
           vec4 mv = viewMatrix * worldPos;
           vFogDepth = -mv.z;
+          if (vFogDepth > 74.0 || vFogDepth < -2.0) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
           gl_Position = projectionMatrix * mv;
+          ${PS1_SNAP_GLSL}
         }
       `,
       fragmentShader: `
@@ -809,9 +819,10 @@ export class GreenTestWorld {
       `,
     });
 
-    const count = 24000;
+    const count = 6000;
     const inst = new THREE.InstancedMesh(tuftGeo, this.grassMat, count);
     inst.frustumCulled = false;
+    this.grassInst = inst;
     const dummy = new THREE.Object3D();
     let placed = 0;
     let seed = 9302;
@@ -1976,7 +1987,9 @@ export class GreenTestWorld {
       this.grassMat.uniforms.uTime.value = elapsed;
     }
     this.updateScarecrow(playerPos, camera);
-    this.crop.mesh.visible = zone === 'exterior' || zone === 'house2' || zone === 'cellar';
+    const showFoliage = zone === 'exterior' || zone === 'house2';
+    this.crop.mesh.visible = showFoliage;
+    if (this.grassInst) this.grassInst.visible = showFoliage;
     this.crop.update(elapsed, this.fog.color, this.fog.density);
     if (this.entryRiftMesh) {
       (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
@@ -2096,15 +2109,18 @@ export class GreenTestWorld {
       piv.obj.rotation[piv.axis] += piv.current;
     }
 
-    // Update Bunker Lifeweb SeepMass & Farmland Blessed Militia Watcher
+    // Update Bunker Lifeweb SeepMass (real ankle snare + slow!) & Farmland Militia Stalker
+    this.playerSlowFactor = 1.0;
     if (zone === 'bunker') {
       const sRes = this.bunkerSeep.update(dt, elapsed, playerPos);
-      if (sRes.proximity > 0.25) dreadBoost = Math.max(dreadBoost, sRes.proximity * 0.45);
+      if (sRes.grabbing) this.playerSlowFactor = Math.min(this.playerSlowFactor, sRes.slowFactor);
+      if (sRes.proximity > 0.25) dreadBoost = Math.max(dreadBoost, sRes.proximity * 0.52);
     }
     if (zone === 'exterior' && this.farmlandMilitia.group.visible) {
-      const mRes = this.farmlandMilitia.update(dt, elapsed, playerPos, false, { camera, maxChaseDist: 0 });
-      if (mRes.distance < 34) dreadBoost = Math.max(dreadBoost, THREE.MathUtils.clamp(1 - mRes.distance / 34, 0.15, 0.55));
-      if (mRes.distance < 14.5) {
+      // Creeps closer along the ridge ONLY when you look away (Weeping-Angel stalker!), retreats if you close in!
+      const mRes = this.farmlandMilitia.update(dt, elapsed, playerPos, false, { camera, maxChaseDist: 30, minDist: 10 });
+      if (mRes.distance < 34) dreadBoost = Math.max(dreadBoost, THREE.MathUtils.clamp(1 - mRes.distance / 34, 0.18, 0.62));
+      if (mRes.distance < 11.5 && mRes.frozenStare) {
         this.farmlandMilitia.group.visible = false;
       }
     }
@@ -2337,7 +2353,7 @@ export class GreenTestWorld {
         }
       }
 
-      if (isHostOrSolo && !this.uncleanHunting && this.uncleanStealthProgress >= 1.0) {
+      if (isHostOrSolo && !this.uncleanHunting && this.faceLunge <= 0 && this.uncleanStealthProgress >= 1.0) {
         this.dispatchOrApply('complete_unclean_stealth');
       }
     }

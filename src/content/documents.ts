@@ -93,4 +93,52 @@ export const DOCUMENTS = {
     ],
     back: 'we walked inside three houses on vesper row to hide\nthere were no doors on the inside\njust white walls shaped like rooms',
   },
+
+  yellow_herval_memo: {
+    style: 'hand',
+    title: 'HARD SYSTEMS WATCH · HERVAL TOLIWIS',
+    date: 'CYCLE 23 · FLOOR +115',
+    front: [
+      'Twenty-three cycles watching the Sinful step into His Holy Tears below Floor −110. Today five of the lower vats cracked from the inside.',
+      'The Eyes still sweep the catwalk. If one locks on you, shoot the lens or it wakes whatever is circling below.',
+      'The Clerk walks the cubicles whenever the hymn slips. Get low behind a desk and kill your lamp.',
+    ],
+    back: 'The High Fathers told us He brought the Tears to cleanse our guilt.\n\nHe did not cleanse it. He kept it in the tanks.',
+  },
+
+  yellow_milamitz_note: {
+    style: 'hand',
+    title: 'FIELD KIT · STANLEE MILAMITZ',
+    date: 'SAFE −54 · RECOVERED',
+    front: [
+      'I hid the six-chamber piece in fifty-four before the elevators stopped coming back empty.',
+      'Fire it at the brass Militia and it knocks them back. Fire it at the ones below the gantry and for one second they remember their own name.',
+      'Do not count the stains on the elevator wall. One of them is taller than the rest.',
+    ],
+    back: 'When the lights came back in the lift I asked who was standing behind me.\n\nNo one answered. The weight gauge read fifteen.',
+  },
+
+  red_agent_report: {
+    style: 'print',
+    title: 'FINAL EXTRACTION LOG · AGENT ·-··-·',
+    date: 'CENTRAL ARRAY · SUB-LEVEL',
+    front: [
+      'The circular chamber holds ten thousand mirrors—every one keyed to a colour of regret. Beyond the east glass are the energy pipes and what remains of Him.',
+      'The Holy Union harvested His Tears to wash away human sin. Every vessel they created was fed back into the Array so He could learn our shapes.',
+      'WARNING: Tube 10 holds a Foundation technician. Gunfire only slows them—they leak green-brown Tears instead of blood. Crank both pressure valves to open the Mirror Chamber.',
+    ],
+    back: 'If you brought photographs through the glass, put them on the stone plinth.\n\nThe mirror lies. Film does not.',
+  },
+
+  red_harvest_edict: {
+    style: 'print',
+    title: 'EDICT OF THE HIGH FATHERS · X-549',
+    date: 'HOLY UNION · FINAL CYCLE',
+    front: [
+      'HE ARRIVED THREE HUNDRED AND FIFTY CYCLES PAST. HE GAVE US ENGINE, GLASS, AND LIGHT.',
+      'HE DECLARED THE WORLD UNCLEAN AND DEPARTED SO WE MIGHT PURGE THE SINFUL IN HIS HOLY TEARS.',
+      'THE CLEAN SHALL ASCEND TO STAR EYE EDEN. THE UNCLEAN SHALL WAIT IN THE ARRAY UNTIL HE RETURNS.',
+    ],
+    back: 'He never left.\nLook through the east glass when the red lamp blinks.\nHe is still waiting for someone to open a door from the other side.',
+  },
 } satisfies Record<string, GameDocument>;

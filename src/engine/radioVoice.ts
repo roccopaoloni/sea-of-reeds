@@ -29,16 +29,22 @@ export class RadioVoiceEngine {
 
   constructor(audio: AudioEngine) {
     this.audio = audio;
+    settingsManager.subscribe((s) => {
+      if (!s.radioVoice) this.audio.stopActiveRadio();
+    });
   }
 
   /** Speak one line, or several in order. `interrupt` cuts off whatever is playing. */
   public line(id: string | string[], interrupt = false): void {
     if (interrupt) this.clear();
-    for (const one of Array.isArray(id) ? id : [id]) {
-      let next: string | undefined = one;
+    const list = Array.isArray(id) ? id : [id];
+    for (let i = 0; i < list.length; i++) {
+      let next: string | undefined = list[i];
+      // Follow ANSWERS chaining on single calls OR on the final item of an array call (fixes green_tunnel_figure_gone!)
+      const chain = !Array.isArray(id) || i === list.length - 1;
       while (next) {
         this.queue.push(next);
-        next = Array.isArray(id) ? undefined : ANSWERS[next];
+        next = chain ? ANSWERS[next] : undefined;
       }
     }
     if (!this.active) this.startNext();

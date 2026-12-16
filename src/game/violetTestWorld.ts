@@ -245,6 +245,7 @@ export class VioletTestWorld {
   private southUncleanBellowTimer = 0;
   private southUncleanLungeTimer = 0;
   private gelDroplets: GelDroplet[] = [];
+  private gelSharedGeo = new THREE.SphereGeometry(0.28, 7, 7);
   private gelSpawnAccum = 0;
   private brownSprayParticles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
 
@@ -389,8 +390,8 @@ export class VioletTestWorld {
     this.streetRoot.add(this.climaxSeep.group);
 
     this.climaxSlamRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.4, 2.8, 20),
-      new THREE.MeshBasicMaterial({ color: 0x241008, transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.RingGeometry(0.45, 2.75, 20),
+      new THREE.MeshBasicMaterial({ color: 0xd94e1c, transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false })
     );
     this.climaxSlamRing.rotation.x = -Math.PI * 0.5;
     this.climaxSlamRing.position.set(0, 0.06, 0);
@@ -751,82 +752,80 @@ export class VioletTestWorld {
     carWatcherRim.position.set(5.95, 1.35, -5.25);
     this.streetRoot.add(carWatcherRim);
 
-    // 1. X.E.A. Lobby chiaroscuro fluorescent light + volumetric Fresnel cone + daylight spill from ajar glass doors
+    // 1. X.E.A. Lobby chiaroscuro fluorescent light (parented to lobbyRoot so hidden floors don't waste light budget!)
     const lobbyDoorSpill = new THREE.PointLight(0xbba8ea, 3.8, 20, 1.25);
     lobbyDoorSpill.position.set(0, 3.1, -23.6);
-    this.scene.add(lobbyDoorSpill);
+    this.lobbyRoot.add(lobbyDoorSpill);
 
     this.lobbyFlickerLight = new THREE.PointLight(0xd4caf2, 5.2, 26, 1.15);
     this.lobbyFlickerLight.position.set(0, 4.5, -31.8);
-    this.scene.add(this.lobbyFlickerLight);
+    this.lobbyRoot.add(this.lobbyFlickerLight);
 
     const lobbyBackFill = new THREE.PointLight(0xb2a4dc, 4.4, 22, 1.2);
     lobbyBackFill.position.set(0, 3.6, -37.2);
-    this.scene.add(lobbyBackFill);
+    this.lobbyRoot.add(lobbyBackFill);
 
     const lobbyCone = this.createFresnelCone(0.65, 2.9, 4.4, 0xbfb2e8, 0.085);
     lobbyCone.mesh.position.set(0, 2.6, -31.8);
     this.lobbyConeMat = lobbyCone.mat;
-    this.scene.add(lobbyCone.mesh);
+    this.lobbyRoot.add(lobbyCone.mesh);
 
     this.lobbyPcLight = new THREE.PointLight(0x9a7af0, 1.8, 6.0, 1.5);
     this.lobbyPcLight.position.set(1.1, 1.75, -30.5);
-    this.scene.add(this.lobbyPcLight);
+    this.lobbyRoot.add(this.lobbyPcLight);
 
     const elevWarm = new THREE.PointLight(0xffdfad, 3.2, 10.0, 1.4);
     elevWarm.position.set(3.0, 2.5, -42.0);
-    this.scene.add(elevWarm);
+    this.lobbyRoot.add(elevWarm);
 
     const f114CabWarm = new THREE.PointLight(0xffdfad, 3.0, 9.0, 1.4);
     f114CabWarm.position.set(3.0, VIOLET_F114_Y + 2.35, -34.55);
-    this.scene.add(f114CabWarm);
+    this.floor114Root.add(f114CabWarm);
 
     const f74CabWarm = new THREE.PointLight(0xffdfad, 3.0, 9.0, 1.4);
     f74CabWarm.position.set(3.0, VIOLET_F74_Y + 2.25, -18.85);
-    this.scene.add(f74CabWarm);
+    this.floor74Root.add(f74CabWarm);
 
     const brokenShaftCold = new THREE.PointLight(0x8a7ec0, 3.0, 12.0, 1.35);
     brokenShaftCold.position.set(-3.0, 2.1, -41.4);
-    this.scene.add(brokenShaftCold);
+    this.lobbyRoot.add(brokenShaftCold);
 
-    // 2. Floor 114 Dusty Lounge — subtle angled violet sunlight shafts staying cleanly below the ceiling soffit
+    // 2. Floor 114 Dusty Lounge
     const f114Fill = new THREE.PointLight(0xcab8f2, 3.4, 28, 1.2);
     f114Fill.position.set(0, VIOLET_F114_Y + 3.8, -31.0);
-    this.scene.add(f114Fill);
+    this.floor114Root.add(f114Fill);
 
     for (const sx of [-4.5, 1.5, 4.5]) {
       const sunShaft = this.createFresnelCone(0.45, 1.35, 3.8, 0xc9b4f2, 0.042);
       sunShaft.mesh.position.set(sx, VIOLET_F114_Y + 1.35, -24.4);
       sunShaft.mesh.rotation.x = -0.68;
-      this.scene.add(sunShaft.mesh);
+      this.floor114Root.add(sunShaft.mesh);
     }
 
     // 3. Floor 74 Waiting Area, Sterile White Dust-Free Hallway & Vast Containment Capsule Chamber!
     const f74Wait = new THREE.PointLight(0xedf2e6, 2.9, 18, 1.35);
     f74Wait.position.set(-0.5, VIOLET_F74_Y + 3.0, -25.0);
-    this.scene.add(f74Wait);
+    this.floor74Root.add(f74Wait);
 
     const f74PcGlow = new THREE.PointLight(0xffd78a, 1.4, 5.5, 1.5);
     f74PcGlow.position.set(2.9, VIOLET_F74_Y + 1.55, -26.2);
-    this.scene.add(f74PcGlow);
+    this.floor74Root.add(f74PcGlow);
 
-    // Stark bright white clinical hallway lights + sterile cones
     for (const hz of [-32.5, -37.0, -41.5]) {
       const hl = new THREE.PointLight(0xf8fffc, 2.6, 11, 1.4);
       hl.position.set(0, VIOLET_F74_Y + 3.1, hz);
-      this.scene.add(hl);
+      this.floor74Root.add(hl);
       const hc = this.createFresnelCone(0.45, 1.45, 3.2, 0xf2fff8, 0.08);
       hc.mesh.position.set(0, VIOLET_F74_Y + 1.75, hz);
-      this.scene.add(hc.mesh);
+      this.floor74Root.add(hc.mesh);
     }
 
-    // Vast Containment Chamber moody overhead + amber Lord's Tears uplights on occupied capsules!
     const chLight1 = new THREE.PointLight(0xc2ccb8, 2.4, 24, 1.3);
     chLight1.position.set(0, VIOLET_F74_Y + 4.7, -50.0);
-    this.scene.add(chLight1);
+    this.floor74Root.add(chLight1);
     const chLight2 = new THREE.PointLight(0xdcb472, 2.8, 24, 1.3);
     chLight2.position.set(0, VIOLET_F74_Y + 4.7, -58.0);
-    this.scene.add(chLight2);
+    this.floor74Root.add(chLight2);
 
     for (const [cx, cz] of [
       [5.2, -55.0],
@@ -835,10 +834,10 @@ export class VioletTestWorld {
     ]) {
       const capGlow = new THREE.PointLight(0xffa436, 2.6, 8.5, 1.45);
       capGlow.position.set(cx, VIOLET_F74_Y + 1.85, cz);
-      this.scene.add(capGlow);
+      this.floor74Root.add(capGlow);
       const capCone = this.createFresnelCone(0.68, 1.15, 2.6, 0xffae42, 0.13);
       capCone.mesh.position.set(cx, VIOLET_F74_Y + 1.65, cz);
-      this.scene.add(capCone.mesh);
+      this.floor74Root.add(capCone.mesh);
     }
   }
 
@@ -1124,6 +1123,8 @@ export class VioletTestWorld {
     // and keeping the outer West/East sidewalk promenades (|X| in [12..16.4]) open for 142 Vesper Row & Mercantile!
     this.streetColliders.push(makeBoxFromCenter(-6.75, 2.5, -22.0, 10.5, 6, 1.0));
     this.streetColliders.push(makeBoxFromCenter(6.75, 2.5, -22.0, 10.5, 6, 1.0));
+    // Gate X.E.A. glass doorway until wireless switch unlocks (prevents early sequence-break into dead lobby!)
+    this.streetColliders.push(makeBoxFromCenter(0.0, 2.5, -22.0, 3.2, 6, 0.8));
     // North sidewalk end stops behind X.E.A.'s outer flanks
     this.streetColliders.push(makeBoxFromCenter(-14.2, 2.5, -24.8, 4.8, 6, 0.8));
     this.streetColliders.push(makeBoxFromCenter(14.2, 2.5, -24.8, 4.8, 6, 0.8));
@@ -1388,7 +1389,7 @@ export class VioletTestWorld {
       -43.0,
       6.0,
       () => this.emitOrRun('view_f114_north', () => this.applyAction('view_f114_north')),
-      () => this.currentFloor === 114 && this.f114SouthViewed && !this.f114NorthViewed
+      () => this.currentFloor === 114 && !this.f114NorthViewed
     );
     add(
       'v_f114_elev',
@@ -1585,6 +1586,12 @@ export class VioletTestWorld {
       case 'exit_clean_car_wireless': {
         this.insideCleanCar = false;
         this.wirelessActive = true;
+        // Disable early X.E.A. door gate collider so players can enter the lobby now!
+        for (const c of this.streetColliders) {
+          if (Math.abs(c.minZ - -22.4) < 0.05 && Math.abs(c.maxZ - -21.6) < 0.05 && c.minX > -2 && c.maxX < 2) {
+            c.maxY = -99;
+          }
+        }
         this.cleanCarDoorTarget = 0.65;
         this.carWatcher.visible = false;
         if (this.tetherCableMesh) this.tetherCableMesh.visible = false; // harness recovered!
@@ -2378,24 +2385,27 @@ export class VioletTestWorld {
       this.lobbyConeMat.uniforms.uOpacity.value = 0.085 * flick;
     }
 
-    // Drifting atmospheric dust motes (hidden on street & inside Floor 74's canon dust-free white hallway!)
+    // Drifting atmospheric dust motes (skip CPU upload completely when hidden!)
     if (this.dustPoints && this.dustBasePositions && this.dustMat) {
       const hideDust =
         zone === 'street' || (zone === 'floor74' && playerPos.z > -44.0 && playerPos.z < -30.0);
       this.dustMat.opacity = THREE.MathUtils.lerp(this.dustMat.opacity, hideDust ? 0.0 : 0.22, dt * 4.0);
-      const posAttr = this.dustPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < posAttr.count; i++) {
-        const bx = this.dustBasePositions[i * 3];
-        const by = this.dustBasePositions[i * 3 + 1];
-        const bz = this.dustBasePositions[i * 3 + 2];
-        posAttr.setXYZ(
-          i,
-          bx + Math.sin(elapsed * 0.45 + i * 0.7) * 0.22,
-          by + Math.cos(elapsed * 0.35 + i * 1.1) * 0.16,
-          bz + Math.sin(elapsed * 0.38 + i * 1.4) * 0.22
-        );
+      this.dustPoints.visible = this.dustMat.opacity > 0.01;
+      if (this.dustPoints.visible) {
+        const posAttr = this.dustPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < posAttr.count; i++) {
+          const bx = this.dustBasePositions[i * 3];
+          const by = this.dustBasePositions[i * 3 + 1];
+          const bz = this.dustBasePositions[i * 3 + 2];
+          posAttr.setXYZ(
+            i,
+            bx + Math.sin(elapsed * 0.45 + i * 0.7) * 0.22,
+            by + Math.cos(elapsed * 0.35 + i * 1.1) * 0.16,
+            bz + Math.sin(elapsed * 0.38 + i * 1.4) * 0.22
+          );
+        }
+        posAttr.needsUpdate = true;
       }
-      posAttr.needsUpdate = true;
     }
 
     // Smooth door animations (Immaculate 4th car door & Dr. Borisizki crucifix door)
@@ -2569,6 +2579,7 @@ export class VioletTestWorld {
       d.mesh.scale.setScalar(0.5 + t * 0.5);
       if (d.life <= 0) {
         this.scene.remove(d.mesh);
+        (d.mesh.material as THREE.Material).dispose();
         this.gelDroplets.splice(i, 1);
       }
     }
@@ -2658,61 +2669,53 @@ export class VioletTestWorld {
       const e3 = this.escorts[2];
       const e4 = this.escorts[3];
 
-      // STAGE 1: ESCORT-1 MAULED by colossal sweeping elastic arm!
+      // STAGE 1: Escorts 1-3 sprint back firing cover toward the mirror (reconciles canon: "Four escorts sent. Three returned.")
       if (this.climaxStage === 0 && (this.climaxElapsed > 2.3 || playerPos.z > -13.0)) {
         this.climaxStage = 1;
-        if (e1 && e1.fate === 'alive') {
-          e1.fate = 'mauled';
-          e1.maulTimer = 0;
-          const p1 = e1.root.position.clone();
-          this.spawnIchorBurst(p1.clone().add(new THREE.Vector3(0, 1.1, 0)), 14, 0x3b170b);
-          this.spawnConcreteDebris(p1.clone().add(new THREE.Vector3(0, 0.8, 0)), 6);
-          this.cb.onClimaxGuardMauled?.(1, p1);
+        if (e1 && e1.root.visible && e1.fate === 'alive') {
+          e1.targetPos.set(-1.6, 0, 14.6);
+          this.spawnConcreteDebris(e1.root.position.clone().add(new THREE.Vector3(0, 1.2, 2.5)), 6);
+          this.cb.onClimaxGuardMauled?.(1, e1.root.position.clone());
         }
       }
 
-      // STAGE 2: Giant drops OFF overpass onto the street + dirty car ruptures -> Husk mauls ESCORT-2!
+      // STAGE 2: Giant drops OFF overpass onto the west flank + dirty car ruptures -> Husk & Seep cut across the street!
       if (this.climaxStage === 1 && (this.climaxElapsed > 5.4 || playerPos.z > -7.5)) {
         this.climaxStage = 2;
         this.climaxSeep.group.visible = true;
         this.climaxHusk.group.visible = true;
         this.climaxHusk.active = true;
         this.climaxHusk.phase = 0.9;
-        const p2 = e2 ? e2.root.position.clone() : new THREE.Vector3(-2.8, 0, -5.0);
-        this.climaxHusk.group.position.set(p2.x - 1.1, 0, p2.z + 0.35);
+        const p2 = e2 && e2.root.visible ? e2.root.position.clone() : new THREE.Vector3(-3.2, 0, -5.0);
+        this.climaxHusk.group.position.set(p2.x - 1.8, 0, p2.z + 0.35);
         this.spawnConcreteDebris(new THREE.Vector3(0, 8.0, 18.0), 10);
         this.cb.onClimaxSlamImpact?.(new THREE.Vector3(0, 0, 18.0), true);
-        if (e2 && e2.fate === 'alive') {
-          e2.fate = 'mauled';
-          e2.maulTimer = 0;
-          this.spawnIchorBurst(p2.clone().add(new THREE.Vector3(0, 1.0, 0)), 12, 0x3a120a);
+        if (e2 && e2.root.visible && e2.fate === 'alive') {
+          e2.targetPos.set(1.6, 0, 14.6);
           this.cb.onClimaxGuardMauled?.(2, p2);
         }
       }
 
-      // STAGE 3: ESCORT-3 holds cover at silver clean car -> Giant plunges face onto him & absorbs him!
+      // STAGE 3: Escort-3 falls back past the clean silver car toward the mirror while Giant rakes the asphalt!
       if (this.climaxStage === 2 && (this.climaxElapsed > 9.6 || playerPos.z > 0.5)) {
         this.climaxStage = 3;
-        if (e3 && (e3.fate === 'alive' || e3.fate === 'firing')) {
-          e3.fate = 'mauled';
-          e3.maulTimer = 0;
-          const p3 = e3.root.position.clone();
-          this.spawnIchorBurst(p3.clone().add(new THREE.Vector3(0, 1.3, 0)), 16, 0x4b2810);
-          this.cb.onClimaxGuardMauled?.(3, p3);
+        if (e3 && e3.root.visible && (e3.fate === 'alive' || e3.fate === 'firing')) {
+          e3.targetPos.set(0.0, 0, 14.8);
+          this.cb.onClimaxGuardMauled?.(3, e3.root.position.clone());
         }
       }
 
-      // STAGE 4: Final desperate sprint — ESCORT-4 gets clipped near Z = +8.5 while you dive for the glass!
+      // STAGE 4: ESCORT-4 (the 4th escort from canon Violet log) gets pinned near Z = +8.5, dropping his camera!
       if (this.climaxStage === 3 && (this.climaxElapsed > 13.5 || playerPos.z > 7.2)) {
         this.climaxStage = 4;
-        if (e4 && e4.fate === 'alive') {
+        if (e4 && e4.root.visible && e4.fate === 'alive') {
           e4.fate = 'pinned';
           e4.maulTimer = 0;
           this.cb.onClimaxGuardMauled?.(4, e4.root.position.clone());
         }
       }
 
-      // Drive the Colossal Unclean Giant's terrifying descent & active pursuit down the street!
+      // Drive the Colossal Unclean Giant's descent & flank-stalking (stays offset from center so it NEVER parks on top of the mirror!)
       if (this.climaxStage <= 1) {
         this.southUncleanReach = Math.min(1, this.southUncleanReach + dt * 0.55);
         giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, 10.6, dt * 1.8);
@@ -2731,10 +2734,9 @@ export class VioletTestWorld {
         const desiredZ =
           this.climaxStage === 2
             ? Math.max(8.5, 19.5 - (this.climaxElapsed - 5.4) * 1.8)
-            : this.climaxStage === 3
-              ? Math.max(4.5, playerPos.z + 10.5)
-              : Math.min(20.5, Math.max(10.5, playerPos.z + 7.2));
-        const desiredX = THREE.MathUtils.clamp(playerPos.x * 0.45, -3.5, 3.5);
+            : Math.min(11.4, Math.max(4.0, playerPos.z + 4.8));
+        // Flank to the side of the avenue so the mirror at (0, 15.2) remains cleanly visible & reachable!
+        const desiredX = playerPos.x >= 0 ? -5.8 : 5.8;
         const speedFactor = this.southUncleanStagger > 0 ? 0.35 : 2.1;
 
         giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, targetY, dt * 2.8);
@@ -2837,7 +2839,7 @@ export class VioletTestWorld {
       if (this.gelSpawnAccum > 0.18 && this.gelDroplets.length < 24) {
         this.gelSpawnAccum = 0;
         const drop = new THREE.Mesh(
-          new THREE.SphereGeometry(0.28, 7, 7),
+          this.gelSharedGeo,
           new THREE.MeshBasicMaterial({ color: 0x3b1f0b, transparent: true, opacity: 0.92 })
         );
         drop.position.set(
@@ -3084,7 +3086,17 @@ export class VioletTestWorld {
           continue;
         }
 
-        if (i === 0) e.targetPos.set(-0.6, 0, -6.0);
+        // Escorts 1-3 hold, then fall back through the mirror once their stage starts (canon: three returned)
+        const retreating = i < 3 && this.climaxStage >= i + 1;
+        if (retreating) {
+          e.targetPos.set(-1.2 + i * 1.2, 0, 15.0);
+          if (Math.hypot(e.root.position.x - e.targetPos.x, e.root.position.z - 15.0) < 1.1) {
+            e.fate = 'dead'; // extracted: just removed from the street
+            e.active = false;
+            e.root.visible = false;
+            continue;
+          }
+        } else if (i === 0) e.targetPos.set(-0.6, 0, -6.0);
         else if (i === 1) e.targetPos.set(-2.5, 0, -4.5);
         else if (i === 2) e.targetPos.set(2.0, 0, -2.2);
         else e.targetPos.set(-1.3, 0, 8.8);

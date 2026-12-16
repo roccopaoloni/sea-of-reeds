@@ -1,4 +1,4 @@
-import { GameDocument } from '../content/documents';
+import { DOCUMENTS, GameDocument } from '../content/documents';
 import { DISC_COLORS, MAX_LOBBY_PLAYERS, getRequiredCanonColor } from '../content/intake';
 import { GameSettings, ResolutionPreset, VoiceMode, settingsManager } from '../engine/settings';
 import { LobbySnapshot } from '../net/protocol';
@@ -46,6 +46,7 @@ export interface UIActions {
   onReturnToTitle: () => void;
   onCloseModal: () => void;
   onClickSound: () => void;
+  onDiscoverDoc?: (docId: string) => void;
 }
 
 /**
@@ -283,7 +284,7 @@ export class UIManager {
     this.mpVoiceEl.classList.remove('hidden');
   }
 
-  public setAmmoDisplay(visible: boolean, rounds: number, maxRounds = 5): void {
+  public setAmmoDisplay(visible: boolean, rounds: number, maxRounds = 5, strange = false): void {
     if (!visible) {
       this.ammoEl.classList.add('hidden');
       return;
@@ -292,7 +293,8 @@ export class UIManager {
     for (let i = 0; i < maxRounds; i++) {
       pips += `<span class="ammo-pip ${i < rounds ? 'loaded' : 'spent'}"></span>`;
     }
-    this.ammoEl.innerHTML = `<span class="ammo-lbl">.38 SERVICE · LMB FIRE</span><div class="ammo-pips">${pips}</div>`;
+    const label = strange ? 'RECOVERED REVOLVER · LMB FIRE' : '.38 SERVICE · LMB FIRE';
+    this.ammoEl.innerHTML = `<span class="ammo-lbl">${label}</span><div class="ammo-pips">${pips}</div>`;
     this.ammoEl.classList.remove('hidden');
   }
 
@@ -319,7 +321,7 @@ export class UIManager {
     const tapes = (['blue', 'green', 'violet', 'yellow', 'red'] as const)
       .map((c) => `<button class="tape" id="t-${c}" style="--tape:${DISC_COLORS[c].css}">${DISC_COLORS[c].shortLabel}</button>`)
       .join('');
-    const ends = [['unclean', 'CLEAN'], ['lost', 'THIRTY-EIGHT'], ['clean', 'LOST']]
+    const ends = [['unclean', 'CLEAN'], ['lost', 'SEA OF REEDS'], ['clean', 'LOST']]
       .map(([id, label]) => `<span class="${p.endings.includes(id) ? 'seen' : ''}">${p.endings.includes(id) ? label : '— — —'}</span>`)
       .join('');
     this.modalEl.innerHTML = `
@@ -666,6 +668,9 @@ export class UIManager {
             <label class="toggle-row"><span>PS1 Dither</span><input type="checkbox" id="s-ps1" ${s.ps1Enabled ? 'checked' : ''}></label>
             <label class="toggle-row"><span>Analog VHS FX</span><input type="checkbox" id="s-analog" ${s.analogEffects ? 'checked' : ''}></label>
             <label class="toggle-row"><span>Scanlines</span><input type="checkbox" id="s-scan" ${s.scanlines ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>Vignette</span><input type="checkbox" id="s-vig" ${s.vignette ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>PS1 Flashlight Shadows</span><input type="checkbox" id="s-shad" ${s.flashlightShadows ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>Potato Mode (Low-Spec PC)</span><input type="checkbox" id="s-potato" ${s.potatoMode ? 'checked' : ''}></label>
             <label class="toggle-row"><span>Head Bob</span><input type="checkbox" id="s-bob" ${s.headBob ? 'checked' : ''}></label>
             <label class="toggle-row"><span>Invert Y</span><input type="checkbox" id="s-inv" ${s.invertY ? 'checked' : ''}></label>
           </div>
@@ -706,6 +711,9 @@ export class UIManager {
     bindCheck('s-ps1', 'ps1Enabled');
     bindCheck('s-analog', 'analogEffects');
     bindCheck('s-scan', 'scanlines');
+    bindCheck('s-vig', 'vignette');
+    bindCheck('s-shad', 'flashlightShadows');
+    bindCheck('s-potato', 'potatoMode');
     bindCheck('s-bob', 'headBob');
     bindCheck('s-inv', 'invertY');
 
@@ -726,11 +734,13 @@ export class UIManager {
     this.modalEl.querySelector('#set-back')?.addEventListener('click', () => {
       this.actions.onClickSound();
       if (this.returnTo === 'title') this.showTitle();
-      else this.actions.onCloseModal();
+      else this.actions.onOpenPause();
     });
   }
 
   public showDocument(doc: GameDocument): void {
+    const docKey = Object.entries(DOCUMENTS).find(([, v]) => v === doc || v.title === doc.title)?.[0];
+    if (docKey) this.actions.onDiscoverDoc?.(docKey);
     this.mode = 'clipping';
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
@@ -784,6 +794,12 @@ export class UIManager {
     const input = this.modalEl.querySelector('#fos-login') as HTMLInputElement;
     const status = this.modalEl.querySelector('#fos-status') as HTMLElement;
     let answered = false;
+    let lockedOut = false;
+    const finishLockout = () => {
+      if (lockedOut) return;
+      lockedOut = true;
+      onLockout();
+    };
     input.addEventListener('input', () => onTouchBeep(false));
     input.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || answered || !input.value.trim()) return;
@@ -791,6 +807,7 @@ export class UIManager {
       input.disabled = true;
       status.textContent = '...';
       window.setTimeout(() => {
+        if (!status.isConnected) return;
         onTouchBeep(true);
         status.textContent = 'NO.';
       }, 900);
@@ -799,16 +816,75 @@ export class UIManager {
         status.textContent = 'WE KNOW HIM. WHO ARE YOU';
       }, 2100);
       window.setTimeout(() => {
-        if (!status.isConnected) return;
-        onLockout();
-        this.actions.onCloseModal();
+        finishLockout();
+        if (status.isConnected) this.actions.onCloseModal();
       }, 4200);
     });
     this.modalEl.querySelector('#crt-exit')?.addEventListener('click', () => {
       this.actions.onClickSound();
+      if (answered) finishLockout();
       this.actions.onCloseModal();
     });
     window.setTimeout(() => input.focus(), 40);
+  }
+
+  /** Annex 093 Corkboard Archive: inspect recovered front/back documents and Polaroid evidence count! */
+  public showArchive(
+    docs: Array<{ id: string; doc: GameDocument }>,
+    photos: Array<{ area: string; url: string; figure: boolean }>,
+    evidenceCount: number,
+    evidenceNeeded: number
+  ): void {
+    this.mode = 'clipping';
+    const docList =
+      docs.length > 0
+        ? docs
+            .map(
+              ({ id, doc }) =>
+                `<button class="btn" data-doc="${this.esc(id)}" style="text-align:left;width:100%;margin-bottom:6px">${this.esc(doc.title)} <small style="opacity:.6">· ${this.esc(doc.date)}</small></button>`
+            )
+            .join('')
+        : '<div style="opacity:.55;font-size:12px;padding:8px 0">No recovered documents pinned yet.</div>';
+    const photoGrid =
+      photos.length > 0
+        ? photos
+            .map(
+              (p) =>
+                `<div style="display:inline-block;width:96px;margin:4px;padding:5px 5px 14px;background:#cfc8b4;color:#1b1a16;font-size:10px;text-align:center"><img src="${p.url}" alt="" style="width:86px;height:86px;object-fit:cover;display:block;margin-bottom:4px;image-rendering:pixelated"/>${this.esc(p.area.toUpperCase())}${p.figure ? ' ★' : ''}</div>`
+            )
+            .join('')
+        : '<div style="opacity:.55;font-size:12px;padding:8px 0">Hold RIGHT MOUSE during tests to raise the Land Camera and shoot photographs.</div>';
+
+    this.modalEl.innerHTML = `
+      <div class="modal-backdrop interactive">
+        <div class="modal-card" style="max-width:680px;max-height:84vh;overflow:auto">
+          <div class="modal-title">ANNEX 093 // EVIDENCE CORKBOARD</div>
+          <div style="font-size:12px;opacity:.85;margin-bottom:12px;letter-spacing:.08em">
+            ANOMALOUS PHOTOGRAPHS CAPTURED: <strong style="color:${evidenceCount >= evidenceNeeded ? '#8cf0a0' : '#f0c060'}">${evidenceCount} / ${evidenceNeeded}</strong>
+            <span style="opacity:.65"> (HOLD RMB IN TESTS TO USE LAND CAMERA)</span>
+          </div>
+          <div style="margin-bottom:14px">${photoGrid}</div>
+          <div class="modal-title" style="font-size:12px;margin-top:8px">RECOVERED DOCUMENTS (${docs.length})</div>
+          <div id="arch-docs" style="margin-bottom:14px">${docList}</div>
+          <div class="modal-actions">
+            <button class="btn primary" id="arch-close">STEP BACK [E]</button>
+          </div>
+        </div>
+      </div>
+    `;
+    this.modalEl.querySelectorAll<HTMLButtonElement>('[data-doc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const found = docs.find((d) => d.id === btn.dataset.doc);
+        if (found) {
+          this.actions.onClickSound();
+          this.showDocument(found.doc);
+        }
+      });
+    });
+    this.modalEl.querySelector('#arch-close')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onCloseModal();
+    });
   }
 
   public showElevatorKeypadModal(opts: {

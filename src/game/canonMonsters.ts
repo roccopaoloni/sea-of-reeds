@@ -2,6 +2,64 @@ import * as THREE from 'three';
 import { loadGLBModel } from '../engine/assetLoader';
 import { PS1_SNAP_GLSL } from '../engine/ps1Materials';
 import { worldFx } from '../engine/worldFx';
+import { BoxCollider } from './collision';
+
+// Pre-allocated scratch objects so canon monsters allocate ZERO garbage per frame
+const _cmV1 = new THREE.Vector3();
+const _cmV2 = new THREE.Vector3();
+const _cmV3 = new THREE.Vector3();
+const _cmV4 = new THREE.Vector3();
+const _cmGold = new THREE.Color(0xffd27a);
+const _cmCrimson = new THREE.Color(0xff2014);
+const _cmTint = new THREE.Color();
+
+/** Fast 3D segment vs AABB slab intersection test for monster line-of-sight occlusion. */
+function segmentBlockedByColliders(a: THREE.Vector3, b: THREE.Vector3, colliders?: BoxCollider[]): boolean {
+  if (!colliders || colliders.length === 0) return false;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    let tmin = 0.04;
+    let tmax = 0.96;
+    if (Math.abs(dx) < 1e-6) {
+      if (a.x < c.minX || a.x > c.maxX) continue;
+    } else {
+      const inv = 1 / dx;
+      let t1 = (c.minX - a.x) * inv;
+      let t2 = (c.maxX - a.x) * inv;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+    if (Math.abs(dy) < 1e-6) {
+      if (a.y < c.minY || a.y > c.maxY) continue;
+    } else {
+      const inv = 1 / dy;
+      let t1 = (c.minY - a.y) * inv;
+      let t2 = (c.maxY - a.y) * inv;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+    if (Math.abs(dz) < 1e-6) {
+      if (a.z < c.minZ || a.z > c.maxZ) continue;
+    } else {
+      const inv = 1 / dz;
+      let t1 = (c.minZ - a.z) * inv;
+      let t2 = (c.maxZ - a.z) * inv;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 /**
  * Canon SCP-093 Monsters beyond the Colossal Unclean Giant & Achromatic Watchers.
@@ -215,10 +273,10 @@ function createTearsHuskGlbMaterial(
         float lampHit = uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (14.0 / (5.0 + ld * ld * 0.16));
         light += vec3(1.0, 0.86, 0.62) * lampHit;
 
-        // Slick wet amber Lord's Tears specular sheen (flares sharply under flashlight!)
+        // Slick wet amber Lord's Tears specular sheen (fixed view-dir half-vector!)
         vec3 halfV = normalize(normalize(vec3(-0.2, 0.82, 0.5)) + vd);
         float wet = pow(clamp(dot(nv, halfV), 0.0, 1.0), 22.0);
-        float lampSpec = pow(clamp(dot(n, normalize(ldir + normalize(uLampPos - vWorldPos))), 0.0, 1.0), 18.0) * lampHit;
+        float lampSpec = pow(clamp(dot(n, normalize(ldir + vd)), 0.0, 1.0), 18.0) * lampHit;
         vec3 col = base * light;
         col += vec3(0.46, 0.30, 0.14) * (wet * 0.42 + lampSpec * 0.35) * smoothstep(0.2, 0.75, vTint.r);
         col += vec3(0.42, 0.33, 0.28) * rim * (0.18 + uAlert * 0.26);
@@ -545,7 +603,7 @@ export class OverwatcherEye {
     dt: number,
     elapsed: number,
     playerPos: THREE.Vector3,
-    opts: { maxDetectDist?: number; canDetect?: boolean } = {}
+    opts: { maxDetectDist?: number; canDetect?: boolean; colliders?: BoxCollider[] } = {}
   ): boolean {
     const maxDist = opts.maxDetectDist ?? 13.5;
     const canDetect = (opts.canDetect ?? true) && !this.blinded;
@@ -595,16 +653,16 @@ export class OverwatcherEye {
 
     this.coneMesh.visible = true;
 
-    // Hover along patrol route
+    // Hover along patrol route (zero allocations)
     if (this.waypoints.length > 1) {
       const target = this.waypoints[this.wpIdx];
-      const delta = target.clone().sub(this.group.position);
-      const d = delta.length();
+      _cmV1.subVectors(target, this.group.position);
+      const d = _cmV1.length();
       const moveSpeed = this.alert > 0.3 ? this.speed * 0.32 : this.speed;
       if (d < 0.25) {
         this.wpIdx = (this.wpIdx + 1) % this.waypoints.length;
       } else {
-        this.group.position.addScaledVector(delta.normalize(), Math.min(d, moveSpeed * dt));
+        this.group.position.addScaledVector(_cmV1.divideScalar(d), Math.min(d, moveSpeed * dt));
       }
     }
 
@@ -616,26 +674,27 @@ export class OverwatcherEye {
     }
     this.fallbackHalo.rotation.y = this.gyroSpin;
 
-    // Check if player is inside the Eye's forward optical cone
-    const eyeWorld = new THREE.Vector3();
-    this.body.getWorldPosition(eyeWorld);
-    const toPlayer = new THREE.Vector3(playerPos.x - eyeWorld.x, playerPos.y + 1.1 - eyeWorld.y, playerPos.z - eyeWorld.z);
-    const dist = toPlayer.length();
-    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.body.quaternion).normalize();
-    const dot = dist > 0.01 ? toPlayer.clone().divideScalar(dist).dot(fwd) : 0;
+    // Check if player is inside the Eye's forward optical cone AND unobstructed by walls!
+    this.body.getWorldPosition(_cmV1);
+    _cmV2.set(playerPos.x - _cmV1.x, playerPos.y + 1.1 - _cmV1.y, playerPos.z - _cmV1.z);
+    const dist = _cmV2.length();
+    _cmV3.set(0, 0, 1).applyQuaternion(this.body.quaternion).normalize();
+    const dot = dist > 0.01 ? (_cmV2.x * _cmV3.x + _cmV2.y * _cmV3.y + _cmV2.z * _cmV3.z) / dist : 0;
 
-    const inBeam = canDetect && dist < maxDist && dot > 0.66;
+    _cmV4.set(playerPos.x, playerPos.y + 1.1, playerPos.z);
+    const blocked = canDetect && dist < maxDist && dot > 0.66 && segmentBlockedByColliders(_cmV1, _cmV4, opts.colliders);
+    const inBeam = canDetect && dist < maxDist && dot > 0.66 && !blocked;
     const wasDetected = this.detectedPlayer;
 
     if (inBeam) {
       this.alert = Math.min(1, this.alert + dt * 1.55);
-      const wantYaw = Math.atan2(toPlayer.x, toPlayer.z);
+      const wantYaw = Math.atan2(_cmV2.x, _cmV2.z);
       let diff = wantYaw - this.lookYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       this.lookYaw += diff * Math.min(1, dt * 7.2);
-      const horiz = Math.max(0.5, Math.hypot(toPlayer.x, toPlayer.z));
-      const wantPitch = THREE.MathUtils.clamp(-Math.atan2(toPlayer.y, horiz), -0.1, 0.85);
+      const horiz = Math.max(0.5, Math.hypot(_cmV2.x, _cmV2.z));
+      const wantPitch = THREE.MathUtils.clamp(-Math.atan2(_cmV2.y, horiz), -0.1, 0.85);
       this.lookPitch = THREE.MathUtils.lerp(this.lookPitch, wantPitch, Math.min(1, dt * 6.5));
     } else {
       this.alert = Math.max(0, this.alert - dt * 0.6);
@@ -673,21 +732,21 @@ export class OverwatcherEye {
       pc.node.rotation.z = pc.restRot.z + Math.cos(elapsed * 4.1 + i) * 0.05;
     }
 
-    // Shift bloodshot optical dome & spotlight from solemn gold to burning crimson!
-    const c = new THREE.Color(0xffd27a).lerp(new THREE.Color(0xff2014), this.alert);
+    // Shift bloodshot optical dome & spotlight from solemn gold to burning crimson (zero alloc!)
+    _cmTint.copy(_cmGold).lerp(_cmCrimson, this.alert);
     if (this.lensMat) {
-      this.lensMat.emissive.copy(c);
+      this.lensMat.emissive.copy(_cmTint);
       this.lensMat.emissiveIntensity = 1.15 + this.alert * 1.45 + Math.sin(elapsed * 14) * 0.15 * this.alert;
     }
     if (this.lensNode) {
       const pulse = 1.0 + this.alert * 0.10 + Math.sin(elapsed * 10) * 0.03 * this.alert;
       this.lensNode.scale.set(pulse, 0.54 * pulse, pulse);
     }
-    this.fallbackIrisMat.color.copy(c);
+    this.fallbackIrisMat.color.copy(_cmTint);
     this.fallbackIrisMesh.scale.setScalar(1.0 + this.alert * 0.22);
-    this.coneMat.uniforms.uColor.value.copy(c);
+    this.coneMat.uniforms.uColor.value.copy(_cmTint);
     this.coneMat.uniforms.uOpacity.value = 0.14 + this.alert * 0.16;
-    this.spotLight.color.copy(c);
+    this.spotLight.color.copy(_cmTint);
     this.spotLight.intensity = 3.0 + this.alert * 4.2;
 
     this.detectedPlayer = this.alert > 0.76;
@@ -1162,7 +1221,7 @@ export class SeepMass {
 
     let proximity = 0;
     let dist = 99;
-    const wp = new THREE.Vector3();
+    const wp = _cmV1;
     if (targetPos) {
       this.group.getWorldPosition(wp);
       dist = Math.hypot(targetPos.x - wp.x, targetPos.z - wp.z);
@@ -1197,8 +1256,13 @@ export class SeepMass {
 
     this.glowLight.intensity = 0.55 + newPulse * 1.15 + newSnare * (1.4 + Math.sin(elapsed * 8.5) * 0.55);
 
-    // Animate all 5 sculpted crooked arms lunging & clawing hungrily toward the player!
-    const localTarget = targetPos ? this.faceWrap.worldToLocal(targetPos.clone()) : null;
+    // Animate all 5 sculpted crooked arms lunging & clawing hungrily toward the player (zero alloc)!
+    let hasLocal = false;
+    if (targetPos) {
+      _cmV2.copy(targetPos);
+      this.faceWrap.worldToLocal(_cmV2);
+      hasLocal = true;
+    }
     for (const a of this.glbArms) {
       a.reach = THREE.MathUtils.lerp(a.reach, this.recoilTimer > 0 ? -0.35 : proximity + (this.grabbing ? 0.35 : 0), Math.min(1, dt * 4.2));
       const frantic = this.grabbing ? 2.1 : 1.0;
@@ -1207,10 +1271,9 @@ export class SeepMass {
       let leanX = w * (0.22 + Math.max(0, a.reach) * 0.34);
       let leanZ = w2 * (0.20 + Math.max(0, a.reach) * 0.28);
 
-      // Bias arms to lean directly toward the player's boots/ankles when nearby!
-      if (localTarget && a.reach > 0.1) {
-        const toX = THREE.MathUtils.clamp(localTarget.x - a.node.position.x, -1.2, 1.2);
-        const toZ = THREE.MathUtils.clamp(localTarget.z - a.node.position.z, -1.2, 1.2);
+      if (hasLocal && a.reach > 0.1) {
+        const toX = THREE.MathUtils.clamp(_cmV2.x - a.node.position.x, -1.2, 1.2);
+        const toZ = THREE.MathUtils.clamp(_cmV2.z - a.node.position.z, -1.2, 1.2);
         leanX += toZ * 0.28 * a.reach;
         leanZ -= toX * 0.28 * a.reach;
       }
@@ -1390,15 +1453,13 @@ export class HollowMilitia {
     const dz = playerPos.z - p.z;
     const dist = Math.hypot(dx, dz);
 
-    // Check if the player is staring straight at the Hollow Militia (Weeping-Angel dread!)
+    // Check if the player is staring straight at the Hollow Militia (zero allocation!)
     let playerStaring = false;
     if (opts.camera && dist < 30) {
-      const camPos = new THREE.Vector3();
-      const camDir = new THREE.Vector3();
-      opts.camera.getWorldPosition(camPos);
-      opts.camera.getWorldDirection(camDir);
-      const toMilitia = new THREE.Vector3(p.x - camPos.x, p.y + 1.45 - camPos.y, p.z - camPos.z).normalize();
-      playerStaring = camDir.dot(toMilitia) > 0.66;
+      opts.camera.getWorldPosition(_cmV1);
+      opts.camera.getWorldDirection(_cmV2);
+      _cmV3.set(p.x - _cmV1.x, p.y + 1.45 - _cmV1.y, p.z - _cmV1.z).normalize();
+      playerStaring = _cmV2.dot(_cmV3) > 0.66;
     }
 
     const eyeSpotted = (opts.eyeAlert ?? 0) > 0.58;
@@ -1420,7 +1481,7 @@ export class HollowMilitia {
     this.group.rotation.y += diff * Math.min(1, dt * turnRate);
 
     // Track live lance tip & censer positions for lights + 3D electric arcs
-    const tipWorld = new THREE.Vector3(-0.40, 2.38, 0.36);
+    const tipWorld = _cmV4.set(-0.40, 2.38, 0.36);
     if (this.arcCoreNode) {
       this.arcCoreNode.getWorldPosition(tipWorld);
       this.group.worldToLocal(tipWorld);
@@ -1505,7 +1566,8 @@ export class HollowMilitia {
     // Update visible 3D jagged lightning bolt striking toward the player during shockFlash!
     this.shockBolt.visible = this.shockFlash > 0;
     if (this.shockBolt.visible) {
-      const targetLocal = this.group.worldToLocal(playerPos.clone().add(new THREE.Vector3(0, 1.25, 0)));
+      _cmV1.set(playerPos.x, playerPos.y + 1.25, playerPos.z);
+      const targetLocal = this.group.worldToLocal(_cmV1);
       const sAttr = this.shockBolt.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let i = 0; i < sAttr.count; i++) {
         const f = i / (sAttr.count - 1);

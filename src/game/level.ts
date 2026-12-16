@@ -66,7 +66,10 @@ export abstract class LevelWorld {
   /** Keep the ambient director out of the way. */
   public hush = true;
   public outdoors = false;
-  public grade: [number, number, number] = [0, 0, 0];
+  /** Per-world post grading: [blue, green, violet, yellow?, red?] */
+  public grade: [number, number, number, number?, number?] = [0, 0, 0, 0, 0];
+  /** Green-brown Tears ichor vignette intensity (0..1). */
+  public ichor = 0;
   protected elapsed = 0;
 
   constructor(protected host: LevelHost) {}
@@ -165,6 +168,8 @@ export function slab(
   }
   const m = new THREE.Mesh(g, mat);
   m.position.set(cx, cy, cz);
+  m.receiveShadow = true;
+  m.castShadow = sy > 0.55 && Math.min(sx, sz) < 6.0;
   return m;
 }
 

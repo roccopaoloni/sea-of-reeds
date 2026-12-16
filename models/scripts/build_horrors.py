@@ -35,6 +35,7 @@ from ps1_kit import (
     make_collection,
     make_ps1_material,
     _hash_noise,
+    quantize_ps1,
     export_collection_glb,
 )
 from sdf_sculpt import Field
@@ -72,51 +73,55 @@ def _periodic_noise(w, h, seed, freq):
     return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy
 
 
-def tex_tallow_skin(w=256, h=256, seed=9311):
-    """Drowned corpse parchment: seamless sickly tallow with fine capillary webs, pores & livor mortis."""
+def tex_tallow_skin(w=64, h=64, seed=9311):
+    """Chunky PS1 drowned-corpse parchment (64x64): cohesive grimy mottling, bruised veins & Bayer dithering."""
     n1 = (
-        _periodic_noise(w, h, seed, 4) * 0.45
-        + _periodic_noise(w, h, seed + 1, 10) * 0.30
-        + _periodic_noise(w, h, seed + 2, 24) * 0.15
-        + _periodic_noise(w, h, seed + 3, 64) * 0.10
+        _periodic_noise(w, h, seed, 4) * 0.48
+        + _periodic_noise(w, h, seed + 1, 9) * 0.34
+        + _periodic_noise(w, h, seed + 2, 18) * 0.14
+        + _hash_noise(w, h, seed + 3, 2) * 0.04
     )
-    # Subtle corpse mottling (cold grey-violet livor mortis, never loud pink triangles)
-    mottle = np.clip((_periodic_noise(w, h, seed + 17, 6) - 0.54) * 2.2, 0, 1)
-    # Delicate branching dark venous capillaries (ridge noise)
-    v1 = np.abs(_periodic_noise(w, h, seed + 31, 8) - 0.5)
-    v2 = np.abs(_periodic_noise(w, h, seed + 32, 18) - 0.5)
-    vein = np.clip(1.0 - (v1 * 0.72 + v2 * 0.36) * 19.0, 0, 1) ** 1.6
-    # Fine hair-thin secondary capillaries
-    cap = np.clip(1.0 - np.abs(_periodic_noise(w, h, seed + 35, 32) - 0.5) * 24.0, 0, 1) * 0.5
-    # Fine skin grain & sunken pores
-    pore = (_periodic_noise(w, h, seed + 40, 96) > 0.88).astype(np.float32) * 0.14
-    # Cold waxen drowned-flesh palette
+    # Cohesive corpse mottling & patchy livor bruising (2-6px blotches, no confetti noise)
+    mottle = np.clip((_periodic_noise(w, h, seed + 17, 5) - 0.50) * 2.4, 0, 1)
+    # Dark venous cracks that read cleanly at low PS1 texel resolution
+    v1 = np.abs(_periodic_noise(w, h, seed + 31, 6) - 0.5)
+    v2 = np.abs(_periodic_noise(w, h, seed + 32, 12) - 0.5)
+    vein = np.clip(1.0 - (v1 * 0.72 + v2 * 0.36) * 14.5, 0, 1) ** 1.5
+    # Subtle sunken pores & damp vertical grime streaks
+    pore = (_hash_noise(w, h, seed + 40, 1) > 0.89).astype(np.float32) * 0.10
+    streak = _periodic_noise(w, h, seed + 45, 7)
+    streak = np.clip((streak - 0.58) * 2.6, 0, 1) * 0.22
+    # Muted weathered drowned-tallow palette (matches matte PS1 horror direction)
+    tone = 0.52 + (n1 - 0.5) * 0.28
     base = np.stack([
-        0.58 + (n1 - 0.5) * 0.24,
-        0.55 + (n1 - 0.5) * 0.23,
-        0.46 + (n1 - 0.5) * 0.20,
+        tone * 1.02,
+        tone * 0.96,
+        tone * 0.84,
     ], -1)
-    base = base * (1.0 - mottle[..., None] * np.array([0.22, 0.28, 0.20]))
-    base = base * (1.0 - (vein + cap)[..., None] * np.array([0.46, 0.36, 0.26]))
+    base = base * (1.0 - mottle[..., None] * np.array([0.22, 0.26, 0.22]))
+    base = base * (1.0 - vein[..., None] * np.array([0.46, 0.40, 0.34]))
+    base = base * (1.0 - streak[..., None] * np.array([0.34, 0.38, 0.38]))
     base = base * (1.0 - pore[..., None])
-    return np.dstack([np.clip(base, 0.02, 1), np.ones((h, w))]).astype(np.float32)
+    rgba = np.dstack([np.clip(base, 0.02, 1), np.ones((h, w))]).astype(np.float32)
+    return quantize_ps1(rgba, levels=16)
 
 
-def tex_dark_viscera(w=128, h=128, seed=9322):
-    """Necrotic coagulated black-crimson ichor and slick wet tissue."""
+def tex_dark_viscera(w=64, h=64, seed=9322):
+    """Chunky PS1 coagulated black-crimson ichor & matted tissue (64x64)."""
     n = (
-        _periodic_noise(w, h, seed, 6) * 0.50
-        + _periodic_noise(w, h, seed + 1, 16) * 0.32
-        + _periodic_noise(w, h, seed + 2, 40) * 0.18
+        _periodic_noise(w, h, seed, 5) * 0.48
+        + _periodic_noise(w, h, seed + 1, 12) * 0.32
+        + _hash_noise(w, h, seed + 2, 1) * 0.20
     )
-    rib = np.clip(1.0 - np.abs(_periodic_noise(w, h, seed + 9, 12) - 0.5) * 16.0, 0, 1)
-    hi = np.clip((n - 0.58) * 3.8, 0, 1)
+    rib = np.clip(1.0 - np.abs(_periodic_noise(w, h, seed + 9, 8) - 0.5) * 12.0, 0, 1)
+    hi = np.clip((n - 0.54) * 3.6, 0, 1)
     rgb = np.stack([
-        0.10 + hi * 0.24 + rib * 0.08,
-        0.032 + hi * 0.065 + rib * 0.02,
-        0.025 + hi * 0.035 + rib * 0.015,
+        0.10 + hi * 0.22 + rib * 0.08,
+        0.032 + hi * 0.060 + rib * 0.02,
+        0.024 + hi * 0.032 + rib * 0.015,
     ], -1)
-    return np.dstack([np.clip(rgb, 0.01, 1), np.ones((h, w))]).astype(np.float32)
+    rgba = np.dstack([np.clip(rgb, 0.01, 1), np.ones((h, w))]).astype(np.float32)
+    return quantize_ps1(rgba, levels=12)
 
 
 # ---------------------------------------------------------------------------
@@ -427,10 +432,10 @@ def build_giant(mats, col):
         return base
 
     f.to_object(
-        'Giant_Torso', 9600, skin, col,
-        uv_scale=0.14, uv_mode='cylindrical_z',
-        tint=torso_tint, ao_dist=0.70, ao_strength=1.15,
-        cavity_boost=0.32, dark_strength=0.95,
+        'Giant_Torso', 2150, skin, col,
+        uv_scale=0.16, uv_mode='box',
+        tint=torso_tint, ao_dist=0.70, ao_strength=1.18,
+        cavity_boost=0.34, dark_strength=0.96,
     )
 
     # =========================================================================
@@ -466,10 +471,10 @@ def build_giant(mats, col):
     f.noise(0.05, 3.2, seed=27)
 
     f.to_object(
-        'Giant_Neck', 1500, skin, col,
-        loc=neck_loc, uv_scale=0.22, uv_mode='cylindrical_z',
+        'Giant_Neck', 180, skin, col,
+        loc=neck_loc, uv_scale=0.20, uv_mode='box',
         tint=_skin_tint(-1.5, 3.2, bruise_z=(0.8, 1.4)),
-        ao_dist=0.38, ao_strength=1.12, cavity_boost=0.28, dark_strength=0.88,
+        ao_dist=0.38, ao_strength=1.14, cavity_boost=0.30, dark_strength=0.90,
     )
 
     # =========================================================================
@@ -570,10 +575,10 @@ def build_giant(mats, col):
         return np.clip(base, 0, 1)
 
     f.to_object(
-        'Giant_Head', 4600, skin, col,
-        loc=head_loc, uv_scale=0.26, uv_mode='cylindrical_z',
-        tint=head_tint, ao_dist=0.34, ao_strength=1.20,
-        cavity_boost=0.36, dark_strength=0.98,
+        'Giant_Head', 960, skin, col,
+        loc=head_loc, uv_scale=0.22, uv_mode='box',
+        tint=head_tint, ao_dist=0.34, ao_strength=1.22,
+        cavity_boost=0.38, dark_strength=0.98,
     )
 
     # =========================================================================
@@ -612,10 +617,10 @@ def build_giant(mats, col):
         f.press_face((s * 0.72, 2.45, 0.42), (s * 1.0, 0.12, 0.42), 1.15, k=0.25, scream=1.3, roll=1.15 * s, relief=0.82)
         f.noise(0.072, 2.6, seed=51 + s)
         f.to_object(
-            f'Giant_Arm{tag}_Upper', 1200, skin, col,
-            loc=(s * 6.1, 0.90, sh_z), uv_scale=0.18, uv_mode='cylindrical_y',
-            tint=_skin_tint(-3.8, 1.2), ao_dist=0.45, ao_strength=1.12,
-            cavity_boost=0.30, dark_strength=0.92,
+            f'Giant_Arm{tag}_Upper', 210, skin, col,
+            loc=(s * 6.1, 0.90, sh_z), uv_scale=0.18, uv_mode='box',
+            tint=_skin_tint(-3.8, 1.2), ao_dist=0.45, ao_strength=1.14,
+            cavity_boost=0.32, dark_strength=0.92,
         )
 
         # --- Forearm: split dual radius/ulna bones, gaunt tendons, trapped face & hand ---
@@ -645,10 +650,10 @@ def build_giant(mats, col):
         f.press_face((s * -0.45, 4.95, -0.82), (s * -0.92, 0.18, 0.55), 1.10, k=0.22, scream=1.20, roll=-1.05 * s, relief=0.90)
         f.noise(0.062, 2.8, seed=61 + s)
         f.to_object(
-            f'Giant_Arm{tag}_Fore', 1100, skin, col,
-            loc=(s * 6.3, 9.20, el_z), uv_scale=0.18, uv_mode='cylindrical_y',
-            tint=_skin_tint(-4.2, 1.0, stain=0.40), ao_dist=0.40, ao_strength=1.14,
-            cavity_boost=0.30, dark_strength=0.92,
+            f'Giant_Arm{tag}_Fore', 200, skin, col,
+            loc=(s * 6.3, 9.20, el_z), uv_scale=0.18, uv_mode='box',
+            tint=_skin_tint(-4.2, 1.0, stain=0.40), ao_dist=0.40, ao_strength=1.16,
+            cavity_boost=0.32, dark_strength=0.92,
         )
 
         # --- Skeletal Palm (pivoted at wrist) ---
@@ -669,9 +674,9 @@ def build_giant(mats, col):
         f.press_face((s * 0.05, 1.35, 0.06), (0.0, 0.25, 1.0), 1.18, k=0.22, scream=1.35, roll=0.25 * s, relief=0.72)
         f.noise(0.042, 3.6, seed=71 + s)
         f.to_object(
-            f'Giant_Arm{tag}_Hand', 950, skin, col,
-            loc=(s * 6.3, 18.70, wr_z), uv_scale=0.22, uv_mode='cylindrical_y',
-            tint=_skin_tint(-2.2, 0.8, stain=0.58), ao_dist=0.32, ao_strength=1.15,
+            f'Giant_Arm{tag}_Hand', 160, skin, col,
+            loc=(s * 6.3, 18.70, wr_z), uv_scale=0.22, uv_mode='box',
+            tint=_skin_tint(-2.2, 0.8, stain=0.58), ao_dist=0.32, ao_strength=1.18,
             cavity_boost=0.34, dark_strength=0.92,
         )
 
@@ -713,10 +718,10 @@ def build_giant(mats, col):
             return base * (1.0 - tip * 0.78) + np.array([0.09, 0.028, 0.022]) * (tip * 0.78)
 
         f.to_object(
-            f'Giant_Arm{tag}_Fingers', 1350, skin, col,
-            loc=(s * 6.3, 21.50, kn_z), uv_scale=0.25, uv_mode='cylindrical_y',
-            tint=finger_tint, ao_dist=0.26, ao_strength=1.18,
-            cavity_boost=0.32, dark_strength=0.85,
+            f'Giant_Arm{tag}_Fingers', 290, skin, col,
+            loc=(s * 6.3, 21.50, kn_z), uv_scale=0.24, uv_mode='box',
+            tint=finger_tint, ao_dist=0.26, ao_strength=1.20,
+            cavity_boost=0.34, dark_strength=0.88,
         )
 
         # --- Articulated Double Thumbs (1 long opposable inward + 1 grotesque vestigial outer claw) ---
@@ -741,10 +746,10 @@ def build_giant(mats, col):
         f.add(f.chain(t_out, [0.36, 0.26, 0.18, 0.065], 0.08), 0.16)
         f.noise(0.032, 4.4, seed=91 + s)
         f.to_object(
-            f'Giant_Arm{tag}_Thumb', 520, skin, col,
-            loc=(s * 5.25, 19.65, wr_z - 0.35), uv_scale=0.26, uv_mode='cylindrical_y',
-            tint=_skin_tint(-2.8, 0.5, stain=0.85), ao_dist=0.25, ao_strength=1.15,
-            cavity_boost=0.30,
+            f'Giant_Arm{tag}_Thumb', 110, skin, col,
+            loc=(s * 5.25, 19.65, wr_z - 0.35), uv_scale=0.24, uv_mode='box',
+            tint=_skin_tint(-2.8, 0.5, stain=0.85), ao_dist=0.25, ao_strength=1.16,
+            cavity_boost=0.32,
         )
 
     # =========================================================================
@@ -802,9 +807,9 @@ def build_giant(mats, col):
         return dark * (1.0 - pale) + bone * pale
 
     f.to_object(
-        'Giant_Viscera', 2100, visc, col,
-        loc=visc_loc, uv_scale=0.28, uv_mode='cylindrical_y',
-        tint=visc_tint, ao_dist=0.42, ao_strength=1.15, cavity_boost=0.28,
+        'Giant_Viscera', 360, visc, col,
+        loc=visc_loc, uv_scale=0.26, uv_mode='box',
+        tint=visc_tint, ao_dist=0.42, ao_strength=1.16, cavity_boost=0.30,
     )
 
 
@@ -862,8 +867,8 @@ def main():
         os.makedirs(d, exist_ok=True)
     reset_scene()
     mats = {
-        'skin': make_ps1_material('Horror_UncleanSkin', tex_tallow_skin(), roughness=0.62, use_vcol=True),
-        'viscera': make_ps1_material('Horror_Viscera', tex_dark_viscera(), roughness=0.18, metallic=0.05, use_vcol=True),
+        'skin': make_ps1_material('Horror_UncleanSkin', tex_tallow_skin(), roughness=0.94, use_vcol=True),
+        'viscera': make_ps1_material('Horror_Viscera', tex_dark_viscera(), roughness=0.58, metallic=0.0, use_vcol=True),
         'watcher': make_ps1_material('Horror_Watcher', np.ones((8, 8, 4), np.float32), roughness=0.9, use_vcol=True),
     }
 

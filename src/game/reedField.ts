@@ -158,6 +158,11 @@ export class ReedField {
           vWorld = wp.xyz;
           vec4 mv = viewMatrix * wp;
           vDist = -mv.z;
+          // Early vertex-level frustum/fog culling: collapse out-of-range reeds so zero fragments run!
+          if (vDist > 74.0 || vDist < -2.5) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
           gl_Position = projectionMatrix * mv;
           ${PS1_SNAP_GLSL}
         }

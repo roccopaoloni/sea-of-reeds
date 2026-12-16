@@ -15,6 +15,8 @@ export interface GameSettings {
   scanlines: boolean;
   vignette: boolean;
   analogEffects: boolean;
+  flashlightShadows: boolean;
+  potatoMode: boolean;
   fov: number;
   mouseSensitivity: number;
   invertY: boolean;
@@ -38,12 +40,52 @@ export const DEFAULT_SETTINGS: GameSettings = {
   scanlines: true,
   vignette: true,
   analogEffects: true,
+  flashlightShadows: true,
+  potatoMode: false,
   fov: 64,
   mouseSensitivity: 1.0,
   invertY: false,
   headBob: true,
   subtitles: true,
 };
+
+function clampNum(v: unknown, fallback: number, min: number, max: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return Math.min(max, Math.max(min, v));
+}
+
+function asBool(v: unknown, fallback: boolean): boolean {
+  return typeof v === 'boolean' ? v : fallback;
+}
+
+function asResolution(v: unknown, fallback: ResolutionPreset): ResolutionPreset {
+  return v === 240 || v === 270 || v === 360 || v === 0 ? v : fallback;
+}
+
+function sanitizeSettings(raw: Record<string, unknown>): GameSettings {
+  return {
+    masterVolume: clampNum(raw.masterVolume, DEFAULT_SETTINGS.masterVolume, 0, 1),
+    sfxVolume: clampNum(raw.sfxVolume, DEFAULT_SETTINGS.sfxVolume, 0, 1),
+    ambienceVolume: clampNum(raw.ambienceVolume, DEFAULT_SETTINGS.ambienceVolume, 0, 1),
+    musicVolume: clampNum(raw.musicVolume, DEFAULT_SETTINGS.musicVolume, 0, 1),
+    voiceVolume: clampNum(raw.voiceVolume, DEFAULT_SETTINGS.voiceVolume, 0, 1),
+    voiceMode: raw.voiceMode === 'open' || raw.voiceMode === 'ptt' ? raw.voiceMode : DEFAULT_SETTINGS.voiceMode,
+    micMuted: asBool(raw.micMuted, DEFAULT_SETTINGS.micMuted),
+    radioVoice: asBool(raw.radioVoice, DEFAULT_SETTINGS.radioVoice),
+    ps1Enabled: asBool(raw.ps1Enabled, DEFAULT_SETTINGS.ps1Enabled),
+    resolutionHeight: asResolution(raw.resolutionHeight, DEFAULT_SETTINGS.resolutionHeight),
+    scanlines: asBool(raw.scanlines, DEFAULT_SETTINGS.scanlines),
+    vignette: asBool(raw.vignette, DEFAULT_SETTINGS.vignette),
+    analogEffects: asBool(raw.analogEffects, DEFAULT_SETTINGS.analogEffects),
+    flashlightShadows: asBool(raw.flashlightShadows, DEFAULT_SETTINGS.flashlightShadows),
+    potatoMode: asBool(raw.potatoMode, DEFAULT_SETTINGS.potatoMode),
+    fov: clampNum(raw.fov, DEFAULT_SETTINGS.fov, 50, 95),
+    mouseSensitivity: clampNum(raw.mouseSensitivity, DEFAULT_SETTINGS.mouseSensitivity, 0.2, 3.0),
+    invertY: asBool(raw.invertY, DEFAULT_SETTINGS.invertY),
+    headBob: asBool(raw.headBob, DEFAULT_SETTINGS.headBob),
+    subtitles: asBool(raw.subtitles, DEFAULT_SETTINGS.subtitles),
+  };
+}
 
 type Listener = (settings: GameSettings) => void;
 
@@ -59,7 +101,9 @@ class SettingsManager {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return { ...DEFAULT_SETTINGS };
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_SETTINGS };
+      return sanitizeSettings(parsed as Record<string, unknown>);
     } catch {
       return { ...DEFAULT_SETTINGS };
     }
@@ -78,7 +122,7 @@ class SettingsManager {
   }
 
   update(patch: Partial<GameSettings>): void {
-    this.settings = { ...this.settings, ...patch };
+    this.settings = sanitizeSettings({ ...this.settings, ...patch } as Record<string, unknown>);
     this.save();
     for (const fn of this.listeners) fn(this.settings);
   }

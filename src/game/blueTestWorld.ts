@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ReedField } from './reedField';
-import { ps1ifyStatic } from '../engine/ps1Materials';
+import { PS1_SNAP_GLSL, ps1ifyStatic } from '../engine/ps1Materials';
+import { batchStatic } from '../engine/batchStatic';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { BlueActionType, BlueWorldSnapshot, GiantSyncEvent } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
@@ -144,8 +145,12 @@ export class BlueTestWorld {
   private sun: THREE.DirectionalLight;
   private skyDome: THREE.Mesh;
   private grassMat: THREE.ShaderMaterial | null = null;
+  private grassInst: THREE.InstancedMesh | null = null;
   private reeds!: ReedField;
   private reedFlatten = 0;
+  private readonly _bgScratch = new THREE.Color();
+  public playerSlowFactor = 1.0;
+  private watchersCreepCooldown = 0;
 
   // Fine underground dust motes
   private dustPoints: THREE.Points | null = null;
@@ -275,6 +280,7 @@ export class BlueTestWorld {
     this.buildAtmosphericDust();
     this.setupInteractables();
     ps1ifyStatic(this.scene);
+    batchStatic(this.scene, this);
   }
 
   public isCorridorLightsDeadOrSilenced(): boolean {
@@ -773,7 +779,12 @@ export class BlueTestWorld {
           vShade = 0.56 + 0.44 * uv.y;
           vec4 mv = viewMatrix * worldPos;
           vFogDepth = -mv.z;
+          if (vFogDepth > 76.0 || vFogDepth < -2.0) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
           gl_Position = projectionMatrix * mv;
+          ${PS1_SNAP_GLSL}
         }
       `,
       fragmentShader: `
@@ -795,9 +806,9 @@ export class BlueTestWorld {
       `,
     });
 
-    // The sea of reeds itself: head-high on both sides of the cable from the mirror to the dead ground at the hole
+    // Potato-optimized sea of reeds: 5,200 lush clumps with vertex-level fog culling
     this.reeds = new ReedField({
-      count: 15000,
+      count: 5200,
       minX: -46,
       maxX: 46,
       minZ: BLUE_HOLE_Z + 10,
@@ -807,9 +818,8 @@ export class BlueTestWorld {
       fogColor: this.surfaceFogColor,
       fogDensity: 0.026,
       density: (x, z) => {
-        const start = THREE.MathUtils.smoothstep(-z, 5, 17) ;
+        const start = THREE.MathUtils.smoothstep(-z, 5, 17);
         const end = 1 - THREE.MathUtils.smoothstep(-z, 80, 93);
-        // The track breathes: it pinches to shoulder width in two places
         const pinch = Math.exp(-((z + 34) ** 2) / 90) + Math.exp(-((z + 68) ** 2) / 70);
         const half = 1.55 - pinch * 0.55 + Math.sin(z * 0.21) * 0.18;
         const side = THREE.MathUtils.smoothstep(Math.abs(x), half, half + 0.9);
@@ -819,9 +829,11 @@ export class BlueTestWorld {
     });
     this.scene.add(this.reeds.mesh);
 
-    const count = 32000;
+    // 7,500 potato-friendly grass tufts (down from 32,000!) + hidden completely underground
+    const count = 7500;
     const inst = new THREE.InstancedMesh(tuftGeo, this.grassMat, count);
     inst.frustumCulled = false;
+    this.grassInst = inst;
     const dummy = new THREE.Object3D();
     let placed = 0;
     let seed = 9301;
@@ -2390,15 +2402,22 @@ export class BlueTestWorld {
       d.mesh.position.addScaledVector(d.vel, dt);
       if (d.life <= 0) {
         this.scene.remove(d.mesh);
+        d.mesh.geometry.dispose();
+        (d.mesh.material as THREE.Material).dispose();
         this.giantIchorDrops.splice(i, 1);
       }
     }
+    this.playerSlowFactor = 1.0;
+    let seepDread = 0;
     if (this.dustPoints && this.dustBasePositions) {
       const isUnder = playerPos.y < -15;
       this.dustPoints.visible = isUnder;
       if (isUnder) {
-        if (this.l3Seep) this.l3Seep.update(dt, elapsed, playerPos);
-        // Fixed world-space drifting dust motes (NEVER follow camera/player!)
+        if (this.l3Seep) {
+          const sRes = this.l3Seep.update(dt, elapsed, playerPos);
+          if (sRes.grabbing) this.playerSlowFactor = Math.min(this.playerSlowFactor, sRes.slowFactor);
+          if (sRes.proximity > 0.2) seepDread = Math.max(seepDread, sRes.proximity * 0.55);
+        }
         const pAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pAttr.array as Float32Array;
         for (let i = 0; i < arr.length; i += 3) {
@@ -2428,18 +2447,18 @@ export class BlueTestWorld {
       }
     }
 
-    // Atmosphere depth transition
+    // Atmosphere depth transition (zero Color allocation!)
     const depthT = THREE.MathUtils.clamp((-1.0 - playerPos.y) / 14.0, 0, 1);
-    const bg = this.surfaceFogColor.clone().lerp(this.bunkerFogColor, depthT);
+    const bg = this._bgScratch.copy(this.surfaceFogColor).lerp(this.bunkerFogColor, depthT);
     (this.scene.background as THREE.Color).copy(bg);
     this.fog.color.copy(bg);
-    // Way out: you cannot see past the reeds. Way back: you can see everything.
     const surfaceFog = this.returnPhaseActive ? 0.0112 : 0.024;
     this.fog.density = THREE.MathUtils.lerp(surfaceFog, 0.056, depthT);
     this.reedFlatten = THREE.MathUtils.lerp(this.reedFlatten, this.returnPhaseActive ? 1 : 0, this.returnPhaseActive && playerPos.y < -20 ? 1 : dt * 0.8);
     this.reeds.flatten = this.reedFlatten;
     this.reeds.update(elapsed, this.surfaceFogColor, surfaceFog);
     this.reeds.mesh.visible = depthT < 0.95;
+    if (this.grassInst) this.grassInst.visible = depthT < 0.95;
     if (this.grassMat) this.grassMat.uniforms.uFogDensity.value = surfaceFog;
     this.hemi.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 0.95 : 0.8, 0.04, depthT);
     this.sun.intensity = THREE.MathUtils.lerp(this.returnPhaseActive ? 0.95 : 0.7, 0.0, depthT);
@@ -2697,9 +2716,11 @@ export class BlueTestWorld {
       this.angledEastCable.position.set(0, 0, 0);
     }
 
-    // 37 Watchers: subtle weeping-angel advance when player looks away
-    if (this.watchersRevealed && playerPos.y > -10 && camDir.z > 0.45 && this.watchersCreptCount < 2) {
+    // 37 Watchers: weeping-angel advance when player looks away (with proper 4.5s cooldown so they don't double-snap in 33ms!)
+    this.watchersCreepCooldown = Math.max(0, this.watchersCreepCooldown - dt);
+    if (this.watchersRevealed && playerPos.y > -10 && camDir.z > 0.45 && this.watchersCreptCount < 2 && this.watchersCreepCooldown <= 0) {
       this.watchersCreptCount++;
+      this.watchersCreepCooldown = 4.5;
       for (let i = 0; i < Math.min(12, this.watcherFigures.length); i++) {
         const fig = this.watcherFigures[i].group;
         fig.position.z += 5.5;
@@ -2849,6 +2870,15 @@ export class BlueTestWorld {
             this.cb.onGiantStareDropout(newDist);
           }
         }
+      } else {
+        // Fix peripheral-vision freeze exploit: glancing diagonally still slowly creeps unseen timer
+        this.giantUnseenTimer += dt * 0.48;
+        if (this.giantUnseenTimer >= 3.8) {
+          this.giantUnseenTimer = 0;
+          const newDist = this.relocateGiantCloser(target.pos, target.camDir, snapLocalFace);
+          if (newDist < 0) this.cb.onGiantSnapKill(target.id);
+          else this.cb.onGiantUnseenAdvance(newDist);
+        }
       }
       this.applyGiantPoseAndStagger(elapsed, pitchDown, giantStareDread);
     } else if (this.giantActive && this.giantKilledPlayer) {
@@ -2856,7 +2886,7 @@ export class BlueTestWorld {
     }
 
     // Continuous ambient dread level (0..1)
-    let targetDread = 0.04;
+    let targetDread = Math.max(0.04, seepDread);
     if (playerPos.y < -10) {
       targetDread = this.corridorBlackout ? 0.68 : 0.22;
       if (this.screechTriggered) targetDread = Math.max(targetDread, 0.52);

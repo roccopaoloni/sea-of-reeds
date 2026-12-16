@@ -109,19 +109,18 @@ export class InputManager {
       const absX = Math.abs(mx);
       const absY = Math.abs(my);
       if (!Number.isFinite(mx) || !Number.isFinite(my)) return;
-      if (absX > 220 || absY > 220) return;
+      if (absX > 460 || absY > 460) return;
 
-      // Reject isolated extreme jump spikes when prior movement was calm
-      if ((absX > 135 && this.lastAbsDX < 18) || (absY > 135 && this.lastAbsDY < 18)) {
+      // Reject only true Chromium pointer-warp spikes while allowing fast 180° horror flicks
+      if ((absX > 320 && this.lastAbsDX < 14) || (absY > 320 && this.lastAbsDY < 14)) {
         return;
       }
 
       this.lastAbsDX = this.lastAbsDX * 0.5 + absX * 0.5;
       this.lastAbsDY = this.lastAbsDY * 0.5 + absY * 0.5;
 
-      // Clamp per-event contribution so no OS batch glitch can snap the view
-      this.mouseDX += Math.max(-110, Math.min(110, mx));
-      this.mouseDY += Math.max(-110, Math.min(110, my));
+      this.mouseDX += Math.max(-200, Math.min(200, mx));
+      this.mouseDY += Math.max(-200, Math.min(200, my));
     });
 
     window.addEventListener('mousedown', (e) => {
@@ -149,7 +148,7 @@ export class InputManager {
       if (maybePromise && typeof maybePromise.catch === 'function') {
         maybePromise.catch(() => {
           try {
-            this.targetEl.requestPointerLock();
+            Promise.resolve(el.requestPointerLock()).catch(() => {});
           } catch {
             // ignore
           }
@@ -157,7 +156,7 @@ export class InputManager {
       }
     } catch {
       try {
-        this.targetEl.requestPointerLock();
+        Promise.resolve(this.targetEl.requestPointerLock()).catch(() => {});
       } catch {
         // ignore if user gesture missing
       }

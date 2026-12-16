@@ -14,14 +14,14 @@ interface SpaceSpec {
 }
 
 const SPACES: Record<AcousticSpace, SpaceSpec> = {
-  plains: { seconds: 2.6, decay: 5.5, lowpass: 1500, wet: 0.1, predelay: 0.09, taps: [[0.31, 0.12]] },
-  shaft: { seconds: 3.4, decay: 2.4, lowpass: 1900, wet: 0.42, predelay: 0.02, taps: [[0.05, 0.4], [0.11, 0.3], [0.19, 0.2]] },
-  concrete: { seconds: 2.8, decay: 2.6, lowpass: 3400, wet: 0.38, predelay: 0.012, taps: [[0.021, 0.5], [0.048, 0.4], [0.102, 0.28]] },
-  house: { seconds: 0.7, decay: 5, lowpass: 2400, wet: 0.2, predelay: 0.006, taps: [[0.011, 0.5], [0.019, 0.3]] },
-  tower: { seconds: 2.0, decay: 3.2, lowpass: 4200, wet: 0.26, predelay: 0.016, taps: [[0.03, 0.4], [0.07, 0.25]] },
-  chamber: { seconds: 6.5, decay: 1.7, lowpass: 2600, wet: 0.55, predelay: 0.04, taps: [[0.08, 0.35], [0.17, 0.3]] },
-  throat: { seconds: 0.5, decay: 4, lowpass: 620, wet: 0.5, predelay: 0.002, taps: [[0.007, 0.6], [0.013, 0.5]] },
-  annex: { seconds: 0.9, decay: 4.5, lowpass: 2800, wet: 0.17, predelay: 0.008, taps: [[0.014, 0.4]] },
+  plains: { seconds: 1.8, decay: 5.5, lowpass: 1500, wet: 0.1, predelay: 0.09, taps: [[0.31, 0.12]] },
+  shaft: { seconds: 2.3, decay: 2.4, lowpass: 1900, wet: 0.42, predelay: 0.02, taps: [[0.05, 0.4], [0.11, 0.3], [0.19, 0.2]] },
+  concrete: { seconds: 2.1, decay: 2.6, lowpass: 3400, wet: 0.38, predelay: 0.012, taps: [[0.021, 0.5], [0.048, 0.4], [0.102, 0.28]] },
+  house: { seconds: 0.65, decay: 5, lowpass: 2400, wet: 0.2, predelay: 0.006, taps: [[0.011, 0.5], [0.019, 0.3]] },
+  tower: { seconds: 1.6, decay: 3.2, lowpass: 4200, wet: 0.26, predelay: 0.016, taps: [[0.03, 0.4], [0.07, 0.25]] },
+  chamber: { seconds: 2.8, decay: 1.8, lowpass: 2600, wet: 0.52, predelay: 0.04, taps: [[0.08, 0.35], [0.17, 0.3], [0.29, 0.22]] },
+  throat: { seconds: 0.45, decay: 4, lowpass: 620, wet: 0.5, predelay: 0.002, taps: [[0.007, 0.6], [0.013, 0.5]] },
+  annex: { seconds: 0.8, decay: 4.5, lowpass: 2800, wet: 0.17, predelay: 0.008, taps: [[0.014, 0.4]] },
   dead: { seconds: 0.1, decay: 9, lowpass: 800, wet: 0, predelay: 0, taps: [] },
 };
 
@@ -35,10 +35,14 @@ export class HorrorAudio {
   private convB!: ConvolverNode;
   private wetA!: GainNode;
   private wetB!: GainNode;
+  private convAConnected = false;
+  private convBConnected = false;
+  private convDisconnectTimer: number | null = null;
   private useA = false;
   private space: AcousticSpace | null = null;
   private pendingSpace: AcousticSpace = 'annex';
   private irCache = new Map<AcousticSpace, AudioBuffer>();
+  private reversedCache = new Map<SoundId, AudioBuffer>();
 
   private bedLow!: GainNode;
   private bedHigh!: GainNode;
@@ -64,8 +68,6 @@ export class HorrorAudio {
     this.wetB = ctx.createGain();
     this.wetA.gain.value = 0;
     this.wetB.gain.value = 0;
-    sfx.connect(this.convA);
-    sfx.connect(this.convB);
     this.convA.connect(this.wetA);
     this.convB.connect(this.wetB);
     this.wetA.connect(master);
@@ -186,14 +188,42 @@ export class HorrorAudio {
     if (this.space === id) return;
     this.space = id;
     const ctx = this.audio.getContext()!;
+    const sfx = this.audio.getSfxBus()!;
     const now = ctx.currentTime;
     this.useA = !this.useA;
     const inc = this.useA ? this.convA : this.convB;
+    const out = this.useA ? this.convB : this.convA;
     const incW = this.useA ? this.wetA : this.wetB;
     const outW = this.useA ? this.wetB : this.wetA;
+
+    // Connect ONLY the incoming convolver (and disconnect the inactive one after fadeout to cut FFT CPU in half!)
+    if (this.useA && !this.convAConnected) {
+      sfx.connect(this.convA);
+      this.convAConnected = true;
+    } else if (!this.useA && !this.convBConnected) {
+      sfx.connect(this.convB);
+      this.convBConnected = true;
+    }
     inc.buffer = this.impulse(id);
     incW.gain.setTargetAtTime(SPACES[id].wet, now, 0.25);
-    outW.gain.setTargetAtTime(0, now, 0.35);
+    outW.gain.setTargetAtTime(0, now, 0.3);
+
+    if (this.convDisconnectTimer !== null) window.clearTimeout(this.convDisconnectTimer);
+    const disconnectA = !this.useA;
+    this.convDisconnectTimer = window.setTimeout(() => {
+      this.convDisconnectTimer = null;
+      try {
+        if (disconnectA && this.convAConnected && !this.useA) {
+          sfx.disconnect(out);
+          this.convAConnected = false;
+        } else if (!disconnectA && this.convBConnected && this.useA) {
+          sfx.disconnect(out);
+          this.convBConnected = false;
+        }
+      } catch {
+        // ignore if already disconnected
+      }
+    }, 1400);
   }
 
   /** Drop every bed and loop to nothing for `sec`. Silence is the loudest thing this engine can do. */
@@ -215,7 +245,7 @@ export class HorrorAudio {
     this.bedAir.gain.setTargetAtTime(ducked * breathing * 0.5, now, 0.5);
   }
 
-  private out(gain: number, pos?: THREE.Vector3, pan = 0): GainNode | null {
+  private out(gain: number, pos?: THREE.Vector3, pan = 0, intimate = false): GainNode | null {
     if (!this.init()) return null;
     const ctx = this.audio.getContext()!;
     const sfx = this.audio.getSfxBus()!;
@@ -223,7 +253,8 @@ export class HorrorAudio {
     g.gain.value = gain;
     if (pos) {
       const p = ctx.createPanner();
-      p.panningModel = 'HRTF';
+      // Reserve heavy HRTF binaural processing for intimate close-range scares; use equalpower for distant cues
+      p.panningModel = intimate ? 'HRTF' : 'equalpower';
       p.distanceModel = 'inverse';
       p.refDistance = 2;
       p.rolloffFactor = 1.1;
@@ -389,55 +420,73 @@ export class HorrorAudio {
     });
   }
 
-  /** Four bars of a hymn from a world that has only the one. Formant-filtered saws through bad tape. */
+  /** Four bars of a hymn from a world that has only the one. Lean formant-filtered choir (22 nodes vs 180!). */
   public hymn(opts: { pos?: THREE.Vector3; power?: number; slow?: number; detune?: number } = {}): number {
-    const o = this.out(0.3 * (opts.power ?? 1), opts.pos);
+    const o = this.out(0.32 * (opts.power ?? 1), opts.pos);
     if (!o) return 0;
     const ctx = this.audio.getContext()!;
     const slow = opts.slow ?? 1;
     const chords = [[0, 7, 12, 16], [-2, 5, 10, 14], [-4, 3, 8, 12], [-5, 2, 7, 11], [0, 7, 12, 15]];
     const vowels = [[700, 1150], [420, 820], [520, 1600], [420, 820], [620, 1050]];
     const beat = 1.55 * slow;
+    const total = beat * chords.length;
     const t0 = ctx.currentTime + 0.05;
+
     const wow = ctx.createOscillator();
     wow.frequency.value = 0.6;
     const wg = ctx.createGain();
     wg.gain.value = 22;
     wow.connect(wg);
     wow.start(t0);
-    wow.stop(t0 + beat * chords.length + 0.5);
-    chords.forEach((ch, i) => {
+    wow.stop(t0 + total + 0.4);
+
+    // 2 shared vowel formant filters stepping across all 5 bars
+    const sumBus = ctx.createGain();
+    sumBus.gain.value = 0.28;
+    const bp1 = ctx.createBiquadFilter();
+    const bp2 = ctx.createBiquadFilter();
+    bp1.type = bp2.type = 'bandpass';
+    bp1.Q.value = bp2.Q.value = 4.6;
+    const g1 = ctx.createGain();
+    const g2 = ctx.createGain();
+    g1.gain.value = 0.62;
+    g2.gain.value = 0.34;
+    sumBus.connect(bp1);
+    sumBus.connect(bp2);
+    bp1.connect(g1);
+    bp2.connect(g2);
+    g1.connect(o);
+    g2.connect(o);
+
+    // Master breath envelope over bars
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t0);
+    chords.forEach((_, i) => {
       const t = t0 + i * beat;
-      for (const [k, v] of vowels[i].entries()) {
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = v;
-        bp.Q.value = 5;
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(k === 0 ? 0.55 : 0.3, t + beat * 0.25);
-        g.gain.setValueAtTime(k === 0 ? 0.55 : 0.3, t + beat * 0.75);
-        g.gain.linearRampToValueAtTime(0.0001, t + beat * 1.08);
-        bp.connect(g);
-        g.connect(o);
-        for (const n of ch) {
-          for (const det of [-9, 8]) {
-            const osc = ctx.createOscillator();
-            osc.type = 'sawtooth';
-            osc.frequency.value = 146.8 * Math.pow(2, n / 12);
-            osc.detune.value = det + (opts.detune ?? 0);
-            wg.connect(osc.detune);
-            const og = ctx.createGain();
-            og.gain.value = 0.13;
-            osc.connect(og);
-            og.connect(bp);
-            osc.start(t);
-            osc.stop(t + beat * 1.15);
-          }
-        }
-      }
+      bp1.frequency.setTargetAtTime(vowels[i][0], t, 0.14);
+      bp2.frequency.setTargetAtTime(vowels[i][1], t, 0.14);
+      env.gain.linearRampToValueAtTime(0.95, t + beat * 0.22);
+      env.gain.setValueAtTime(0.92, t + beat * 0.78);
+      env.gain.linearRampToValueAtTime(i === chords.length - 1 ? 0.0001 : 0.35, t + beat * 0.99);
     });
-    return beat * chords.length;
+    env.connect(sumBus);
+
+    // 4 polyphonic voices × 2 detuned oscillators = 8 oscillators total (instead of 80!)
+    for (let v = 0; v < 4; v++) {
+      for (const det of [-9, 8]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.detune.value = det + (opts.detune ?? 0);
+        wg.connect(osc.detune);
+        chords.forEach((ch, i) => {
+          osc.frequency.setValueAtTime(146.8 * Math.pow(2, ch[v] / 12), t0 + i * beat);
+        });
+        osc.connect(env);
+        osc.start(t0);
+        osc.stop(t0 + total + 0.2);
+      }
+    }
+    return total;
   }
 
   /** Land camera: bulb, mirror slap, then the motor pushing the print out. */
@@ -479,17 +528,21 @@ export class HorrorAudio {
     c.stop(t + 2.55);
   }
 
-  /** Any recorded sound, backwards. */
+  /** Any recorded sound, backwards (cached to prevent buffer allocation churn). */
   public async reversed(id: SoundId, opts: { volume: number; rate?: number; pos?: THREE.Vector3 }): Promise<void> {
-    const o = this.out(opts.volume, opts.pos);
+    const o = this.out(opts.volume, opts.pos, 0, true);
     if (!o) return;
     const ctx = this.audio.getContext()!;
-    const src = await this.audio.getBuffer(id);
-    if (!src) return;
-    const rev = ctx.createBuffer(1, src.length, src.sampleRate);
-    const a = src.getChannelData(0);
-    const b = rev.getChannelData(0);
-    for (let i = 0; i < a.length; i++) b[i] = a[a.length - 1 - i];
+    let rev = this.reversedCache.get(id);
+    if (!rev) {
+      const src = await this.audio.getBuffer(id);
+      if (!src) return;
+      rev = ctx.createBuffer(1, src.length, src.sampleRate);
+      const a = src.getChannelData(0);
+      const b = rev.getChannelData(0);
+      for (let i = 0; i < a.length; i++) b[i] = a[a.length - 1 - i];
+      this.reversedCache.set(id, rev);
+    }
     const s = ctx.createBufferSource();
     s.buffer = rev;
     s.playbackRate.value = opts.rate ?? 1;
@@ -915,5 +968,208 @@ export class HorrorAudio {
       ch.start(t);
       ch.stop(t + 0.76);
     }
+  }
+
+  /** Sudden room-pressure vacuum suck-in right before catastrophic reveals! */
+  public vacuumDrop(sec = 0.85): void {
+    const o = this.out(0.55);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    this.holdBreath(sec + 0.45);
+    this.noiseBurst(o, t, sec, 0.52, 'bandpass', 180, 1450, 2.2);
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(62, t + sec * 0.72);
+    sub.frequency.exponentialRampToValueAtTime(22, t + sec + 0.35);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t + sec * 0.72);
+    g.gain.linearRampToValueAtTime(0.65, t + sec * 0.82);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + sec + 0.38);
+    sub.connect(g);
+    g.connect(o);
+    sub.start(t + sec * 0.72);
+    sub.stop(t + sec + 0.4);
+  }
+
+  /** Brief traumatic high-frequency ear-ringing tinnitus (indoor gunshots / extreme dread). */
+  public earRing(intensity = 0.65, dur = 2.6): void {
+    const o = this.out(0.075 * intensity);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    for (const f of [6420, 6465]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.45, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(g);
+      g.connect(o);
+      osc.start(t);
+      osc.stop(t + dur + 0.05);
+    }
+  }
+
+  /** Yellow Test: The Auditor's long porcelain claws raking cubicle metal + hollow vertical mask click. */
+  public auditorScrape(pos?: THREE.Vector3, alert = false): void {
+    const o = this.out(alert ? 0.62 : 0.42, pos, 0, true);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Metallic dry-bone scrape
+    this.noiseBurst(o, t, alert ? 0.55 : 0.36, 0.72, 'bandpass', alert ? 3100 : 2100, alert ? 4400 : 1200, 6.5);
+    // Porcelain jaw-split click
+    for (let i = 0; i < (alert ? 3 : 1); i++) {
+      const tt = t + i * 0.09;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(alert ? 1480 - i * 190 : 880, tt);
+      osc.frequency.exponentialRampToValueAtTime(240, tt + 0.055);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.48, tt);
+      g.gain.exponentialRampToValueAtTime(0.0001, tt + 0.065);
+      osc.connect(g);
+      g.connect(o);
+      osc.start(tt);
+      osc.stop(tt + 0.07);
+    }
+  }
+
+  /** Red Test: The Harvester's heavy dragged-limb thump + pressurized green-brown Tears fluid hiss. */
+  public harvesterDrag(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.55 * power, pos, 0, true);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    // Wet heavy meat-step
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(76, t);
+    sub.frequency.exponentialRampToValueAtTime(26, t + 0.22);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.75, t);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    sub.connect(sg);
+    sg.connect(o);
+    sub.start(t);
+    sub.stop(t + 0.26);
+    // Dragged flesh & pressurized fluid hiss
+    this.noiseBurst(o, t + 0.05, 0.34, 0.55, 'bandpass', 480, 190, 1.8);
+    this.noiseBurst(o, t + 0.10, 0.22, 0.25, 'highpass', 1800, 900, 1.2);
+  }
+
+  /** Red Test: The Harvester's guttural distorted respirator-shriek when spotting or staggering. */
+  public harvesterRoar(pos?: THREE.Vector3, stagger = false): void {
+    const o = this.out(stagger ? 0.65 : 0.78, pos, 0, true);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    const dur = stagger ? 0.95 : 1.45;
+    for (const [f0, f1] of stagger ? [[190, 92], [295, 118]] : [[115, 240], [168, 84]]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(stagger ? 620 : 880, t);
+      bp.frequency.exponentialRampToValueAtTime(260, t + dur);
+      bp.Q.value = 3.2;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.42, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(o);
+      osc.start(t);
+      osc.stop(t + dur + 0.05);
+    }
+    this.noiseBurst(o, t, dur * 0.85, 0.55, 'bandpass', 1200, 380, 1.5);
+  }
+
+  /** Yellow Test Elevator: 8 invisible spatial HRTF breaths shifting around the player in pitch darkness. */
+  public elevatorCrowdBreath(center: THREE.Vector3, duration = 9.0): void {
+    const ctx = this.audio.getContext();
+    if (!ctx || !this.init()) return;
+    const count = 7;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + 0.3;
+      const p = new THREE.Vector3(center.x + Math.cos(ang) * 1.05, center.y + 0.1 + (i % 3) * 0.12, center.z + Math.sin(ang) * 1.05);
+      const o = this.out(0.22 + (i % 2) * 0.1, p, 0, true);
+      if (!o) continue;
+      const t0 = ctx.currentTime + 0.4 + i * 0.65;
+      for (let b = 0; b < 2; b++) {
+        const bt = t0 + b * (2.6 + (i % 3) * 0.55);
+        if (bt > ctx.currentTime + duration) break;
+        this.noiseBurst(o, bt, 1.05, 0.65, 'bandpass', 620 + i * 45, 340, 2.6);
+      }
+    }
+  }
+
+  /** Realistic wall/steel-door occluded knocks (lowpass muffled so something feels physically outside). */
+  public occludedKnock(pos: THREE.Vector3, count = 3, heavy = false): void {
+    const o = this.out(heavy ? 0.85 : 0.62, pos, 0, true);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = heavy ? 380 : 540;
+    lp.connect(o);
+    const t0 = ctx.currentTime;
+    for (let i = 0; i < count; i++) {
+      const tt = t0 + i * (heavy ? 0.42 : 0.27);
+      const sub = ctx.createOscillator();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(heavy ? 95 : 135, tt);
+      sub.frequency.exponentialRampToValueAtTime(heavy ? 32 : 48, tt + 0.14);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.95, tt);
+      g.gain.exponentialRampToValueAtTime(0.0001, tt + 0.16);
+      sub.connect(g);
+      g.connect(lp);
+      sub.start(tt);
+      sub.stop(tt + 0.18);
+      this.noiseBurst(lp, tt, 0.08, 0.65, 'lowpass', 480, 140, 1.0);
+    }
+  }
+
+  /** Soft dry reed-stalk brush synced to outdoor walking steps. */
+  public reedBrush(speed = 1): void {
+    const o = this.out(0.11 * Math.min(1.4, speed));
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    this.noiseBurst(o, ctx.currentTime, 0.19, 0.65, 'highpass', 2400 + Math.random() * 600, 1400, 1.1);
+  }
+
+  /** Heavy rusted pressure bulkhead valve wheel creaking & hissing steam (Red Act 3). */
+  public valveCrank(pos?: THREE.Vector3): void {
+    const o = this.out(0.65, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    const squeal = ctx.createOscillator();
+    squeal.type = 'sawtooth';
+    squeal.frequency.setValueAtTime(340, t);
+    squeal.frequency.linearRampToValueAtTime(520, t + 0.32);
+    squeal.frequency.linearRampToValueAtTime(280, t + 0.72);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1150;
+    bp.Q.value = 5.5;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.32, t + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
+    squeal.connect(bp);
+    bp.connect(g);
+    g.connect(o);
+    squeal.start(t);
+    squeal.stop(t + 0.78);
+    // Pressurized steam burst
+    this.noiseBurst(o, t + 0.18, 0.85, 0.58, 'bandpass', 2200, 780, 1.1);
   }
 }

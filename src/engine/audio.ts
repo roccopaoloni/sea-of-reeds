@@ -211,8 +211,41 @@ export class AudioEngine {
   }
 
   private radioUrlCache: Map<string, AudioBuffer | null> = new Map();
+  private radioUrlLoading: Map<string, Promise<AudioBuffer | null>> = new Map();
   private radioCurve: Float32Array | null = null;
+  private sharedNoiseBuf: AudioBuffer | null = null;
+  private sharedBrownBuf: AudioBuffer | null = null;
   private activeRadioNodes: AudioNode[] = [];
+  private readonly _lPos = new THREE.Vector3();
+  private readonly _lFwd = new THREE.Vector3();
+  private readonly _lUp = new THREE.Vector3();
+  private readonly _lQuat = new THREE.Quaternion();
+
+  private getSharedNoiseBuffer(): AudioBuffer | null {
+    if (!this.ctx) return null;
+    if (this.sharedNoiseBuf) return this.sharedNoiseBuf;
+    const len = Math.floor(this.ctx.sampleRate * 1.4);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+    this.sharedNoiseBuf = buf;
+    return buf;
+  }
+
+  private getSharedBrownBuffer(): AudioBuffer | null {
+    if (!this.ctx) return null;
+    if (this.sharedBrownBuf) return this.sharedBrownBuf;
+    const len = Math.floor(this.ctx.sampleRate * 1.4);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      last = (last + 0.04 * (Math.random() * 2 - 1)) / 1.04;
+      ch[i] = last * 3.8;
+    }
+    this.sharedBrownBuf = buf;
+    return buf;
+  }
 
   private getRadioDistortionCurve(): Float32Array {
     if (this.radioCurve) return this.radioCurve;
@@ -245,22 +278,29 @@ export class AudioEngine {
     url: string,
     opts?: { volume?: number; urgent?: boolean; isControl?: boolean; ghost?: boolean; stillWanted?: () => boolean }
   ): Promise<number | null> {
-    if (!this.ctx || !this.sfxGain) return null;
+    if (!this.ctx || !this.radioGain) return null;
     let buffer = this.radioUrlCache.get(url);
     if (buffer === undefined) {
-      try {
-        const res = await fetch(url);
-        if (!res.ok) {
-          this.radioUrlCache.set(url, null);
-          return null;
-        }
-        const arr = await res.arrayBuffer();
-        buffer = await this.ctx.decodeAudioData(arr);
-        this.radioUrlCache.set(url, buffer);
-      } catch {
-        this.radioUrlCache.set(url, null);
-        return null;
+      let pending = this.radioUrlLoading.get(url);
+      if (!pending) {
+        const ctx = this.ctx;
+        pending = fetch(url)
+          .then((res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.arrayBuffer();
+          })
+          .then((arr) => ctx.decodeAudioData(arr))
+          .then((decoded) => {
+            this.radioUrlCache.set(url, decoded);
+            return decoded;
+          })
+          .catch(() => {
+            this.radioUrlCache.set(url, null);
+            return null;
+          });
+        this.radioUrlLoading.set(url, pending);
       }
+      buffer = await pending;
     }
     if (!buffer) return null;
     // The line may have been cut off while its recording was still loading
@@ -667,36 +707,27 @@ export class AudioEngine {
       outDest = panner;
     }
 
-    // 1. White-noise explosive transient + reverb tail
-    const len = Math.floor(ctx.sampleRate * 0.95);
-    const noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const ch = noiseBuf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const t = i / ctx.sampleRate;
-      const env = Math.exp(-t * 16.0) + 0.24 * Math.exp(-t * 3.6);
-      ch[i] = (Math.random() * 2 - 1) * env;
+    // 1. White-noise explosive transient + reverb tail (reuses shared noise buffer — zero allocation!)
+    const noiseBuf = this.getSharedNoiseBuffer();
+    if (noiseBuf) {
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'lowpass';
+      bp.frequency.setValueAtTime(3400, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + 0.55);
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.getRadioDistortionCurve() as Float32Array<ArrayBuffer>;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(position ? 0.72 : 0.95, now);
+      nGain.gain.exponentialRampToValueAtTime(0.18, now + 0.14);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
+      noiseSrc.connect(bp);
+      bp.connect(shaper);
+      shaper.connect(nGain);
+      nGain.connect(outDest);
+      noiseSrc.start(now, Math.random() * 0.25, 0.95);
     }
-
-    const noiseSrc = ctx.createBufferSource();
-    noiseSrc.buffer = noiseBuf;
-
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'lowpass';
-    bp.frequency.setValueAtTime(3400, now);
-    bp.frequency.exponentialRampToValueAtTime(420, now + 0.55);
-
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = this.getRadioDistortionCurve() as Float32Array<ArrayBuffer>;
-
-    const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(position ? 0.72 : 0.95, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
-
-    noiseSrc.connect(bp);
-    bp.connect(shaper);
-    shaper.connect(nGain);
-    nGain.connect(outDest);
-    noiseSrc.start(now);
 
     // 2. Chest-thumping sub punch
     const osc = ctx.createOscillator();
@@ -764,35 +795,29 @@ export class AudioEngine {
     osc2.stop(now + durationSec + 0.05);
   }
 
-  /** Heavy, sickening scraping/dragging sound (R2 body drag or Unclean giant hauling itself) */
+  /** Heavy, sickening scraping/dragging sound (reuses shared brown noise buffer — zero allocation!). */
   public playWetDrag(volume = 0.55, durationSec = 1.1): void {
     if (!this.ctx || !this.sfxGain) return;
+    const buf = this.getSharedBrownBuffer();
+    if (!buf) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const len = Math.floor(ctx.sampleRate * durationSec);
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let last = 0;
-    for (let i = 0; i < len; i++) {
-      const t = i / len;
-      const white = Math.random() * 2 - 1;
-      last = (last + 0.04 * white) / 1.04;
-      const env = Math.sin(t * Math.PI);
-      data[i] = last * 3.8 * env;
-    }
+    const dur = Math.min(durationSec, 1.35);
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.setValueAtTime(240, now);
-    bp.frequency.linearRampToValueAtTime(110, now + durationSec);
+    bp.frequency.linearRampToValueAtTime(110, now + dur);
     bp.Q.value = 1.4;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(volume, now);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(volume, now + dur * 0.42);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(bp);
     bp.connect(g);
     g.connect(this.sfxGain);
-    src.start(now);
+    src.start(now, Math.random() * 0.04, dur);
   }
 
   /** Eerie 1950s 'Faithful OS' retro two-tone standby bell chime */
@@ -1020,12 +1045,13 @@ export class AudioEngine {
     if (!this.ctx) return;
     camera.updateMatrixWorld();
     const listener = this.ctx.listener;
-    const pos = new THREE.Vector3();
-    const fwd = new THREE.Vector3();
-    const up = new THREE.Vector3();
+    const pos = this._lPos;
+    const fwd = this._lFwd;
+    const up = this._lUp;
     camera.getWorldPosition(pos);
     camera.getWorldDirection(fwd);
-    up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    camera.getWorldQuaternion(this._lQuat);
+    up.set(0, 1, 0).applyQuaternion(this._lQuat);
     const t = this.ctx.currentTime;
     if (listener.positionX) {
       listener.positionX.setValueAtTime(pos.x, t);

@@ -127,12 +127,13 @@ export class VioletBlankCity {
     this.buildEastAlleyAndCivicPlaza(brownstoneMat, alleyAsphaltMat, darkTrimMat, brassMat, windowGlassMat, blankWallMat, blankPropMat);
 
     // Instantiate the 4 live Canon Monsters haunting Violet's downtown exploration
+    // Fixed patrol route stays cleanly inside open avenue (X <= 13.8) — NEVER clips through East buildings!
     this.streetEye = new OverwatcherEye(
       [
         new THREE.Vector3(13.2, 4.1, -18.0),
-        new THREE.Vector3(13.2, 4.2, -23.5),
-        new THREE.Vector3(18.5, 4.0, 3.5),
-        new THREE.Vector3(12.8, 4.2, 4.0),
+        new THREE.Vector3(12.6, 4.2, -23.0),
+        new THREE.Vector3(12.4, 4.0, 4.2),
+        new THREE.Vector3(13.4, 4.1, -5.0),
       ],
       { speed: 2.35, beamLength: 11.5, beamRadius: 2.6 }
     );
@@ -680,10 +681,14 @@ export class VioletBlankCity {
       }
     }
 
-    // 3. Overwatcher Eye patrolling East avenue & Mercantile storefront glass
+    // 3. Overwatcher Eye patrolling East avenue & Mercantile storefront glass (with real wall LOS occlusion!)
     this.streetEye.group.visible = !opts.climaxActive;
     if (this.streetEye.group.visible) {
-      const locked = this.streetEye.update(dt, elapsed, playerPos, { maxDetectDist: 14.5, canDetect: true });
+      const locked = this.streetEye.update(dt, elapsed, playerPos, {
+        maxDetectDist: 14.5,
+        canDetect: true,
+        colliders: this.colliders,
+      });
       if (this.streetEye.shutterClick) {
         this.cb.onEyeShutter?.(this.streetEye.group.position.clone());
       }
@@ -749,8 +754,8 @@ export class VioletBlankCity {
       }
     }
 
-    // 5. East Alley HollowMilitia sentinel (Weeping-Angel stop-motion stalker + Eye-linked hunt + Magnetic Arc Shock!)
-    this.alleyMilitia.group.visible = !opts.climaxActive && !opts.escortDeployed;
+    // 5. East Alley HollowMilitia sentinel (stays active even after escorts arrive so East Alley stays haunting!)
+    this.alleyMilitia.group.visible = !opts.climaxActive;
     if (this.alleyMilitia.group.visible) {
       const distM = playerPos.distanceTo(this.alleyMilitia.group.position);
       const inEastAlley = playerPos.x > 16.2 && playerPos.z > 0.6 && playerPos.z < 6.4;

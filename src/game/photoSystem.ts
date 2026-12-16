@@ -20,12 +20,12 @@ export interface PhotoSubject {
 }
 
 const SAVE_KEY = 'sea_of_reeds_photos_v1';
-const SIZE = 192;
-const FILM_PER_TEST = 6;
+const SIZE = 160;
+const FILM_PER_TEST = 8;
 
 /**
  * The land camera. Hold it up, look through it, take a picture. The film sees things the player does not:
- * a figure in a harness, in every fourth frame or so, and never any further away than last time.
+ * a figure in a harness, in every other frame or so, and never any further away than last time.
  */
 export class PhotoSystem {
   public film = FILM_PER_TEST;
@@ -41,6 +41,10 @@ export class PhotoSystem {
   private printEl: HTMLDivElement;
   private printTimer = 0;
   private spoke = new Set<string>();
+  private pixelBuf = new Uint8Array(SIZE * SIZE * 4);
+  private devCanvas = document.createElement('canvas');
+  private devCtx: CanvasRenderingContext2D;
+  private devImg: ImageData;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -48,6 +52,9 @@ export class PhotoSystem {
     private voice: RadioVoiceEngine,
     uiRoot: HTMLElement
   ) {
+    this.devCanvas.width = this.devCanvas.height = SIZE;
+    this.devCtx = this.devCanvas.getContext('2d')!;
+    this.devImg = this.devCtx.createImageData(SIZE, SIZE);
     this.finderEl = document.createElement('div');
     this.finderEl.className = 'finder hidden';
     this.finderEl.innerHTML = '<div class="finder-frame"><i></i><i></i><i></i><i></i><b></b></div><div class="finder-film"></div>';
@@ -107,11 +114,15 @@ export class PhotoSystem {
     return this.raised > 0.35;
   }
 
-  public hide(): void {
+  public hide(camera?: THREE.PerspectiveCamera, baseFov?: number): void {
     this.raised = 0;
     this.finderEl.classList.add('hidden');
     this.printEl.classList.add('hidden');
     this.printTimer = 0;
+    if (camera && baseFov !== undefined && Math.abs(camera.fov - baseFov) > 0.01) {
+      camera.fov = baseFov;
+      camera.updateProjectionMatrix();
+    }
   }
 
   /** Take the picture. Returns false when the shutter is not cocked. */
@@ -119,12 +130,12 @@ export class PhotoSystem {
     if (this.raised < 0.8 || this.cooldown > 0) return false;
     if (this.film <= 0) return false;
     this.film--;
-    this.cooldown = 2.6;
+    this.cooldown = 2.4;
     this.horror.cameraShot();
 
     const n = this.evidence;
-    const dist = [17, 11, 7, 4.2, 2.6][Math.min(4, n)];
-    const due = this.sinceFigure >= 1 || Math.random() < 0.4;
+    const dist = [16, 10.5, 6.5, 3.8, 2.3][Math.min(4, n)];
+    const due = this.sinceFigure >= 1 || Math.random() < 0.45;
     const spot = due ? subject.standAt(camera, dist) : null;
     this.sinceFigure = spot ? 0 : this.sinceFigure + 1;
 
@@ -137,14 +148,14 @@ export class PhotoSystem {
     scene.add(this.bulb);
 
     const prints: string[] = [];
-    const steps = spot ? [1, 0.72, 0.46, 0.2] : [1];
+    // Capture at most 2 prints (far + closer) to avoid a 4x GPU readPixels stall on potato GPUs
+    const steps = spot ? [1, 0.36] : [1];
     if (spot) scene.add(this.figure.group);
     for (const s of steps) {
       if (spot) {
         const f = this.figure.group.position.copy(spot);
         f.x = THREE.MathUtils.lerp(this.shotCam.position.x, spot.x, s);
         f.z = THREE.MathUtils.lerp(this.shotCam.position.z, spot.z, s);
-        // Stop short of the lens
         const flat = Math.hypot(f.x - this.shotCam.position.x, f.z - this.shotCam.position.z);
         if (flat < 0.95) {
           const k = 0.95 / Math.max(0.01, flat);
@@ -171,7 +182,6 @@ export class PhotoSystem {
     img.src = prints[0];
     this.printEl.querySelector('span')!.textContent = `${area.toUpperCase()} ${FILM_PER_TEST - this.film}`;
     this.printEl.classList.remove('hidden');
-    // Restart the developing animation
     img.style.animation = 'none';
     void img.offsetWidth;
     img.style.animation = '';
@@ -187,6 +197,7 @@ export class PhotoSystem {
     else if (special) id = special;
     else if (this.photos.length === 1) id = 'photo_first';
     else if (this.film === 0) id = 'photo_film_out';
+    else if (this.photos.length >= 2) id = 'photo_nothing';
     if (!id || this.spoke.has(id)) return;
     this.spoke.add(id);
     const say = id;
@@ -200,14 +211,11 @@ export class PhotoSystem {
     budgetLights(scene, this.shotCam);
     r.setRenderTarget(this.rt);
     r.render(scene, this.shotCam);
-    const px = new Uint8Array(SIZE * SIZE * 4);
+    const px = this.pixelBuf;
     r.readRenderTargetPixels(this.rt, 0, 0, SIZE, SIZE, px);
     r.setRenderTarget(null);
 
-    const cv = document.createElement('canvas');
-    cv.width = cv.height = SIZE;
-    const ctx = cv.getContext('2d')!;
-    const img = ctx.createImageData(SIZE, SIZE);
+    const img = this.devImg;
     for (let y = 0; y < SIZE; y++) {
       for (let x = 0; x < SIZE; x++) {
         const s = ((SIZE - 1 - y) * SIZE + x) * 4;
@@ -216,11 +224,9 @@ export class PhotoSystem {
         const cy = y / SIZE - 0.5;
         const vig = 1 - (cx * cx + cy * cy) * 1.15;
         const grain = (Math.random() - 0.5) * 18;
-        // Linear light to a faded instant print: lifted blacks, warm highlights, cyan shadows
-        const dev = (v: number): number => Math.pow(Math.min(1, (v / 255) * 2.1), 1 / 2.2);
-        const r0 = dev(px[s]) * vig;
-        const g0 = dev(px[s + 1]) * vig;
-        const b0 = dev(px[s + 2]) * vig;
+        const r0 = Math.sqrt(Math.min(1, (px[s] / 255) * 2.1)) * vig;
+        const g0 = Math.sqrt(Math.min(1, (px[s + 1] / 255) * 2.1)) * vig;
+        const b0 = Math.sqrt(Math.min(1, (px[s + 2] / 255) * 2.1)) * vig;
         const l = r0 * 0.3 + g0 * 0.59 + b0 * 0.11;
         img.data[d] = 22 + (r0 * 0.55 + l * 0.5) * 214 + grain;
         img.data[d + 1] = 26 + (g0 * 0.55 + l * 0.46) * 204 + grain;
@@ -228,7 +234,7 @@ export class PhotoSystem {
         img.data[d + 3] = 255;
       }
     }
-    ctx.putImageData(img, 0, 0);
-    return cv.toDataURL('image/jpeg', 0.72);
+    this.devCtx.putImageData(img, 0, 0);
+    return this.devCanvas.toDataURL('image/jpeg', 0.72);
   }
 }

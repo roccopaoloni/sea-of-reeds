@@ -2,18 +2,25 @@ import * as THREE from 'three';
 import { TessellateModifier } from 'three/examples/jsm/modifiers/TessellateModifier.js';
 
 /**
- * PS1 geometry artefacts applied to every built-in Three.js material (D-014, D-053):
+ * PS1 geometry artefacts applied to every built-in Three.js material:
  * - integer vertex snapping: the GTE had no sub-pixel precision, so silhouettes shiver as you move
  * - semi-affine UVs: textures buckle on polygons near the lens
+ * - shared cheap PS1 contact-shadow decals so monsters, Watchers, and props never float
  *
  * This edits THREE.ShaderChunk, so it must be imported before any material compiles
  * (main.ts imports it first).
  */
 
-/** Half-resolution of the virtual vertex grid. 320x180 is a 16:9 PS1 framebuffer. */
+/** Half-resolution of the virtual vertex grid. 400x224 is authentic 16:9 PS1 GTE precision. */
 const SNAP_GRID = 'vec2(200.0, 112.0)';
 /** Lower = more affine buckling. 0 would be a true PS1 and unreadable on big floors. */
 const AFFINE_BIAS = '1.15';
+
+/** Global runtime PS1 parameters (allows toggling PS1 snapping live in Settings). */
+export const ps1RuntimeConfig = {
+  snapEnabled: true,
+  potatoMode: false,
+};
 
 /** Append to a hand-written vertex shader after gl_Position is assigned. */
 export const PS1_SNAP_GLSL = `
@@ -97,13 +104,12 @@ export function toFloatAttributes(src: THREE.BufferGeometry): THREE.BufferGeomet
   return geo;
 }
 
-const MAX_EDGE = 2.4;
+const MAX_EDGE = 2.6;
 const processed = new WeakSet<THREE.BufferGeometry>();
 
 /**
- * Real PS1 games hid affine warping by tessellating big walls. Do the same: split long edges of
- * textured static meshes, then switch the affine path on for them. Anything too large to split
- * cheaply (terrain, horizon cards) keeps perspective-correct UVs.
+ * Real PS1 games hid affine warping by tessellating big walls. Split long edges of
+ * textured static meshes, then switch the affine path on for them.
  */
 export function ps1ifyStatic(root: THREE.Object3D): void {
   root.updateMatrixWorld(true);
@@ -117,9 +123,8 @@ export function ps1ifyStatic(root: THREE.Object3D): void {
     if (!textured || Array.isArray(mesh.material)) return;
     if (mesh.geometry.morphAttributes.position) return;
 
-    // Terrain already has plenty of vertices. Splitting it costs millions and shows nothing.
     const tris = (mesh.geometry.index?.count ?? mesh.geometry.attributes.position.count) / 3;
-    if (tris > 4000) return;
+    if (tris > 3200) return;
 
     mesh.getWorldScale(scale);
     scale.set(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
@@ -128,8 +133,11 @@ export function ps1ifyStatic(root: THREE.Object3D): void {
 
     if (edge > MAX_EDGE && !processed.has(mesh.geometry)) {
       const s = Math.max(scale.x, scale.y, scale.z, 0.0001);
-      const steps = Math.min(7, Math.ceil(Math.log2(edge / MAX_EDGE)) * 2 + 1);
-      const split = new TessellateModifier(MAX_EDGE / s, steps).modify(toFloatAttributes(mesh.geometry));
+      // Cap steps at 5 so load times stay snappy even on weak CPUs
+      const steps = Math.min(5, Math.ceil(Math.log2(edge / MAX_EDGE)) * 2 + 1);
+      const floatCopy = toFloatAttributes(mesh.geometry);
+      const split = new TessellateModifier(MAX_EDGE / s, steps).modify(floatCopy);
+      floatCopy.dispose();
       processed.add(split);
       mesh.geometry = split;
     }
@@ -142,6 +150,52 @@ export function ps1ifyStatic(root: THREE.Object3D): void {
       }
     }
   });
+}
+
+// ---------------------------------------------------------------------------
+// Ultra-cheap PS1 radial contact-shadow decals (grounds entities with zero shadow-map cost!)
+// ---------------------------------------------------------------------------
+let sharedShadowTex: THREE.CanvasTexture | null = null;
+let sharedShadowGeo: THREE.PlaneGeometry | null = null;
+
+function getContactShadowTexture(): THREE.CanvasTexture {
+  if (sharedShadowTex) return sharedShadowTex;
+  const c = document.createElement('canvas');
+  c.width = 32;
+  c.height = 32;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.92)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.48)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 32, 32);
+  sharedShadowTex = new THREE.CanvasTexture(c);
+  sharedShadowTex.magFilter = THREE.NearestFilter;
+  sharedShadowTex.minFilter = THREE.NearestFilter;
+  return sharedShadowTex;
+}
+
+export function createContactShadow(radius = 0.65, opacity = 0.72): THREE.Mesh {
+  if (!sharedShadowGeo) {
+    sharedShadowGeo = new THREE.PlaneGeometry(2, 2);
+    sharedShadowGeo.rotateX(-Math.PI / 2);
+  }
+  const mat = new THREE.MeshBasicMaterial({
+    map: getContactShadowTexture(),
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const mesh = new THREE.Mesh(sharedShadowGeo, mat);
+  mesh.scale.set(radius, 1, radius);
+  mesh.position.y = 0.025;
+  mesh.renderOrder = 1;
+  mesh.userData.isContactShadow = true;
+  return mesh;
 }
 
 installPs1Shading();

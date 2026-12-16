@@ -880,6 +880,8 @@ export class NetworkManager {
         p.extracted = true;
         this.broadcastLobbyState();
       }
+    } else if (payload.action === 'player_killed') {
+      this.hostMarkPlayerKilled(payload.actorId);
     }
     this.broadcast({ type: 'green_action', payload });
     this.cb.onGreenAction(payload);
@@ -903,6 +905,8 @@ export class NetworkManager {
         p.extracted = true;
         this.broadcastLobbyState();
       }
+    } else if (payload.action === 'player_killed') {
+      this.hostMarkPlayerKilled(payload.actorId);
     }
     this.broadcast({ type: 'violet_action', payload });
     this.cb.onVioletAction(payload);

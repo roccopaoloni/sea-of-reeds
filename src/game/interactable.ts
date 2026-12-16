@@ -16,29 +16,30 @@ export interface MemoryHotspot {
   radius: number;
 }
 
+const _camPos = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+const _toTarget = new THREE.Vector3();
+
 /**
- * Find the best interactable the player is looking near (combines proximity + gaze cone).
+ * Find the best interactable the player is looking near (zero per-frame allocations).
  */
 export function findFocusedInteractable(
   camera: THREE.Camera,
   interactables: Interactable[]
 ): Interactable | null {
-  const camPos = new THREE.Vector3();
-  const camDir = new THREE.Vector3();
-  camera.getWorldPosition(camPos);
-  camera.getWorldDirection(camDir);
+  camera.getWorldPosition(_camPos);
+  camera.getWorldDirection(_camDir);
 
   let best: Interactable | null = null;
   let bestScore = -Infinity;
-  const toTarget = new THREE.Vector3();
 
   for (const item of interactables) {
     if (item.enabled && !item.enabled()) continue;
-    toTarget.subVectors(item.position, camPos);
-    const dist = toTarget.length();
+    _toTarget.subVectors(item.position, _camPos);
+    const dist = _toTarget.length();
     if (dist > item.radius || dist < 0.05) continue;
-    toTarget.divideScalar(dist);
-    const dot = camDir.dot(toTarget);
+    _toTarget.divideScalar(dist);
+    const dot = _camDir.dot(_toTarget);
     if (dot < 0.55) continue;
     const score = dot * 2.2 - dist * 0.35;
     if (score > bestScore) {

@@ -1,22 +1,50 @@
 import * as THREE from 'three';
-import { budgetLights } from './lightBudget';
+import { budgetLights, setLightBudgetPotato } from './lightBudget';
 import { GameSettings } from './settings';
 
 /**
- * 1974 Recovered Tape / Analog Horror + PS1 Post-Processing Pipeline:
- * - Low-res PS1 render target with nearest-neighbor crispness & 5-bit Bayer dithering
- * - Subtle Vidicon/CRT barrel curvature & phosphor halation bloom
- * - NTSC horizontal chroma bleed & dynamic radial chromatic aberration
- * - Authentic VHS bottom head-switching jitter & horror-reactive tracking tear bars
- * - Low-light shadow-weighted magnetic tape grain & subtle analog exposure flicker
- * - Heartbeat-pulsing tunnel vignette, horror desaturation, and muzzle/glitch flashes
+ * 1974 Recovered Tape / Analog Horror + PS1 Post-Processing Pipeline (Potato-PC Optimized):
+ * - Low-res PS1 render target with nearest-neighbor crispness & branchless 4x4 Bayer texture dithering
+ * - PixelRatio=1 in PS1/Potato mode (4x-8x faster fragment shading on HiDPI laptops & integrated GPUs)
+ * - Automatic HalfFloat -> UnsignedByte render target fallback for older potato GPUs
+ * - Full 5-world SCP-093 color grading (Blue cerulean, Green verdant, Violet dusk, Yellow sodium-rot, Red blood-iron)
+ * - Moire-free CRT phosphor scanlines, soft diagonal halation bloom, NTSC chroma bleed, VHS head-switching
+ * - Optional crisp PS1 256px BasicShadowMap support for terrifying jagged flashlight shadows
  */
+
+function createBayer4Texture(): THREE.DataTexture {
+  // 4x4 Bayer ordered dithering matrix scaled to [0..255]
+  const m = [
+    0, 8, 2, 10,
+    12, 4, 14, 6,
+    3, 11, 1, 9,
+    15, 7, 13, 5,
+  ];
+  const data = new Uint8Array(16 * 4);
+  for (let i = 0; i < 16; i++) {
+    const v = Math.round((m[i] / 16) * 255);
+    data[i * 4] = v;
+    data[i * 4 + 1] = v;
+    data[i * 4 + 2] = v;
+    data[i * 4 + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, 4, 4, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class PS1Pipeline {
   public readonly renderer: THREE.WebGLRenderer;
   private rt: THREE.WebGLRenderTarget;
   private postScene: THREE.Scene;
   private postCam: THREE.OrthographicCamera;
   private postMat: THREE.ShaderMaterial;
+  private bayerTex: THREE.DataTexture;
+  private supportsHalfFloat: boolean;
   private width = window.innerWidth;
   private height = window.innerHeight;
   private settings: GameSettings;
@@ -26,33 +54,49 @@ export class PS1Pipeline {
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
+      stencil: false,
     });
     this.renderer.setSize(this.width, this.height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.updatePixelRatio();
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.type = THREE.BasicShadowMap;
+    this.renderer.shadowMap.enabled = settings.flashlightShadows && !settings.potatoMode;
+    setLightBudgetPotato(settings.potatoMode);
     container.appendChild(this.renderer.domElement);
 
-    this.rt = this.createRT(settings.ps1Enabled ? settings.resolutionHeight : 0);
+    const gl = this.renderer.getContext();
+    const isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+    this.supportsHalfFloat = isWebGL2
+      ? !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float')
+      : !!gl.getExtension('EXT_color_buffer_half_float');
+
+    this.rt = this.createRT(this.effectiveHeight());
+    this.bayerTex = createBayer4Texture();
 
     this.postScene = new THREE.Scene();
     this.postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.postMat = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: this.rt.texture },
+        uBayer: { value: this.bayerTex },
         uRes: { value: new THREE.Vector2(this.rt.width, this.rt.height) },
         uTime: { value: 0 },
         uDither: { value: settings.ps1Enabled ? 1.0 : 0.0 },
         uScanlines: { value: settings.scanlines ? 1.0 : 0.0 },
         uVignette: { value: settings.vignette ? 1.0 : 0.0 },
         uAnalog: { value: settings.analogEffects ? 1.0 : 0.0 },
+        uPotato: { value: settings.potatoMode ? 1.0 : 0.0 },
         uDread: { value: 0.0 },
         uGlitch: { value: 0.0 },
         uFlash: { value: 0.0 },
         uBlueGrade: { value: 0.0 },
         uGreenGrade: { value: 0.0 },
         uVioletGrade: { value: 0.0 },
+        uYellowGrade: { value: 0.0 },
+        uRedGrade: { value: 0.0 },
+        uIchor: { value: 0.0 },
         uFade: { value: 0.0 },
         uExposure: { value: 1.3 },
       },
@@ -65,31 +109,26 @@ export class PS1Pipeline {
       `,
       fragmentShader: `
         uniform sampler2D tDiffuse;
+        uniform sampler2D uBayer;
         uniform vec2 uRes;
         uniform float uTime;
         uniform float uDither;
         uniform float uScanlines;
         uniform float uVignette;
         uniform float uAnalog;
+        uniform float uPotato;
         uniform float uDread;
         uniform float uGlitch;
         uniform float uFlash;
         uniform float uBlueGrade;
         uniform float uGreenGrade;
         uniform float uVioletGrade;
+        uniform float uYellowGrade;
+        uniform float uRedGrade;
+        uniform float uIchor;
         uniform float uFade;
         uniform float uExposure;
         varying vec2 vUv;
-
-        float bayer4(vec2 p) {
-          int x = int(mod(p.x, 4.0));
-          int y = int(mod(p.y, 4.0));
-          int i = y * 4 + x;
-          if (i == 0) return 0.0/16.0;  if (i == 1) return 8.0/16.0;  if (i == 2) return 2.0/16.0;  if (i == 3) return 10.0/16.0;
-          if (i == 4) return 12.0/16.0; if (i == 5) return 4.0/16.0;  if (i == 6) return 14.0/16.0; if (i == 7) return 6.0/16.0;
-          if (i == 8) return 3.0/16.0;  if (i == 9) return 11.0/16.0; if (i == 10) return 1.0/16.0; if (i == 11) return 9.0/16.0;
-          if (i == 12) return 15.0/16.0;if (i == 13) return 7.0/16.0;  if (i == 14) return 13.0/16.0;return 5.0/16.0;
-        }
 
         float hash12(vec2 p) {
           vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -120,157 +159,167 @@ export class PS1Pipeline {
           float dread = clamp(uDread, 0.0, 1.0);
           float glitch = clamp(uGlitch, 0.0, 1.0);
 
-          // 1. Subtle 1970s Vidicon/CRT barrel lens warp
-          vec2 uv = barrelDistort(vUv, analog * (0.042 + dread * 0.035 + glitch * 0.06));
+          // 1. Subtle 1974 Vidicon/CRT barrel lens warp
+          vec2 uv = barrelDistort(vUv, analog * (0.040 + dread * 0.032 + glitch * 0.065));
 
-          // Soft dark CRT tube mask outside curved border
+          // Soft dark CRT tube bezel outside curved border
           if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-            gl_FragColor = vec4(0.01, 0.012, 0.014, 1.0);
+            gl_FragColor = vec4(0.008, 0.010, 0.012, 1.0);
             return;
           }
 
-          // 2. Authentic VHS head-switching jitter at very bottom edge + horror tracking tears
+          // 2. VHS head-switching jitter at bottom edge + dread-reactive tracking & field tears
           float lineY = floor(uv.y * uRes.y);
           float tTick = floor(uTime * 24.0);
           if (analog > 0.5) {
-            // Bottom 2.5% VHS head-switching crease
-            float headZone = smoothstep(0.028, 0.0, uv.y);
+            float headZone = smoothstep(0.026, 0.0, uv.y);
             if (headZone > 0.001) {
-              float headTear = (hash12(vec2(lineY, tTick)) - 0.5) * 0.024 * headZone;
-              uv.x += headTear;
+              uv.x += (hash12(vec2(lineY, tTick)) - 0.5) * 0.022 * headZone;
             }
 
-            // Occasional subtle rolling tracking band (intensifies sharply with dread & glitch!)
-            float bandPos = fract(uTime * 0.19 + hash11(floor(uTime * 0.4)) * 0.3);
-            float bandDist = abs(uv.y - bandPos);
-            float bandMask = smoothstep(0.055 + glitch * 0.12, 0.0, bandDist);
-            float bandPower = (0.0012 + dread * 0.005 + glitch * 0.042) * bandMask;
-            uv.x += sin(uv.y * 180.0 + uTime * 35.0) * bandPower;
+            float bandPos = fract(uTime * 0.17 + hash11(floor(uTime * 0.35)) * 0.3);
+            float bandMask = smoothstep(0.048 + glitch * 0.11, 0.0, abs(uv.y - bandPos));
+            float bandPower = (0.0010 + dread * 0.0045 + glitch * 0.040) * bandMask;
+            uv.x += sin(uv.y * 170.0 + uTime * 32.0) * bandPower;
 
-            // High-intensity horizontal signal tear slices during spikes (screech, R2 scare, wire twang)
-            if (glitch > 0.02) {
-              float sliceHash = hash12(vec2(floor(uv.y * 44.0), floor(uTime * 32.0)));
-              if (sliceHash > 1.0 - glitch * 0.52) {
-                float shift = (hash12(vec2(sliceHash * 99.0, tTick)) - 0.5) * 0.11 * glitch;
-                uv.x += shift;
+            if (glitch > 0.025) {
+              // Interlaced odd/even NTSC field comb-tear during severe anomaly spikes
+              float fieldShift = (mod(lineY, 2.0) - 0.5) * 0.016 * glitch;
+              uv.x += fieldShift;
+              float sliceHash = hash12(vec2(floor(uv.y * 42.0), floor(uTime * 30.0)));
+              if (sliceHash > 1.0 - glitch * 0.50) {
+                uv.x += (hash12(vec2(sliceHash * 99.0, tTick)) - 0.5) * 0.105 * glitch;
               }
-              // Vertical micro-jitter
-              uv.y += (hash11(tTick * 1.7) - 0.5) * 0.009 * glitch;
+              uv.y += (hash11(tTick * 1.7) - 0.5) * 0.008 * glitch;
             }
           }
           uv = clamp(uv, 0.001, 0.999);
 
-          // 3. Analog NTSC chromatic aberration + subtle edge fringing
-          vec2 fromCenter = uv - 0.5;
-          float edgeDist = length(fromCenter);
-          float caAmt = analog * (0.0005 + edgeDist * 0.0016 + dread * 0.0012 + glitch * 0.014);
-          vec2 caVec = vec2(caAmt, caAmt * 0.22 * sign(fromCenter.y));
-
-          vec3 lin = vec3(0.0);
-          lin.r = texture2D(tDiffuse, clamp(uv + caVec, 0.001, 0.999)).r;
+          // 3. Sampling & NTSC Chromatic Aberration (Potato Mode uses single-tap base + cheap edge CA)
           vec4 mid = texture2D(tDiffuse, uv);
-          lin.g = mid.g;
-          // Watchers write alpha 0: they were filmed on other stock, so no grade touches them
           float otherFilm = 1.0 - clamp(mid.a, 0.0, 1.0);
+          vec3 lin = mid.rgb;
 
-          lin.b = texture2D(tDiffuse, clamp(uv - caVec, 0.001, 0.999)).b;
-
-          if (otherFilm > 0.5) lin = vec3(mid.g);
-
-          // Subtle horizontal NTSC chroma smear / ghosting
-          if (analog > 0.5) {
-            vec3 ghost = texture2D(tDiffuse, clamp(uv - vec2(0.0055 + glitch * 0.012, 0.0), 0.001, 0.999)).rgb;
-            lin = mix(lin, max(lin, ghost * 0.92), 0.16 + glitch * 0.22);
+          if (otherFilm > 0.5) {
+            lin = vec3(mid.g);
+          } else if (analog > 0.5 && (uPotato < 0.5 || glitch > 0.12)) {
+            vec2 fromCenter = uv - 0.5;
+            float edgeDist = length(fromCenter);
+            float caAmt = 0.0005 + edgeDist * 0.0015 + dread * 0.0012 + glitch * 0.014;
+            vec2 caVec = vec2(caAmt, caAmt * 0.22 * sign(fromCenter.y));
+            lin.r = texture2D(tDiffuse, clamp(uv + caVec, 0.001, 0.999)).r;
+            lin.b = texture2D(tDiffuse, clamp(uv - caVec, 0.001, 0.999)).b;
           }
 
-          // 4. Soft phosphor halation / highlight bloom (makes fluorescents, lantern & rift glow eerily)
-          vec2 texel = 1.0 / max(uRes, vec2(120.0));
-          vec3 b1 = texture2D(tDiffuse, clamp(uv + vec2(texel.x * 2.0, 0.0), 0.001, 0.999)).rgb;
-          vec3 b2 = texture2D(tDiffuse, clamp(uv - vec2(texel.x * 2.0, 0.0), 0.001, 0.999)).rgb;
-          vec3 b3 = texture2D(tDiffuse, clamp(uv + vec2(0.0, texel.y * 2.0), 0.001, 0.999)).rgb;
-          vec3 b4 = texture2D(tDiffuse, clamp(uv - vec2(0.0, texel.y * 2.0), 0.001, 0.999)).rgb;
-          vec3 avgBloom = (b1 + b2 + b3 + b4) * 0.25;
-          float bloomLuma = dot(avgBloom, vec3(0.299, 0.587, 0.114));
-          vec3 halation = avgBloom * smoothstep(0.52, 1.35, bloomLuma) * (0.28 + dread * 0.16);
-          lin += halation;
+          // 4. Soft diagonal phosphor halation & NTSC chroma smear (skipped in Potato Mode for speed)
+          if (uPotato < 0.5) {
+            if (analog > 0.5) {
+              vec3 ghost = texture2D(tDiffuse, clamp(uv - vec2(0.005 + glitch * 0.011, 0.0), 0.001, 0.999)).rgb;
+              lin = mix(lin, max(lin, ghost * 0.90), 0.14 + glitch * 0.20);
+            }
+            vec2 texel = 1.65 / max(uRes, vec2(120.0));
+            vec3 b1 = texture2D(tDiffuse, clamp(uv + vec2( texel.x,  texel.y), 0.001, 0.999)).rgb;
+            vec3 b2 = texture2D(tDiffuse, clamp(uv + vec2(-texel.x,  texel.y), 0.001, 0.999)).rgb;
+            vec3 b3 = texture2D(tDiffuse, clamp(uv + vec2( texel.x, -texel.y), 0.001, 0.999)).rgb;
+            vec3 b4 = texture2D(tDiffuse, clamp(uv + vec2(-texel.x, -texel.y), 0.001, 0.999)).rgb;
+            vec3 avgBloom = (b1 + b2 + b3 + b4) * 0.25;
+            float bloomLuma = dot(avgBloom, vec3(0.299, 0.587, 0.114));
+            lin += avgBloom * smoothstep(0.55, 1.40, bloomLuma) * (0.26 + dread * 0.14);
+          }
 
           // Subtle analog exposure micro-flicker + muzzle/anomaly flash
-          float flicker = 1.0 + analog * (sin(uTime * 17.3) * 0.012 + (hash11(floor(uTime * 15.0)) - 0.5) * (0.018 + dread * 0.045));
+          float flicker = 1.0 + analog * (sin(uTime * 17.3) * 0.010 + (hash11(floor(uTime * 15.0)) - 0.5) * (0.016 + dread * 0.042));
           lin = lin * uExposure * flicker + vec3(uFlash * 0.95, uFlash * 0.86, uFlash * 0.72);
 
-          // ACES filmic tone map -> sRGB
+          // ACES filmic tone map -> sRGB with deep Silent Hill shadow floor
           vec3 srgb = pow(acesFilm(lin), vec3(1.0 / 2.2));
-
-          // 5. Clean analog film black point & eerie blue-tape color cast (NO shadow-crushing S-curve!)
-          srgb = clamp((srgb - 0.01) * 1.02, 0.0, 1.0);
+          // Deepen near-black floor subtly so darkness feels truly suffocating around flashlight pools
+          srgb = clamp(srgb * smoothstep(0.0, 0.08, dot(srgb, vec3(0.299, 0.587, 0.114)) + 0.045), 0.0, 1.0);
           float luma = dot(srgb, vec3(0.299, 0.587, 0.114));
 
-          // Subtle shadow cool-slate magnetic tape look + canon Blue cerulean / Green verdant / Violet dusk tinge
-          vec3 coldShadow = mix(vec3(0.95, 0.99, 1.04), vec3(0.82, 0.96, 1.18), uBlueGrade);
-          coldShadow = mix(coldShadow, vec3(0.84, 1.12, 0.88), uGreenGrade);
-          coldShadow = mix(coldShadow, vec3(1.04, 0.86, 1.18), uVioletGrade);
-          srgb *= mix(coldShadow, vec3(1.01, 1.01, 1.0), smoothstep(0.14, 0.82, luma));
+          // 5. Full 5-World SCP-093 Color Grading (Blue / Green / Violet / Yellow / Red)
+          vec3 coldShadow = mix(vec3(0.95, 0.99, 1.04), vec3(0.80, 0.96, 1.20), uBlueGrade);
+          coldShadow = mix(coldShadow, vec3(0.84, 1.13, 0.88), uGreenGrade);
+          coldShadow = mix(coldShadow, vec3(1.05, 0.85, 1.20), uVioletGrade);
+          coldShadow = mix(coldShadow, vec3(1.16, 1.01, 0.68), uYellowGrade);
+          coldShadow = mix(coldShadow, vec3(1.22, 0.76, 0.72), uRedGrade);
+          srgb *= mix(coldShadow, vec3(1.01, 1.01, 1.0), smoothstep(0.14, 0.84, luma));
+
           if (uGreenGrade > 0.005) {
-            // Canon Green Test: deeper greens + subtle green tinge while preserving normal object colors underneath!
-            float greenDominance = clamp((srgb.g - max(srgb.r, srgb.b)) * 2.4, 0.0, 1.0);
-            vec3 deeperGreen = vec3(srgb.r * 0.95, min(1.0, srgb.g * (1.05 + greenDominance * 0.14) + 0.008), srgb.b * 0.94);
+            float greenDom = clamp((srgb.g - max(srgb.r, srgb.b)) * 2.4, 0.0, 1.0);
+            vec3 deeperGreen = vec3(srgb.r * 0.94, min(1.0, srgb.g * (1.06 + greenDom * 0.14) + 0.008), srgb.b * 0.93);
             srgb = mix(srgb, deeperGreen, uGreenGrade * 0.58);
           }
           if (uVioletGrade > 0.005) {
-            // Canon Violet Test: bruised dusk violet cast over gray silent concrete while preserving amber/brown & CRT hues!
-            vec3 violetTint = vec3(min(1.0, srgb.r * 1.03 + 0.012), srgb.g * 0.93, min(1.0, srgb.b * 1.10 + 0.018));
-            srgb = mix(srgb, violetTint, uVioletGrade * 0.54);
+            vec3 violetTint = vec3(min(1.0, srgb.r * 1.04 + 0.012), srgb.g * 0.92, min(1.0, srgb.b * 1.12 + 0.018));
+            srgb = mix(srgb, violetTint, uVioletGrade * 0.55);
+          }
+          if (uYellowGrade > 0.005) {
+            // Sickly corporate sodium-amber cast with cold bruised shadows
+            vec3 yellowTint = vec3(min(1.0, srgb.r * 1.10 + 0.015), min(1.0, srgb.g * 1.02 + 0.008), srgb.b * 0.76);
+            srgb = mix(srgb, yellowTint, uYellowGrade * 0.52);
+          }
+          if (uRedGrade > 0.005) {
+            // Oxidized iron-crimson darkroom cast while preserving cold electric-blue Tears pipes!
+            float blueDom = clamp((srgb.b - srgb.r) * 2.2, 0.0, 1.0);
+            vec3 redTint = vec3(min(1.0, srgb.r * 1.14 + 0.016), srgb.g * 0.84, srgb.b * (0.82 + blueDom * 0.36));
+            srgb = mix(srgb, redTint, uRedGrade * 0.58);
           }
 
+          // Watchers remain on stark achromatic 1974 B&W film stock
           srgb = mix(srgb, vec3(luma) * vec3(1.02, 1.0, 0.95), step(0.5, otherFilm));
 
-          // Dread desaturation + cold sickly contrast shift
+          // Dread desaturation + cold contrast
           if (dread > 0.005 || glitch > 0.005) {
-            float amt = clamp(dread * 0.34 + glitch * 0.42, 0.0, 0.78);
-            vec3 coldGray = vec3(luma * 0.88, luma * 0.95, luma * 1.04);
+            float amt = clamp(dread * 0.36 + glitch * 0.44, 0.0, 0.80);
+            vec3 coldGray = vec3(luma * 0.86, luma * 0.94, luma * 1.04);
             srgb = mix(srgb, coldGray, amt);
           }
 
-          // 6. Shadow-weighted analog tape snow grain (fine low-light ISO noise)
+          // 6. Shadow-weighted analog tape snow grain
           vec2 px = floor(uv * uRes);
           if (analog > 0.5) {
             float n1 = hash12(px + vec2(fract(uTime * 37.3) * 197.0, fract(uTime * 19.7) * 131.0)) - 0.5;
-            float darkWeight = mix(0.85, 0.28, smoothstep(0.06, 0.75, luma));
-            float grainAmp = (0.042 * darkWeight) + dread * 0.026 + glitch * 0.18;
+            float darkWeight = mix(0.88, 0.24, smoothstep(0.05, 0.72, luma));
+            float grainAmp = (0.040 * darkWeight) + dread * 0.028 + glitch * 0.19;
             srgb = clamp(srgb + n1 * grainAmp, 0.0, 1.0);
 
-            // Subtle white horizontal VHS dropout flecks ONLY during strong glitch spikes
             if (glitch > 0.22) {
               float drop = hash12(vec2(floor(uv.x * 16.0), lineY + tTick * 7.0));
-              if (drop > 0.995 - glitch * 0.02) {
-                srgb = mix(srgb, vec3(0.86, 0.90, 0.94), 0.65 * glitch);
+              if (drop > 0.994 - glitch * 0.022) {
+                srgb = mix(srgb, vec3(0.88, 0.92, 0.96), 0.68 * glitch);
               }
             }
           }
 
-          // 7. PS1 5-bit Bayer ordered dithering
+          // 7. Branchless PS1 5-bit Bayer ordered dithering via 4x4 DataTexture lookup
           vec3 col = srgb;
           if (uDither > 0.5) {
-            float d = (bayer4(px) - 0.5) / 28.0;
+            float bayer = texture2D(uBayer, (px + 0.5) * 0.25).r;
+            float d = (bayer - 0.5) / 28.0;
             col = clamp(col + d, 0.0, 1.0);
             col = floor(col * 31.0 + 0.5) / 31.0;
           }
 
-          // 8. Scanlines (crisp phosphor lines)
+          // 8. Moire-free smooth CRT phosphor scanlines
           if (uScanlines > 0.5) {
-            float scan = 0.91 + 0.09 * mod(px.y, 2.0);
-            col *= scan;
+            float scanWave = 0.5 + 0.5 * sin(uv.y * uRes.y * 6.2831853);
+            col *= 0.90 + 0.10 * scanWave;
           }
 
-          // 9. Dynamic Vignette + Heartbeat Dread Tunnel Vision
-          if (uVignette > 0.5 || dread > 0.01) {
+          // 9. Dynamic Vignette + Heartbeat Dread Tunnel Vision + Tears Ichor Rim (for Unclean Ending / Hits)
+          if (uVignette > 0.5 || dread > 0.01 || uIchor > 0.01) {
             vec2 v = vUv * 2.0 - 1.0;
             float r2 = dot(v, v);
             float hbPulse = pow(max(0.0, sin(uTime * (4.2 + dread * 3.8))), 6.0) * dread;
             float baseVig = uVignette > 0.5 ? 0.30 : 0.0;
-            float dreadVig = dread * 0.26 + hbPulse * 0.18 + glitch * 0.18;
-            float vig = clamp(1.0 - (baseVig + dreadVig) * r2, 0.16, 1.0);
+            float dreadVig = dread * 0.28 + hbPulse * 0.19 + glitch * 0.18;
+            float vig = clamp(1.0 - (baseVig + dreadVig) * r2, 0.12, 1.0);
             col *= vig;
+            if (uIchor > 0.01) {
+              float rim = smoothstep(0.35, 1.35, r2) * uIchor;
+              col = mix(col, vec3(0.22, 0.28, 0.07), rim * 0.72);
+            }
           }
 
           col *= (1.0 - clamp(uFade, 0.0, 1.0));
@@ -282,6 +331,19 @@ export class PS1Pipeline {
     this.postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat));
   }
 
+  private effectiveHeight(): number {
+    if (this.settings.potatoMode) {
+      return this.settings.resolutionHeight > 0 ? Math.min(240, this.settings.resolutionHeight) : 240;
+    }
+    return this.settings.resolutionHeight;
+  }
+
+  private updatePixelRatio(): void {
+    // Locking pixelRatio=1 in PS1 or Potato mode eliminates 4x redundant HiDPI post-pass work!
+    const lowRes = this.settings.potatoMode || this.settings.ps1Enabled || this.settings.resolutionHeight > 0;
+    this.renderer.setPixelRatio(lowRes ? 1 : Math.min(window.devicePixelRatio, 1.5));
+  }
+
   private createRT(targetHeight: number): THREE.WebGLRenderTarget {
     const aspect = Math.max(0.5, this.width / Math.max(1, this.height));
     const h = targetHeight > 0 ? targetHeight : Math.max(270, Math.round(this.height));
@@ -291,28 +353,31 @@ export class PS1Pipeline {
       minFilter: filter,
       magFilter: filter,
       format: THREE.RGBAFormat,
-      type: THREE.HalfFloatType,
+      type: this.supportsHalfFloat && !this.settings.potatoMode ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      stencilBuffer: false,
     });
   }
 
   public applySettings(settings: GameSettings): void {
-    const resChanged =
-      this.settings.resolutionHeight !== settings.resolutionHeight ||
-      this.settings.ps1Enabled !== settings.ps1Enabled;
+    const prevH = this.effectiveHeight();
+    const prevPotato = this.settings.potatoMode;
     this.settings = settings;
+    this.updatePixelRatio();
+    this.renderer.shadowMap.enabled = settings.flashlightShadows && !settings.potatoMode;
+    setLightBudgetPotato(settings.potatoMode);
     this.postMat.uniforms.uDither.value = settings.ps1Enabled ? 1.0 : 0.0;
     this.postMat.uniforms.uScanlines.value = settings.scanlines ? 1.0 : 0.0;
     this.postMat.uniforms.uVignette.value = settings.vignette ? 1.0 : 0.0;
     this.postMat.uniforms.uAnalog.value = settings.analogEffects ? 1.0 : 0.0;
-    if (resChanged) {
+    this.postMat.uniforms.uPotato.value = settings.potatoMode ? 1.0 : 0.0;
+    if (prevH !== this.effectiveHeight() || prevPotato !== settings.potatoMode) {
       this.rebuildRT();
     }
   }
 
   private rebuildRT(): void {
-    const h = this.settings.ps1Enabled ? this.settings.resolutionHeight : 0;
     this.rt.dispose();
-    this.rt = this.createRT(h);
+    this.rt = this.createRT(this.effectiveHeight());
     this.postMat.uniforms.tDiffuse.value = this.rt.texture;
     this.postMat.uniforms.uRes.value.set(this.rt.width, this.rt.height);
   }
@@ -321,16 +386,30 @@ export class PS1Pipeline {
     this.width = width;
     this.height = height;
     this.renderer.setSize(width, height);
+    this.updatePixelRatio();
     this.rebuildRT();
   }
 
-  public setHorrorState(dread: number, glitch: number, flash = 0, blueGrade = 0, greenGrade = 0, violetGrade = 0): void {
+  public setHorrorState(
+    dread: number,
+    glitch: number,
+    flash = 0,
+    blueGrade = 0,
+    greenGrade = 0,
+    violetGrade = 0,
+    yellowGrade = 0,
+    redGrade = 0,
+    ichor = 0
+  ): void {
     this.postMat.uniforms.uDread.value = THREE.MathUtils.clamp(dread, 0, 1);
     this.postMat.uniforms.uGlitch.value = THREE.MathUtils.clamp(glitch, 0, 1);
     this.postMat.uniforms.uFlash.value = THREE.MathUtils.clamp(flash, 0, 1);
     this.postMat.uniforms.uBlueGrade.value = THREE.MathUtils.clamp(blueGrade, 0, 1);
     this.postMat.uniforms.uGreenGrade.value = THREE.MathUtils.clamp(greenGrade, 0, 1);
     this.postMat.uniforms.uVioletGrade.value = THREE.MathUtils.clamp(violetGrade, 0, 1);
+    this.postMat.uniforms.uYellowGrade.value = THREE.MathUtils.clamp(yellowGrade, 0, 1);
+    this.postMat.uniforms.uRedGrade.value = THREE.MathUtils.clamp(redGrade, 0, 1);
+    this.postMat.uniforms.uIchor.value = THREE.MathUtils.clamp(ichor, 0, 1);
   }
 
   public setFade(amount: number): void {
@@ -350,7 +429,6 @@ export class PS1Pipeline {
     this.renderer.render(this.postScene, this.postCam);
   }
 
-  /** Compile everything in `scene` before anybody has to look at it. Does not block. */
   public async warm(scene: THREE.Scene, camera: THREE.Camera): Promise<void> {
     scene.updateMatrixWorld(true);
     budgetLights(scene, camera);
@@ -363,6 +441,7 @@ export class PS1Pipeline {
 
   public dispose(): void {
     this.rt.dispose();
+    this.bayerTex.dispose();
     this.postMat.dispose();
     this.renderer.dispose();
   }

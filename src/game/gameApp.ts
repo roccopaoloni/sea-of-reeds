@@ -39,7 +39,12 @@ import {
   SurfacePlayerTarget,
   blueCanonTerrainHeight,
 } from './blueTestWorld';
-import { BoxCollider, resolveHorizontalCollisions } from './collision';
+import {
+  BoxCollider,
+  clampCeilingHit,
+  hasOverheadClearance,
+  moveWithHorizontalCollisions,
+} from './collision';
 import { HorrorDirector } from './director';
 import { EndingId, EndingWorld } from './endingWorld';
 import { FirstPersonRig } from './firstPersonRig';
@@ -200,6 +205,7 @@ export class GameApp {
   private input: InputManager;
   private ui: UIManager;
   private store = new GameStateStore();
+  private violetHuskHits = 0;
 
   private camera: THREE.PerspectiveCamera;
   private fpRig: FirstPersonRig;
@@ -423,6 +429,7 @@ export class GameApp {
         this.audio.unlock();
         this.audio.playOneShot('sfx_switch', { volume: 0.28, rate: 1.05 });
       },
+      onDiscoverDoc: (docId) => this.store.discoverDoc(docId),
     });
 
     this.photos = new PhotoSystem(this.pipeline.renderer, this.horror, this.voice, uiRoot);
@@ -466,6 +473,19 @@ export class GameApp {
           }
           this.startMirrorPlacement(this.store.data.discColor);
         }
+      },
+      onInspectBoard: () => {
+        const discovered = this.store.data.discoveredDocs
+          .filter((id): id is keyof typeof DOCUMENTS => id in DOCUMENTS)
+          .map((id) => ({ id, doc: DOCUMENTS[id] }));
+        const photoItems = this.photos.photos.map((p) => ({
+          area: p.area,
+          url: p.prints[0],
+          figure: p.figure,
+        }));
+        this.ui.showArchive(discovered, photoItems, this.photos.evidence, 3);
+        this.input.exitPointerLock();
+        this.input.clearMouseDelta();
       },
       hasDisc: () => this.hasDisc,
       getDiscColor: () => this.store.data.discColor,
@@ -937,7 +957,8 @@ export class GameApp {
         this.voice.line('green_groan_vibe', true);
       },
       onReturnTooEarly: () => {
-        this.voice.line('green_return_early', true);
+        this.audio.playTouchKeyBeep(true);
+        this.ui.showToast('INSPECT THE STREAMLINED CARS IN THE AVENUE FIRST', 3.4);
       },
       onReturnThroughRift: () => this.triggerGreenExtractionSequence(),
       onNetworkAction: (action) => {
@@ -1330,7 +1351,7 @@ export class GameApp {
     }
 
     const crossingColor = this.net.lobby?.crossingColor ?? this.store.data.discColor;
-    this.enterBlueTest(crossingColor);
+    this.enterBlueTest(crossingColor, true);
     this.underground = false;
     this.blueWorld.activateReturnSurfaceState();
     this.blueWorld.watchersRevealed = true;
@@ -1376,6 +1397,7 @@ export class GameApp {
       if (!this.fpRig.firePistol()) return;
       this.fireCooldown = 0.42;
       this.audio.playGunshot();
+      if (!this.level.outdoors) this.horror.earRing(0.45, 1.9);
       this.pitch = THREE.MathUtils.clamp(this.pitch + 0.055, -1.38, 1.38);
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.034);
       this.flashLevel = 0.72;
@@ -1499,11 +1521,12 @@ export class GameApp {
   }
 
   public async init(): Promise<void> {
-    await Promise.all([this.hubScene.load(), this.greenWorld.load()]);
+    // Only block startup on the lightweight Hub (~786KB) so title screen opens instantly on potato PCs!
+    await this.hubScene.load();
+    void this.greenWorld.load();
     this.enterTitle();
     this.running = true;
 
-    // Auto-open Lobby Join modal if opened via an invite link (?join=CODE)
     const joinParam = new URLSearchParams(window.location.search).get('join');
     if (joinParam) {
       this.ui.showLobbyModal(sanitizeRoomCode(joinParam));
@@ -1513,38 +1536,31 @@ export class GameApp {
     void this.warmEverything();
   }
 
-  /** Compile every place while somebody is reading the title screen, so that no door ever opens onto a frozen frame. */
+  /** Warm only the Hub shader pipeline cleanly (avoid constructing 4 extra worlds on title screen!). */
   private async warmEverything(): Promise<void> {
-    const rest = (ms: number): Promise<void> => new Promise((done) => window.setTimeout(done, ms));
     const eye = new THREE.PerspectiveCamera(70, 1.6, 0.06, 650);
     try {
       await this.pipeline.warm(this.hubScene.scene, eye);
-      await this.pipeline.warm(this.blueWorld.scene, eye);
-      await this.pipeline.warm(this.greenWorld.scene, eye);
-      for (const make of [
-        () => new YellowTestWorld(this.levelHost),
-        () => new RedTestWorld(this.levelHost),
-        () => new InsideWorld(this.levelHost, 0),
-        () => new EndingWorld(this.levelHost, 'lost'),
-      ]) {
-        await rest(250);
-        const level = make();
-        await rest(900);
-        await this.pipeline.warm(level.scene, eye);
-        level.dispose();
-      }
-      const violet = this.violetWorld;
-      for (let i = 0; i < 60 && !violet.isLoaded(); i++) await rest(250);
-      await this.pipeline.warm(violet.scene, eye);
     } catch (err) {
       console.warn('Could not prepare shaders early:', err);
     }
   }
 
-  /** Give back the graphics memory of a place that is about to be rebuilt. Shared models upload again on demand. */
+  /** Properly release per-scene GPU memory (geometries & non-shared CanvasTexture/ShaderMaterials) on rebuild. */
   private releaseScene(scene: THREE.Scene): void {
     if (this.camera.parent === scene) scene.remove(this.camera);
-    scene.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+    scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m && (m as THREE.ShaderMaterial).isShaderMaterial) {
+            m.dispose();
+          }
+        }
+      }
+    });
   }
 
   private startTitleAudio(): void {
@@ -1560,7 +1576,8 @@ export class GameApp {
   private enterTitle(): void {
     this.hubScene.setStage(this.soloCanonStageIndex, this.photos.photos);
     this.leaveLevel();
-    this.photos.hide();
+    this.photos.hide(this.camera, settingsManager.get().fov);
+    this.director.reset('title');
     this.voice.clear();
     this.inTitle = true;
     this.activeArea = 'hub';
@@ -1891,13 +1908,17 @@ export class GameApp {
     window.setTimeout(() => {
       if (this.activeArea !== 'hub' || this.inTitle) return;
       this.voice.line(['hub_intro', 'hub_intro_2', 'hub_intro_3', 'hub_intro_4', 'hub_intro_5'][stageNum - 1] ?? 'hub_intro');
-      if (stageNum === 1) this.voice.line('hub_intro_tone');
+      if (stageNum === 1 && !this.store.data.toldAboutTone) {
+        this.store.data.toldAboutTone = true;
+        this.store.save();
+        this.voice.line('hub_intro_tone');
+      }
     }, 2200);
   }
 
-  private enterBlueTest(crossingColor?: DiscColor): void {
+  private enterBlueTest(crossingColor?: DiscColor, keepTakenCount = false): void {
     this.audio.unlock();
-    this.leaveLevel();
+    this.leaveLevel(!keepTakenCount);
     this.voice.clear();
     this.inTitle = false;
     this.activeArea = 'blue';
@@ -2335,9 +2356,7 @@ export class GameApp {
     this.voice.clear();
 
     if (this.net.isOnline()) {
-      if (this.net.isHost()) {
-        this.net.hostMarkPlayerKilled(this.net.myId);
-      }
+      this.net.sendGreenAction({ action: 'player_killed' });
       const remaining = this.getAliveUnextractedPeerIds();
       if (remaining.length > 0) {
         this.enterSpectatorMode('dead');
@@ -2530,12 +2549,16 @@ export class GameApp {
         this.input.clearMouseDelta();
       },
       onInspectBrokenElevator: () => {
-        this.audio.playOneShot('sfx_creak', { volume: 0.4, rate: 0.72, maxDuration: 0.9 });
+        this.audio.playOneShot('sfx_creak', { volume: 0.45, rate: 0.72, maxDuration: 0.9 });
+        this.ui.showToast('LEFT SHAFT EMPTY · CABLES SEVERED FAR BELOW', 3.4);
       },
       onOpenElevatorKeypad: () => {
         if (this.spectating || this.violetElevSeq || this.activeArea !== 'violet') return;
         this.audio.playTouchKeyBeep(false);
-        const canReturnGround = this.violetWorld.watchersPanicDone;
+        const canReturnGround = this.violetWorld.watchersPanicDone && this.violetWorld.binderTaken;
+        if (this.violetWorld.watchersPanicDone && !this.violetWorld.binderTaken) {
+          this.ui.showToast('TAKE THE LORD\'S TEARS BINDER FROM THE RECEPTION DESK FIRST', 3.6);
+        }
         this.ui.showElevatorKeypadModal({
           currentFloor: this.violetWorld.currentFloor,
           floor74Lit: this.violetWorld.f114Btn74Lit,
@@ -2563,6 +2586,7 @@ export class GameApp {
       },
       onInspectF114TV: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.35, rate: 0.75 });
+        this.ui.showToast('WIDE GLASS SCREEN · UNPLUGGED · FAINT HANDPRINT BEHIND THE DUST', 3.4);
       },
       onViewF114South: () => {
         this.audio.playSubDrop(0.55, 1.3);
@@ -2603,6 +2627,7 @@ export class GameApp {
       },
       onInspectEmptyMedCab: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.35, rate: 1.05 });
+        this.ui.showToast('CABINET SCRUBBED CLEAN · SMELLS OF AMBER SALT', 3.2);
       },
       onDetonateC4: () => {
         this.audio.playC4Detonation();
@@ -2712,6 +2737,13 @@ export class GameApp {
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.06);
         this.glitchLevel = Math.max(this.glitchLevel, 0.82);
         this.flashLevel = Math.max(this.flashLevel, 0.45);
+        this.violetHuskHits++;
+        if (this.violetHuskHits >= 2) {
+          this.violetHuskHits = 0;
+          this.finishLocalVioletKill();
+        } else {
+          this.ui.showToast('WOUNDED · SHOOT IT OR FALL BACK', 2.8);
+        }
       },
       onClimaxGuardMauled: (guardNum, pos) => {
         this.horror.fleshCrunch(pos, 1.2);
@@ -2791,7 +2823,8 @@ export class GameApp {
         this.flashLevel = Math.max(this.flashLevel, 0.22);
       },
       onReturnTooEarly: () => {
-        this.voice.line('green_return_early', true);
+        this.audio.playTouchKeyBeep(true);
+        this.ui.showToast('INSPECT THE STREAMLINED CARS IN THE AVENUE FIRST', 3.4);
       },
       onReturnThroughRift: () => {
         this.triggerVioletExtractionSequence();
@@ -2970,7 +3003,11 @@ export class GameApp {
 
     if (seq.phase === 'boarding') {
       const cab = this.violetWorld.getElevatorCabInfo(seq.fromFloor);
-      const players = this.collectVioletPlayers().filter((p) => Math.abs(p.pos.y - cab.floorY) < 4.5);
+      const players = this.collectVioletPlayers().filter(
+        (p) =>
+          Math.abs(p.pos.y - cab.floorY) < 4.5 &&
+          (seq.fromFloor !== 1 || (Math.abs(p.pos.x) < 12 && p.pos.z < -22))
+      );
       const playersInside = players.filter((p) => this.violetWorld.isInsideElevatorCab(p.pos, seq.fromFloor, 0.12));
       const esc = this.violetWorld.getEscortsInsideElevatorCount(seq.fromFloor);
 
@@ -3299,9 +3336,7 @@ export class GameApp {
     this.voice.clear();
 
     if (this.net.isOnline()) {
-      if (this.net.isHost()) {
-        this.net.hostMarkPlayerKilled(this.net.myId);
-      }
+      this.net.sendVioletAction({ action: 'player_killed' });
       const remaining = this.getAliveUnextractedPeerIds();
       if (remaining.length > 0) {
         this.ui.showToast('YOU ARE WATCHING THEM NOW', 4.0);
@@ -3653,11 +3688,29 @@ export class GameApp {
 
     // Keep C as the safe browser crouch key; only honor ControlLeft in fullscreen (where Keyboard Lock traps Ctrl+W!)
     const allowCtrlCrouch = Boolean(document.fullscreenElement);
-    const crouch =
+    const wantCrouch =
       this.activeArea !== 'inside' &&
       (this.input.isDown('KeyC') || (allowCtrlCrouch && this.input.isDown('ControlLeft')));
+
+    const rad = 0.34;
+    const activeColliders: BoxCollider[] = this.level
+      ? this.level.colliders()
+      : this.activeArea === 'hub'
+        ? this.hubScene.colliders
+        : this.activeArea === 'green'
+          ? this.greenWorld.getCollidersForZone(this.greenZone)
+          : this.activeArea === 'violet'
+            ? this.violetWorld.getCollidersForZone(this.violetZone)
+            : this.underground
+              ? this.blueWorld.bunkerColliders
+              : this.blueWorld.surfaceColliders;
+
+    // Prevent uncrouching straight into a low ceiling/desk collider!
+    const curH = 1.65 - this.crouchBlend * 0.5;
+    const canStand = wantCrouch || hasOverheadClearance(this.playerPos, rad, curH, 1.65, activeColliders);
+    const crouch = wantCrouch || !canStand;
     const sprint = this.input.isDown('ShiftLeft') && !crouch;
-    this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, crouch ? 1 : 0, dt * 10);
+    this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, crouch ? 1 : 0, 1 - Math.exp(-10 * dt));
 
     let fwd = 0;
     let right = 0;
@@ -3673,13 +3726,20 @@ export class GameApp {
       moveDir.set(-sy * fwd + cy * right, 0, -cy * fwd - sy * right).normalize();
     }
 
-    const violetSlow = this.activeArea === 'violet' ? this.violetWorld.playerSlowFactor : 1;
-    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? 5.15 : 3.05) * (this.level?.speedScale ?? 1) * violetSlow;
+    const worldSlow =
+      this.activeArea === 'violet'
+        ? this.violetWorld.playerSlowFactor
+        : this.activeArea === 'blue'
+          ? this.blueWorld.playerSlowFactor
+          : this.activeArea === 'green'
+            ? this.greenWorld.playerSlowFactor
+            : 1;
+    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? 5.15 : 3.05) * (this.level?.speedScale ?? 1) * worldSlow;
     const before = this.playerPos.clone();
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
-    this.playerPos.x += moveDir.x * speed * dt;
-    this.playerPos.z += moveDir.z * speed * dt;
+    const stepDX = moveDir.x * speed * dt;
+    const stepDZ = moveDir.z * speed * dt;
 
     if (this.isGrounded && this.activeArea !== 'inside' && this.input.consumePress('Space')) {
       this.playerVelY = 3.2;
@@ -3688,11 +3748,12 @@ export class GameApp {
     this.playerVelY -= 11.5 * dt;
     this.playerPos.y += this.playerVelY * dt;
 
-    const rad = 0.34;
     const h = 1.65 - this.crouchBlend * 0.5;
+    // Prevent jumping through low ceilings!
+    this.playerVelY = clampCeilingHit(this.playerPos, rad, h, this.playerVelY, activeColliders);
 
     if (this.level) {
-      resolveHorizontalCollisions(this.playerPos, rad, h, this.level.colliders());
+      moveWithHorizontalCollisions(this.playerPos, stepDX, stepDZ, rad, h, activeColliders);
       this.level.constrain(before, this.playerPos);
       const floorY = this.level.floorAt(this.playerPos.x, this.playerPos.z, this.playerPos.y);
       const onSlope = this.isGrounded && this.playerPos.y - floorY < 0.4;
@@ -3704,31 +3765,33 @@ export class GameApp {
         this.isGrounded = false;
       }
     } else if (this.activeArea === 'hub') {
-      resolveHorizontalCollisions(this.playerPos, rad, h, this.hubScene.colliders, this.hubScene.walkBounds);
+      moveWithHorizontalCollisions(this.playerPos, stepDX, stepDZ, rad, h, activeColliders, this.hubScene.walkBounds);
       if (this.playerPos.y <= 0) {
         this.playerPos.y = 0;
         this.playerVelY = 0;
         this.isGrounded = true;
+      } else {
+        this.isGrounded = false;
       }
     } else if (this.activeArea === 'green') {
-      const colliders = this.greenWorld.getCollidersForZone(this.greenZone);
       const bounds =
         this.greenZone === 'exterior'
           ? { minX: -120, maxX: 90, minZ: -90, maxZ: 60 }
           : undefined;
-      resolveHorizontalCollisions(this.playerPos, rad, h, colliders, bounds);
+      moveWithHorizontalCollisions(this.playerPos, stepDX, stepDZ, rad, h, activeColliders, bounds);
       const resolved = this.greenWorld.resolveZoneAndFloor(this.playerPos.x, this.playerPos.z, this.greenZone);
       this.greenZone = resolved.zone;
       this.greenOnSilentStairs = resolved.onSilentStairs;
       this.underground = this.greenZone === 'bunker';
-      if (this.playerPos.y <= resolved.floorY) {
+      const onSlope = this.isGrounded && this.playerPos.y - resolved.floorY < 0.42;
+      if (this.playerPos.y <= resolved.floorY || onSlope) {
         this.playerPos.y = resolved.floorY;
         this.playerVelY = 0;
         this.isGrounded = true;
+      } else {
+        this.isGrounded = false;
       }
     } else if (this.activeArea === 'violet') {
-      // Seamlessly transition between street and X.E.A. lobby through the ajar etched glass doors at Z = -22!
-      // Keep outer Blank City buildings (142 Vesper Row at X < -16 & Mercantile at X > +16) in 'street' zone!
       if (this.violetWorld.currentFloor === 1) {
         this.violetZone = this.playerPos.z < -22.0 && Math.abs(this.playerPos.x) < 12.0 ? 'lobby' : 'street';
       } else if (this.violetWorld.currentFloor === 114) {
@@ -3737,7 +3800,7 @@ export class GameApp {
         this.violetZone = 'floor74';
       }
       const colliders = this.violetWorld.getCollidersForZone(this.violetZone);
-      resolveHorizontalCollisions(this.playerPos, rad, h, colliders);
+      moveWithHorizontalCollisions(this.playerPos, stepDX, stepDZ, rad, h, colliders);
       const targetFloorY =
         this.violetZone === 'floor114'
           ? VIOLET_F114_Y
@@ -3746,30 +3809,38 @@ export class GameApp {
             : this.violetZone === 'lobby'
               ? VIOLET_LOBBY_Y
               : 0.0;
-      if (this.playerPos.y <= targetFloorY) {
+      const onSlope = this.isGrounded && this.playerPos.y - targetFloorY < 0.35;
+      if (this.playerPos.y <= targetFloorY || onSlope) {
         this.playerPos.y = targetFloorY;
         this.playerVelY = 0;
         this.isGrounded = true;
+      } else {
+        this.isGrounded = false;
       }
     } else if (!this.underground) {
-      resolveHorizontalCollisions(this.playerPos, rad, h, this.blueWorld.surfaceColliders, {
+      moveWithHorizontalCollisions(this.playerPos, stepDX, stepDZ, rad, h, activeColliders, {
         minX: -240,
         maxX: 240,
         minZ: -240,
         maxZ: 80,
       });
       const gy = blueCanonTerrainHeight(this.playerPos.x, this.playerPos.z);
-      if (this.playerPos.y <= gy) {
+      const onSlope = this.isGrounded && this.playerPos.y - gy < 0.45;
+      if (this.playerPos.y <= gy || onSlope) {
         this.playerPos.y = gy;
         this.playerVelY = 0;
         this.isGrounded = true;
+      } else {
+        this.isGrounded = false;
       }
     } else {
-      resolveHorizontalCollisions(this.playerPos, rad, h, this.blueWorld.bunkerColliders);
+      moveWithHorizontalCollisions(this.playerPos, stepDX, stepDZ, rad, h, activeColliders);
       if (this.playerPos.y <= BLUE_SHAFT_BOTTOM_Y) {
         this.playerPos.y = BLUE_SHAFT_BOTTOM_Y;
         this.playerVelY = 0;
         this.isGrounded = true;
+      } else {
+        this.isGrounded = false;
       }
     }
 
@@ -3797,6 +3868,7 @@ export class GameApp {
             rate: 0.82 + Math.random() * 0.22,
             lowpassHz: onGrass ? 1400 : 850,
           });
+          if (onGrass) this.horror.reedBrush(sprint ? 1.25 : 0.78);
         }
       }
     }
@@ -3819,10 +3891,14 @@ export class GameApp {
       this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 0.028);
     }
 
+    // Apply horizontal head-bob & shake along camera-LOCAL right vector (fixes world-+X bob bug!)
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+    const latOffset = Math.cos(this.bobTime) * bobAmp * 0.45 + sx;
     this.camera.position.set(
-      this.playerPos.x + Math.cos(this.bobTime) * bobAmp * 0.45 + sx,
+      this.playerPos.x + rightX * latOffset,
       this.playerPos.y + eyeH + Math.sin(this.bobTime * 2) * bobAmp + sy,
-      this.playerPos.z
+      this.playerPos.z + rightZ * latOffset
     );
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this.yaw;
@@ -3908,21 +3984,25 @@ export class GameApp {
         ) {
           this.cycleSpectateTarget(1);
         }
-      } else if (this.input.consumePress('KeyF') && this.fpRig.equipped && !this.mirrorPlaceSeq) {
-        const wasOn = this.fpRig.lanternOn;
-        this.fpRig.toggleLantern();
-        // Turning flashlight OFF during Green's Unclean encounter cleanly brings the .38 back up!
-        if (wasOn && this.activeArea === 'green' && this.greenWorld.uncleanStealthActive) {
-          this.fpRig.setPistolDrawn(true);
+      } else {
+        if (this.input.consumePress('KeyF') && this.fpRig.equipped && !this.mirrorPlaceSeq && this.activeArea !== 'inside') {
+          const wasOn = this.fpRig.lanternOn;
+          this.fpRig.toggleLantern();
+          if (wasOn && this.activeArea === 'green' && this.greenWorld.uncleanStealthActive) {
+            this.fpRig.setPistolDrawn(true);
+          }
+          this.audio.playOneShot('sfx_switch', { volume: 0.38 });
         }
-        this.audio.playOneShot('sfx_switch', { volume: 0.38 });
-      } else if (
-        (this.input.consumePress('KeyR') || this.input.consumePress('Digit1')) &&
-        ['blue', 'green', 'violet', 'yellow', 'red'].includes(this.activeArea) &&
-        this.fpRig.equipped
-      ) {
-        this.fpRig.setPistolDrawn(!this.fpRig.pistolDrawn);
-        this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 1.2, maxDuration: 0.32 });
+        const inCleanCar = this.activeArea === 'violet' && this.violetWorld.insideCleanCar;
+        if (
+          (this.input.consumePress('KeyR') || this.input.consumePress('Digit1')) &&
+          ['blue', 'green', 'violet', 'yellow', 'red'].includes(this.activeArea) &&
+          this.fpRig.equipped &&
+          !inCleanCar
+        ) {
+          this.fpRig.setPistolDrawn(!this.fpRig.pistolDrawn);
+          this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 1.2, maxDuration: 0.32 });
+        }
       }
       if (!this.spectating && this.input.consumeLeftClick()) {
         if (this.photos.raised > 0.5) this.takePhoto();
@@ -4265,13 +4345,13 @@ export class GameApp {
     return this.blueWorld.scene;
   }
 
-  private leaveLevel(): void {
+  private leaveLevel(resetTaken = true): void {
     this.level?.dispose();
     this.level = null;
     this.outside?.level?.dispose();
     this.outside = null;
     this.pending = null;
-    this.timesTaken = 0;
+    if (resetTaken) this.timesTaken = 0;
     this.fpRig.setStrangeGun(false);
     this.fpRig.setHandsHidden(false);
     this.camera.near = 0.06;
@@ -4322,6 +4402,7 @@ export class GameApp {
     this.fpRig.resetAmmo();
     this.fpRig.setLanternOn(false);
     this.fpRig.setPistolDrawn(false);
+    this.photos.loadFilm();
     this.ui.setAmmoDisplay(false, 0);
     this.startLevelLoops(area);
     this.input.requestPointerLock();
@@ -4354,8 +4435,10 @@ export class GameApp {
   private enterInside(): void {
     this.outside = { area: this.activeArea, level: this.level };
     this.voice.clear();
+    this.director.reset('inside');
     this.dropoutBlackTimer = 0.9;
     this.placeInLevel('inside', new InsideWorld(this.levelHost, this.timesTaken));
+    this.fpRig.setEquipped(false);
     this.timesTaken++;
     this.startLevelLoops('inside');
     this.ui.setAmmoDisplay(false, 0);
@@ -4467,7 +4550,7 @@ export class GameApp {
       return;
     }
     this.store.beginAgain();
-    this.photos.forget();
+    // Preserve Polaroids across loops (only wiped on NEW SUBJECT) so players can unlock the Clean ending!
     this.ui.showCard(text[id][0], text[id][1], '#e8e2d2', 9);
     this.audio.stopAllLoops(1.5);
     this.dropoutBlackTimer = 12;
@@ -4521,7 +4604,12 @@ export class GameApp {
     this.ui.setCameraStamp(level.stamp ?? `REC ${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`);
     this.ui.setCableReadout(level.readout || null, level.readoutWarn);
     this.ui.setObjectiveHint(level.objective || null);
-    this.ui.setAmmoDisplay(!this.spectating && this.fpRig.equipped && this.fpRig.pistolDrawn, this.fpRig.ammo, this.fpRig.maxAmmo);
+    this.ui.setAmmoDisplay(
+      !this.spectating && this.fpRig.equipped && this.fpRig.pistolDrawn,
+      this.fpRig.ammo,
+      this.fpRig.maxAmmo,
+      this.fpRig.strange
+    );
 
     this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, level.dread, dt * 3);
     if (this.seenDread > 0.5 && live) {
@@ -4531,7 +4619,17 @@ export class GameApp {
         this.audio.playOneShot('sfx_heartbeat', { volume: 0.12 + this.seenDread * 0.26, lowpassHz: 320 });
       }
     }
-    this.pipeline.setHorrorState(this.seenDread, this.glitchLevel, this.flashLevel, ...level.grade);
+    this.pipeline.setHorrorState(
+      this.seenDread,
+      this.glitchLevel,
+      this.flashLevel,
+      level.grade[0] ?? 0,
+      level.grade[1] ?? 0,
+      level.grade[2] ?? 0,
+      level.grade[3] ?? 0,
+      level.grade[4] ?? 0,
+      level.ichor
+    );
     this.audio.updateListener(this.camera);
     this.pipeline.render(level.scene, this.camera, elapsed);
   }
@@ -4742,6 +4840,8 @@ export class GameApp {
     this.clearAllRemoteAvatars();
     this.knownLobbyPeers.clear();
     this.pendingBlueSnapshot = null;
+    this.pendingGreenSnapshot = null;
+    this.pendingVioletSnapshot = null;
     this.remoteMirrorSeq = null;
     this.spectating = false;
     this.spectateReason = null;
@@ -5056,6 +5156,7 @@ export class GameApp {
     this.blueWorld.watchersRevealed = true;
     this.blueWorld.triggerCableTwang();
     if (!this.spectating && !this.localDead) {
+      this.fpRig.resetAmmo();
       this.fpRig.setPistolDrawn(true);
     }
 
@@ -5107,7 +5208,7 @@ export class GameApp {
       this.spectateTargetId = null;
       this.cycleSpectateTarget(1);
     }
-    if (this.activeArea === 'blue') {
+    if (['blue', 'green', 'violet', 'yellow', 'red'].includes(this.activeArea)) {
       this.checkMultiplayerRoundEnd();
     }
   }
@@ -5175,6 +5276,7 @@ export class GameApp {
     this.fpRig.setEquipped(false);
     this.fpRig.setLanternOn(false);
     this.fpRig.setPistolDrawn(false);
+    this.photos.loadFilm();
     this.ui.setAmmoDisplay(false, 0);
     this.ui.setPrompt(null);
     this.cycleSpectateTarget(1);

@@ -60,7 +60,7 @@ export class HubHaunt {
         this.answered = true;
         this.ringIn = Infinity;
         this.voices.pickUp();
-        this.voices.say(['hub_phone', 'hub_phone', 'hub_phone_2', 'hub_phone_3', 'hub_phone_3'][this.stage], true);
+        this.voices.say(['hub_phone', 'hub_phone', 'hub_phone_2', 'hub_phone_3', 'hub_phone_4'][Math.min(4, this.stage)], true);
         this.wrongness += 0.12;
       },
     });
@@ -71,7 +71,8 @@ export class HubHaunt {
     this.age = 0;
     this.rings = 0;
     this.answered = false;
-    this.ringIn = stage >= 1 ? 15 : Infinity;
+    // Trigger quickly (5.5s) so players actually hear the haunting Annex phone before leaving!
+    this.ringIn = stage >= 1 ? 5.5 : Infinity;
     this.photoSaid = false;
     this.clockSaid = false;
     this.clockLook = 0;
@@ -120,6 +121,14 @@ export class HubHaunt {
       this.group.remove(p.mesh);
       p.maps.forEach((t) => t.dispose());
       p.mat.dispose();
+      p.mesh.geometry.dispose();
+      p.mesh.children.forEach((ch) => {
+        const cm = ch as THREE.Mesh;
+        if (cm.isMesh) {
+          cm.geometry.dispose();
+          if (cm.material instanceof THREE.Material) cm.material.dispose();
+        }
+      });
     }
     this.prints = [];
     const loader = new THREE.TextureLoader();
@@ -167,9 +176,9 @@ export class HubHaunt {
       this.ringIn = this.rings >= 7 ? Infinity : 4.2;
     }
 
-    if (this.stage >= 2 && !this.clockSaid && this.age > 8) {
-      this.clockLook = this.facing(CLOCK) > 0.96 ? this.clockLook + dt : 0;
-      if (this.clockLook > 1.1) {
+    if (this.stage >= 2 && !this.clockSaid && this.age > 3.0) {
+      this.clockLook = this.facing(CLOCK) > 0.90 ? this.clockLook + dt : 0;
+      if (this.clockLook > 0.85) {
         this.clockSaid = true;
         this.voices.say('hub_clock');
       }
@@ -208,7 +217,7 @@ export class HubHaunt {
   private updateBehind(dt: number, elapsed: number): void {
     const b = this.behind;
     this.behindAge += dt;
-    if (this.behindState === 'waiting' && this.behindAge > 4.5) {
+    if (this.behindState === 'waiting' && this.behindAge > 1.65) {
       const len = Math.hypot(this.dir.x, this.dir.z) || 1;
       const x = THREE.MathUtils.clamp(this.eye.x - (this.dir.x / len) * 1.7, -2.2, 2.2);
       const z = THREE.MathUtils.clamp(this.eye.z - (this.dir.z / len) * 1.7, -1.9, 2.1);

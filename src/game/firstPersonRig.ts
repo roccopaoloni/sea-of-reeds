@@ -62,16 +62,22 @@ export class FirstPersonRig {
     bulb.position.set(0, 0, -0.1);
     this.lanternGroup.add(bulb);
 
-    // Focused narrow claustrophobic beam
+    // Focused narrow claustrophobic beam + crisp 256px PS1 BasicShadowMap flashlight shadow!
     this.lanternSpot = new THREE.SpotLight(0xffcf8a, 0, 26.0, Math.PI / 4.8, 0.56, 1.55);
-    this.lanternSpot.position.set(0, -0.02, -0.14);
+    this.lanternSpot.position.set(0, -0.02, -0.10);
+    this.lanternSpot.castShadow = true;
+    this.lanternSpot.shadow.mapSize.set(256, 256);
+    this.lanternSpot.shadow.camera.near = 0.25;
+    this.lanternSpot.shadow.camera.far = 22.0;
+    this.lanternSpot.shadow.bias = -0.0025;
     this.lanternTarget.position.set(0, -0.04, -6.0);
     this.lanternGroup.add(this.lanternSpot);
     this.lanternGroup.add(this.lanternTarget);
     this.lanternSpot.target = this.lanternTarget;
 
-    this.lanternFill = new THREE.PointLight(0xffb866, 0, 4.6, 2.0);
-    this.lanternFill.position.set(-0.16, 0.24, -0.62);
+    // Pull lanternFill close to camera so it NEVER clips through walls into adjacent rooms!
+    this.lanternFill = new THREE.PointLight(0xffb866, 0, 4.4, 2.0);
+    this.lanternFill.position.set(-0.10, 0.14, -0.14);
     this.lanternGroup.add(this.lanternFill);
 
     // --- CANON 1960s .38 SERVICE REVOLVER (5 ROUNDS) ---
@@ -148,7 +154,28 @@ export class FirstPersonRig {
     take('FP_Revolver', this.serviceGun);
     take('FP_Strange', this.strangeGun);
     take('FP_Disc', this.discGroup);
-    this.strangeGun.visible = false;
+    // Load our dedicated sculpted Yellow Floor -54 Strange Revolver model cleanly into strangeGun!
+    loadGLBModel('./models/strange_revolver.glb', true)
+      .then((sr) => {
+        sr.traverse((c) => {
+          c.frustumCulled = false;
+          const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+          if (m) {
+            m.defines = { ...m.defines, PS1_NO_SNAP: '' };
+            m.needsUpdate = true;
+          }
+        });
+        sr.scale.setScalar(1.18);
+        sr.position.set(0, 0.015, 0.02);
+        this.strangeGun.clear();
+        this.strangeGun.add(sr);
+      })
+      .catch(() => {
+        // Fallback to FP_Strange if missing
+      });
+    // Respect current state even if setStrangeGun was called before GLB finished loading!
+    this.serviceGun.visible = !this.strange;
+    this.strangeGun.visible = this.strange;
     this.pistolGroup.add(this.serviceGun, this.strangeGun);
   }
 
@@ -267,11 +294,16 @@ export class FirstPersonRig {
     nervousTremor = 0
   ): void {
     if (!this.equipped) return;
-    this.lowered = THREE.MathUtils.lerp(this.lowered, this.hideHands ? 1 : 0, Math.min(1, dt * 11));
+    const smooth = 1 - Math.exp(-10 * dt);
+    this.lowered = THREE.MathUtils.lerp(this.lowered, this.hideHands ? 1 : 0, smooth);
     this.root.position.y = -0.42 * this.lowered;
 
-    this.swayX = THREE.MathUtils.lerp(this.swayX, THREE.MathUtils.clamp(-mouseDX * 0.00045, -0.03, 0.03), dt * 8);
-    this.swayY = THREE.MathUtils.lerp(this.swayY, THREE.MathUtils.clamp(mouseDY * 0.00038, -0.025, 0.025), dt * 8);
+    const invDt = 1 / Math.max(dt, 1 / 240);
+    const rateX = mouseDX * invDt * 0.016;
+    const rateY = mouseDY * invDt * 0.016;
+    const swayAlpha = 1 - Math.exp(-8.5 * dt);
+    this.swayX = THREE.MathUtils.lerp(this.swayX, THREE.MathUtils.clamp(-rateX * 0.00045, -0.03, 0.03), swayAlpha);
+    this.swayY = THREE.MathUtils.lerp(this.swayY, THREE.MathUtils.clamp(rateY * 0.00038, -0.025, 0.025), swayAlpha);
 
     if (moveSpeedRatio > 0.05) {
       this.bobPhase += dt * (5.6 + moveSpeedRatio * 3.4);

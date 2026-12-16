@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ps1ifyStatic } from '../engine/ps1Materials';
 import { Figure } from './figure';
-import { LevelHost, LevelWorld, loadProps, propClone, slab, speckle, surface, swatch } from './level';
+import { LevelHost, LevelWorld, Rift, loadProps, propClone, slab, speckle, surface, swatch } from './level';
 import { ReedField } from './reedField';
 import { WatcherCrowd } from './watchers';
 
@@ -20,8 +20,8 @@ export class EndingWorld extends LevelWorld {
   private muzzle = new THREE.PointLight(0xffc070, 0, 9, 1.6);
   private walker: Figure | null = null;
   private walkerLamp = new THREE.PointLight(0xffc878, 9, 12, 1.5);
+  private lostRift: Rift | null = null;
   private dial: THREE.PointLight | null = null;
-  private ghostSaid = false;
   private stood = 0;
   private done = false;
 
@@ -121,15 +121,26 @@ export class EndingWorld extends LevelWorld {
     this.scene.add(ground);
     ps1ifyStatic(this.scene);
     this.reeds = new ReedField({
-      count: 7000, minX: -42, maxX: 42, minZ: -60, maxZ: 14,
+      count: 4200, minX: -42, maxX: 42, minZ: -60, maxZ: 14,
       heightAt: () => 0,
-      // A path for the next one, and a trodden line where you all stand
       density: (x, z) => (Math.abs(x) < 1.5 && z < -2 ? 0 : Math.abs(z) < 1.6 ? 0.18 : z > -7 ? 0.55 : 1),
       tint: new THREE.Color(0x9aa694),
       fogColor: this.fog.color,
       fogDensity: this.fog.density,
     });
     this.scene.add(this.reeds.mesh);
+    // Visible glowing blue mirror rift & steel tether cable along the plains!
+    this.lostRift = new Rift(0x4ea0e8);
+    this.lostRift.group.position.set(0, 0, -40);
+    this.scene.add(this.lostRift.group);
+    const cable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 42, 6),
+      new THREE.MeshStandardMaterial({ color: 0x62707a, metalness: 0.6, roughness: 0.4 })
+    );
+    cable.rotation.x = Math.PI / 2;
+    cable.position.set(0, 0.04, -20);
+    this.scene.add(cable);
+
     this.crowd = new WatcherCrowd({ farFadeStart: 60, farFadeEnd: 120 });
     this.crowd.turnRate = 0;
     this.crowd.headLead = 0;
@@ -139,8 +150,10 @@ export class EndingWorld extends LevelWorld {
     }
     this.crowd.build(false);
     this.scene.add(this.crowd.group);
+    // Start incoming subject just ahead of our line walking AWAY down the cable (-Z) so we + 37 Watchers are genuinely BEHIND them!
     this.walker = new Figure('./models/player.glb', { glow: 0.5 });
-    this.walker.group.position.set(0, 0, -38);
+    this.walker.group.position.set(0, 0, -5.5);
+    this.walker.group.rotation.y = Math.PI;
     this.walker.play('Walk', 0.8);
     this.scene.add(this.walker.group, this.walkerLamp);
   }
@@ -239,18 +252,26 @@ export class EndingWorld extends LevelWorld {
     if (past(1.6)) h.voice.line('end_unclean_1', true);
     if (past(10.4)) h.voice.line('end_unclean_2');
     if (past(15.6)) {
-      // The line that has no tone, and it is coming from your own chest
+      // The line that has no tone — spoken in Control's own exact voice through the debrief intercom!
       h.horror.holdBreath(9);
       h.voice.line('end_unclean_3', true);
-      this.ghostSaid = true;
     }
     if (past(18.6)) h.voice.line('end_unclean_4', true);
     const aim = THREE.MathUtils.smoothstep(this.t, 18.6, 20.6);
-    this.people.slice(0, 2).forEach((g) => {
+    this.people.slice(0, 2).forEach((g, idx) => {
       g.reach = aim * 0.72;
       const want = Math.atan2(p.pos.x - g.group.position.x, p.pos.z - g.group.position.z);
       g.group.rotation.y = THREE.MathUtils.lerp(g.group.rotation.y, want, dt * 3);
+      // Once you stand back up leaking Tears ichor, the guards recoil backward in terror!
+      if (this.t > 28.4) {
+        g.group.position.z = THREE.MathUtils.lerp(g.group.position.z, -3.1, dt * 1.2);
+        g.group.position.x = THREE.MathUtils.lerp(g.group.position.x, idx === 0 ? -2.25 : 2.25, dt * 1.2);
+      }
     });
+    // Control steps back from the observation glass in horror
+    if (this.t > 28.4 && this.people[2]) {
+      this.people[2].group.position.z = THREE.MathUtils.lerp(this.people[2].group.position.z, -5.6, dt * 0.9);
+    }
     if (aim > 0) this.dread = 0.6;
     this.muzzle.intensity = Math.max(0, this.muzzle.intensity - dt * 260);
     if (this.t > 23.4 && this.shots < 11) {
@@ -261,9 +282,12 @@ export class EndingWorld extends LevelWorld {
         this.muzzle.position.set(g.x * 0.8, 1.4, g.z + 0.7);
         this.muzzle.intensity = 40;
         h.audio.playGunshot(this.muzzle.position);
+        h.horror.earRing(0.55, 2.2);
         h.shake(0.05);
         h.flash(0.28);
-        p.pitch += 0.03;
+        p.pitch += 0.025;
+        // Canon Red Test payoff: you leak green-brown Tears fluid instead of blood!
+        this.ichor = Math.min(0.88, this.ichor + 0.085);
         if (this.shots === 7) this.lamp.intensity = 0;
       }
     }
@@ -272,13 +296,13 @@ export class EndingWorld extends LevelWorld {
       h.blackout(0.9);
     }
     if (this.t > 28.2) {
-      // You do not fall. You stand up.
-      this.stood = Math.min(1, this.stood + dt * 0.3);
-      p.pitch = THREE.MathUtils.lerp(p.pitch, -0.22, dt * 1.6);
-      this.eyeHeight = 1.12 + THREE.MathUtils.smoothstep(this.stood, 0, 1) * 0.95;
+      // You do not fall. You stand up unnaturally tall.
+      this.stood = Math.min(1, this.stood + dt * 0.34);
+      p.pitch = THREE.MathUtils.lerp(p.pitch, -0.24, dt * 1.6);
+      this.eyeHeight = 1.12 + THREE.MathUtils.smoothstep(this.stood, 0, 1) * 1.05;
       this.lamp.intensity = Math.sin(elapsed * 31) * Math.sin(elapsed * 7) > 0.1 ? 8 : 1;
       this.lamp.color.setHex(0xff7a55);
-      this.dread = 0.85;
+      this.dread = 0.92;
       this.stamp = 'CLEAN';
     }
     if (past(33)) h.horror.hymn({ power: 2, slow: 1, detune: -500 });
@@ -290,51 +314,59 @@ export class EndingWorld extends LevelWorld {
     const h = this.host;
     const p = h.player;
     this.reeds?.update(elapsed, this.fog.color, this.fog.density);
+    this.lostRift?.update(elapsed);
     this.crowd?.update(new THREE.Vector3(0, 1.4, -60), elapsed);
-    this.dread = 0.15;
+    this.dread = 0.18;
     this.readout = '';
     const w = this.walker!;
     const z = w.group.position.z;
-    if (past(5)) h.voice.line('end_lost_1', true);
-    // The next one comes up the cable, stops, and is told
-    const stopAt = -8.5;
-    if (z < stopAt) {
-      w.group.position.z = Math.min(stopAt, z + dt * 1.75);
-      w.play('Walk', 0.95);
-    } else w.play('Idle');
-    if (past(24)) {
-      h.horror.holdBreath(9);
+    if (past(3.2)) h.voice.line('end_lost_1', true);
+    // Next subject walks NORTH along the cable away from our line of 38 people until Control stops them!
+    const stopAt = -24.5;
+    if (z > stopAt && this.t < 17) {
+      w.group.position.z = Math.max(stopAt, z - dt * 1.35);
+      w.play('Walk', 0.92);
+    } else {
+      w.play('Idle');
+    }
+    if (past(18.5)) {
+      h.horror.holdBreath(8);
       h.voice.line('end_lost_2', true);
     }
-    // Walking sideways to us until then, looking anywhere else
-    const face = this.t > 26.5 ? 0 : this.t > 18 ? 2.2 : 0;
-    w.group.rotation.y = THREE.MathUtils.lerp(w.group.rotation.y, face, dt * 2.4);
+    // Slowly turns around toward YOU and the 37 Watchers right as Control counts thirty-eight!
+    const face = this.t > 20.5 ? 0 : Math.PI;
+    w.group.rotation.y = THREE.MathUtils.lerp(w.group.rotation.y, face, dt * 1.9);
     w.update(dt);
-    this.walkerLamp.position.set(w.group.position.x + 0.3, 1.05, w.group.position.z + 0.5);
+    this.walkerLamp.position.set(w.group.position.x + 0.3, 1.05, w.group.position.z - 0.5);
     this.walkerLamp.intensity = 9 + Math.sin(elapsed * 9) * 0.6;
     p.pos.y = 0;
-    if (this.t > 27) this.dread = 0.7;
-    if (past(29)) h.horror.stinger(0.9, 3);
-    if (past(30.5)) h.blackout(4);
-    if (this.t > 31.5) this.end();
+    if (this.t > 21) this.dread = 0.78;
+    if (past(23.5)) h.horror.stinger(0.95, 2.8);
+    if (past(25.2)) h.blackout(3.5);
+    if (this.t > 26.5) this.end();
   }
 
   private clean(dt: number, elapsed: number, past: (a: number) => boolean): void {
     const h = this.host;
-    this.dread = 0.2;
+    this.dread = 0.22;
     this.readout = '';
     this.crowd?.update(h.camera.position, elapsed);
-    const fade = 1 - THREE.MathUtils.smoothstep(this.t, 14, 34);
+    const fade = 1 - THREE.MathUtils.smoothstep(this.t, 11, 26);
     this.lamp.intensity = 9 * fade * (Math.sin(elapsed * 19) * Math.sin(elapsed * 4.3) > 0.6 ? 0.5 : 1);
     if (this.dial) this.dial.intensity = 2.2 + Math.sin(elapsed * 3) * 0.3;
-    if (past(3)) h.voice.line('end_clean_1', true);
-    if (past(10)) h.voice.line('end_clean_2');
-    if (past(23)) h.voice.line('end_clean_3');
-    if (past(16) && this.crowd) this.crowd.group.visible = true;
-    if (past(29)) h.horror.breath(0.4, 0.8);
-    if (past(31)) h.horror.hymn({ power: 0.9, slow: 1.15 });
-    if (this.t > 34) this.dread = 0.4;
-    if (past(39)) h.blackout(4);
-    if (this.t > 40.5) this.end();
+    if (past(2.2)) h.voice.line('end_clean_1', true);
+    if (past(8.2)) h.voice.line('end_clean_2');
+    // Hide the 37 Watchers' appearance cleanly behind a brief lantern flicker blackout (zero pop-in!)
+    if (past(13.2) && this.crowd) {
+      h.blackout(0.28);
+      this.crowd.group.visible = true;
+    }
+    if (past(16.8)) h.voice.line('end_clean_3');
+    // Haunting final tactile beat: soft heavy knocking on the dark shattered glass void!
+    if (past(21.5)) h.horror.occludedKnock(new THREE.Vector3(0, 1.35, -2.6), 3, true);
+    if (past(23.2)) h.horror.breath(0.4, 0.85);
+    if (this.t > 24) this.dread = 0.48;
+    if (past(27.0)) h.blackout(3.5);
+    if (this.t > 28.5) this.end();
   }
 }

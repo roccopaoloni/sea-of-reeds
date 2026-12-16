@@ -31,7 +31,19 @@ export interface DirectorFx {
 }
 
 type Beat =
-  | 'rustle' | 'far_figure' | 'late_step' | 'breath' | 'knock' | 'hum' | 'silence' | 'lantern' | 'behind' | 'order' | 'whisper';
+  | 'rustle'
+  | 'far_figure'
+  | 'late_step'
+  | 'breath'
+  | 'knock'
+  | 'hum'
+  | 'silence'
+  | 'vacuum'
+  | 'lantern'
+  | 'behind'
+  | 'order'
+  | 'ghost_hint'
+  | 'whisper';
 
 interface BeatRule {
   beat: Beat;
@@ -43,26 +55,34 @@ interface BeatRule {
 }
 
 const RULES: BeatRule[] = [
-  { beat: 'rustle', at: 0.2, cost: 0.14, every: 26, when: (f) => f.reeds },
-  { beat: 'late_step', at: 0.25, cost: 0.1, every: 40, when: (f) => f.moving },
-  { beat: 'far_figure', at: 0.35, cost: 0.22, every: 48, when: (f) => f.outdoors },
-  { beat: 'knock', at: 0.3, cost: 0.2, every: 60, when: (f) => !f.outdoors },
-  { beat: 'hum', at: 0.4, cost: 0.2, every: 110, when: () => true },
-  { beat: 'whisper', at: 0.35, cost: 0.15, every: 70, when: () => true },
-  { beat: 'silence', at: 0.45, cost: 0.2, every: 75, when: () => true },
-  { beat: 'lantern', at: 0.45, cost: 0.25, every: 80, when: (f) => f.lanternOn },
-  { beat: 'breath', at: 0.55, cost: 0.3, every: 65, when: (f) => !f.moving },
-  { beat: 'order', at: 0.5, cost: 0.4, every: 95, when: (f) => !f.sprinting },
-  { beat: 'behind', at: 0.75, cost: 0.9, every: 170, when: (f) => f.moving },
+  { beat: 'rustle', at: 0.18, cost: 0.14, every: 24, when: (f) => f.reeds },
+  { beat: 'late_step', at: 0.22, cost: 0.10, every: 36, when: (f) => f.moving },
+  { beat: 'far_figure', at: 0.34, cost: 0.22, every: 52, when: (f) => f.outdoors },
+  { beat: 'knock', at: 0.28, cost: 0.18, every: 54, when: (f) => !f.outdoors },
+  { beat: 'hum', at: 0.38, cost: 0.18, every: 95, when: () => true },
+  { beat: 'whisper', at: 0.32, cost: 0.14, every: 62, when: () => true },
+  { beat: 'silence', at: 0.42, cost: 0.18, every: 70, when: () => true },
+  { beat: 'vacuum', at: 0.50, cost: 0.22, every: 88, when: () => true },
+  { beat: 'ghost_hint', at: 0.44, cost: 0.26, every: 105, when: (f) => !f.area.startsWith('blue') },
+  { beat: 'lantern', at: 0.48, cost: 0.24, every: 82, when: (f) => f.lanternOn },
+  { beat: 'breath', at: 0.52, cost: 0.26, every: 58, when: (f) => !f.moving },
+  { beat: 'order', at: 0.55, cost: 0.38, every: 92, when: (f) => !f.sprinting },
+  { beat: 'behind', at: 0.78, cost: 0.85, every: 165, when: (f) => f.moving },
 ];
 
-type Order = 'ghost_lantern' | 'ghost_stop' | 'ghost_behind';
+type Order = 'ghost_lantern' | 'ghost_stop' | 'ghost_behind' | 'ghost_slow';
+
+/** Extract level root ('blue-below' -> 'blue') so walking indoors/outdoors does NOT wipe accumulated tension! */
+function areaRoot(area: string): string {
+  const dash = area.indexOf('-');
+  return dash >= 0 ? area.slice(0, dash) : area;
+}
 
 /**
  * Decides when nothing should happen, which is most of the time, and what should happen when it does.
- *
- * Tension climbs while the player walks around unbothered and is spent by scares, so quiet stretches buy loud
- * ones. Everything here is local to this player. That keeps co-op honest: nobody else saw it.
+ * Preserves tension across sub-zones within a level, cancels all scheduled timers on reset, and varies
+ * psychological dread (occluded knocks, vacuum pressure drops, eerie mimic lore hints) instead of
+ * repeating the same face-stinger beat.
  */
 export class HorrorDirector {
   public tension = 0;
@@ -79,27 +99,50 @@ export class HorrorDirector {
   private mover: { x: number; z: number; tx: number; tz: number; t: number } | null = null;
   private lampTimer = 0;
   private lateStep = 0;
-  private orders: Order[] = ['ghost_stop', 'ghost_lantern', 'ghost_behind'];
+  private orders: Order[] = ['ghost_stop', 'ghost_lantern', 'ghost_behind', 'ghost_slow'];
   private order: { id: Order; age: number; yaw: number; lantern: boolean } | null = null;
   private obeyed = 0;
   private refused = 0;
+  private ghostHintsSpoken = new Set<string>();
+  private timers: number[] = [];
   private area = '';
+  private root = '';
   private ray = new THREE.Vector3();
   private camPos = new THREE.Vector3();
   private camDir = new THREE.Vector3();
 
   constructor(private audio: AudioEngine, private horror: HorrorAudio, private voice: RadioVoiceEngine, private fx: DirectorFx) {}
 
-  public reset(area: string): void {
+  private schedule(ms: number, fn: () => void): void {
+    const id = window.setTimeout(() => {
+      const idx = this.timers.indexOf(id);
+      if (idx >= 0) this.timers.splice(idx, 1);
+      fn();
+    }, ms);
+    this.timers.push(id);
+  }
+
+  private clearTimers(): void {
+    for (const id of this.timers) window.clearTimeout(id);
+    this.timers.length = 0;
+  }
+
+  public reset(area: string, preserveTension = false): void {
+    this.clearTimers();
     this.area = area;
-    this.tension = area === 'blue' ? 0 : 0.2;
-    this.gap = area === 'blue' ? 30 : 18;
+    this.root = areaRoot(area);
+    if (!preserveTension) {
+      this.tension = this.root === 'blue' ? 0.04 : 0.24;
+      this.gap = this.root === 'blue' ? 24 : 14;
+    } else {
+      this.gap = Math.max(this.gap, 6);
+    }
     this.clearFigure();
     this.mover = null;
     this.order = null;
     this.lampTimer = 0;
     this.lateStep = 0;
-    this.dread = 0;
+    this.dread = preserveTension ? this.dread * 0.5 : 0;
     this.breathing = 0;
     setPusher(1, 0, 0, 0, 0);
   }
@@ -111,7 +154,10 @@ export class HorrorDirector {
 
   public update(dt: number, elapsed: number, f: DirectorFrame): void {
     this.clock += dt;
-    if (f.area !== this.area) this.reset(f.area);
+    if (f.area !== this.area) {
+      const sameLevel = areaRoot(f.area) === this.root && this.root !== '';
+      this.reset(f.area, sameLevel);
+    }
     f.camera.getWorldPosition(this.camPos);
     f.camera.getWorldDirection(this.camDir);
 
@@ -130,14 +176,13 @@ export class HorrorDirector {
     if (this.lateStep > 0) {
       this.lateStep -= dt;
       if (this.lateStep <= 0 && !f.moving) {
-        // You stopped. It took one more step.
         this.audio.playOneShot(f.outdoors ? 'sfx_step_gravel' : 'sfx_step_thud', {
-          volume: 0.42,
+          volume: 0.44,
           rate: 0.72,
           lowpassHz: 1100,
-          position: this.offset(-2.6, 0.4),
+          position: this.offset(-2.4, 0.4),
         });
-        this.breathing = 0.35;
+        this.breathing = 0.38;
       } else if (this.lateStep <= 0) {
         this.lateStep = 0.16;
       }
@@ -147,10 +192,10 @@ export class HorrorDirector {
     this.dread = Math.max(0, this.dread - dt * 0.09);
 
     if (f.hush) {
-      this.gap = Math.max(this.gap, 9);
+      this.gap = Math.max(this.gap, 7);
       return;
     }
-    this.tension = Math.min(1, this.tension + dt * (f.moving ? 0.011 : 0.0075));
+    this.tension = Math.min(1, this.tension + dt * (f.moving ? 0.013 : 0.0085));
     this.gap -= dt;
     if (this.gap > 0 || this.voice.busy || this.order) return;
 
@@ -161,13 +206,12 @@ export class HorrorDirector {
       this.gap = 2;
       return;
     }
-    // Prefer the beat that has waited longest, with a thumb on the scale for the expensive ones
     open.sort((a, b) => this.weight(b) - this.weight(a));
     const pick = open[Math.random() < 0.7 ? 0 : Math.floor(Math.random() * open.length)];
     if (this.play(pick.beat, f)) {
       this.last.set(pick.beat, this.clock);
       this.tension = Math.max(0, this.tension - pick.cost);
-      this.gap = 9 + Math.random() * 15;
+      this.gap = 9 + Math.random() * 14;
     } else {
       this.gap = 1.5;
     }
@@ -177,7 +221,6 @@ export class HorrorDirector {
     return Math.min(300, this.clock - (this.last.get(r.beat) ?? -200)) / r.every + r.cost;
   }
 
-  /** A point `back` metres ahead (negative: behind) and `side` metres right of the player, at ear height. */
   private offset(ahead: number, side: number): THREE.Vector3 {
     const len = Math.hypot(this.camDir.x, this.camDir.z) || 1;
     const dx = this.camDir.x / len;
@@ -197,8 +240,8 @@ export class HorrorDirector {
         const a = this.offset(-3, side * 13);
         const b = this.offset(15, side * 5.5);
         this.mover = { x: a.x, z: a.z, tx: b.x, tz: b.z, t: 0 };
-        this.horror.rustle(a, 0.8);
-        this.dread = Math.max(this.dread, 0.25);
+        this.horror.rustle(a, 0.85);
+        this.dread = Math.max(this.dread, 0.28);
         return true;
       }
       case 'far_figure': {
@@ -218,35 +261,57 @@ export class HorrorDirector {
         return false;
       }
       case 'late_step':
-        this.lateStep = 0.3;
+        this.lateStep = 0.28;
         return true;
       case 'breath':
         this.horror.breath(side * 0.85, 1);
-        window.setTimeout(() => this.horror.breath(side * 0.85, 0.7, true), 1700);
+        this.schedule(1700, () => this.horror.breath(side * 0.85, 0.72, true));
         this.breathing = 0.9;
-        this.dread = Math.max(this.dread, 0.5);
+        this.dread = Math.max(this.dread, 0.48);
         return true;
       case 'knock':
-        this.horror.knock(this.offset(-6, side * 2.4), 3, 0.5);
+        // Realistic muffled wall-occluded knocking behind you
+        this.horror.occludedKnock(this.offset(-5.5, side * 2.8), 3, Math.random() < 0.35);
+        this.dread = Math.max(this.dread, 0.32);
         return true;
       case 'hum':
         this.horror.childHum(this.offset(-11, side * 7), 1);
-        this.dread = Math.max(this.dread, 0.3);
+        this.dread = Math.max(this.dread, 0.32);
         return true;
       case 'whisper':
-        void this.horror.reversed('sfx_whisper', { volume: 0.5, rate: 0.8, pos: this.offset(-1.4, side * 0.9) });
+        void this.horror.reversed('sfx_whisper', { volume: 0.52, rate: 0.78, pos: this.offset(-1.4, side * 0.9) });
         return true;
       case 'silence':
         this.horror.holdBreath(5.5);
         this.dread = Math.max(this.dread, 0.45);
         return true;
+      case 'vacuum':
+        this.horror.vacuumDrop(0.85);
+        this.dread = Math.max(this.dread, 0.55);
+        return true;
+      case 'ghost_hint': {
+        // Stage-escalating mimic whispers (wires previously unused voiced lines ghost_unclip, ghost_count, ghost_key, ghost_name!)
+        const pool =
+          this.root === 'green'
+            ? ['ghost_unclip', 'ghost_name']
+            : this.root === 'violet'
+              ? ['ghost_count', 'ghost_name']
+              : ['ghost_key', 'ghost_count'];
+        const pick = pool.find((id) => !this.ghostHintsSpoken.has(id));
+        if (!pick) return false;
+        this.ghostHintsSpoken.add(pick);
+        this.horror.holdBreath(3.5);
+        this.voice.line(pick);
+        this.dread = Math.max(this.dread, 0.42);
+        return true;
+      }
       case 'lantern':
         this.fx.setLantern(false);
         this.audio.playOneShot('sfx_switch', { volume: 0.3, rate: 0.8 });
-        this.lampTimer = 1.5 + Math.random() * 1.4;
-        this.dread = Math.max(this.dread, 0.6);
-        // Every so often, when the light comes back, it is not alone
-        if (this.tension > 0.8) this.placeAhead(f, 2.4, 'behind');
+        this.lampTimer = 1.4 + Math.random() * 1.2;
+        this.dread = Math.max(this.dread, 0.52);
+        // Only spawn a figure in darkness rarely (tension > 0.88) so lantern flickers stay eerie without overuse
+        if (this.tension > 0.88) this.placeAhead(f, 2.5, 'behind');
         return true;
       case 'behind': {
         const p = this.offset(-2.3, side * 0.5);
@@ -257,19 +322,19 @@ export class HorrorDirector {
         f.scene.add(this.figure.group);
         this.figureMode = 'behind';
         this.figureAge = 0;
-        this.horror.holdBreath(7);
-        window.setTimeout(() => this.horror.breath(0, 0.8), 1400);
+        this.horror.holdBreath(6.5);
+        this.schedule(1400, () => this.horror.breath(0, 0.82));
         return true;
       }
       case 'order': {
         const id = this.orders[(this.obeyed + this.refused) % this.orders.length];
-        if ((id === 'ghost_lantern' && !f.lanternOn) || (id === 'ghost_stop' && !f.moving)) {
+        if ((id === 'ghost_lantern' && !f.lanternOn) || ((id === 'ghost_stop' || id === 'ghost_slow') && !f.moving)) {
           this.orders.push(this.orders.shift()!);
           return false;
         }
         this.voice.line(id);
         this.order = { id, age: 0, yaw: Math.atan2(this.camDir.x, this.camDir.z), lantern: f.lanternOn };
-        this.dread = Math.max(this.dread, 0.3);
+        this.dread = Math.max(this.dread, 0.32);
         return true;
       }
     }
@@ -298,17 +363,15 @@ export class HorrorDirector {
       this.figure.face(this.camPos, 0.18);
       if (this.inView(g.position, 0.9)) this.figureSeen += dt;
       const noticed = this.figureSeen > 0.5;
-      // Looked at long enough, or approached, or simply ignored: it is gone between one blink and the next
       if ((noticed && this.figureSeen > 1.5) || d < 15 || this.figureAge > 24) {
         if (noticed) {
-          this.fx.blackout(0.09);
-          this.fx.glitch(0.35);
+          this.fx.blackout(0.08);
+          this.fx.glitch(0.28);
           this.dread = Math.max(this.dread, 0.4);
         }
         this.clearFigure();
       }
     } else if (this.figureMode === 'behind') {
-      // It keeps exactly to your back until you turn
       if (this.inView(g.position, 0.5) && this.lampTimer <= 0) {
         this.reveal();
       } else if (this.lampTimer <= 0) {
@@ -319,7 +382,7 @@ export class HorrorDirector {
         if (this.figureAge > 16) this.clearFigure();
       }
     } else if (this.figureAge > 0.85) {
-      this.fx.blackout(0.16);
+      this.fx.blackout(0.14);
       this.clearFigure();
     }
   }
@@ -328,9 +391,9 @@ export class HorrorDirector {
     this.figure.face(this.camPos, 0.4);
     this.figureMode = 'caught';
     this.figureAge = 0;
-    this.horror.stinger(1, 1.8);
-    this.fx.glitch(0.8);
-    this.fx.shake(0.03);
+    this.horror.stinger(0.95, 1.7);
+    this.fx.glitch(0.75);
+    this.fx.shake(0.028);
     this.dread = 1;
   }
 
@@ -362,7 +425,7 @@ export class HorrorDirector {
     if (o.age < 1.6) return;
     let did = false;
     if (o.id === 'ghost_lantern') did = o.lantern && !f.lanternOn && this.lampTimer <= 0;
-    else if (o.id === 'ghost_stop') did = o.age > 2.4 && !f.moving;
+    else if (o.id === 'ghost_stop' || o.id === 'ghost_slow') did = o.age > 2.4 && !f.moving;
     else {
       const yaw = Math.atan2(this.camDir.x, this.camDir.z);
       did = Math.cos(yaw - o.yaw) < -0.35;
@@ -370,21 +433,21 @@ export class HorrorDirector {
     if (did) {
       this.order = null;
       this.obeyed++;
-      if (this.placeAhead(f, 1.7, 'caught')) {
+      if (this.placeAhead(f, 1.75, 'caught')) {
         this.figureAge = -0.5;
-        this.horror.stinger(1.1, 2.1);
+        this.horror.stinger(1.05, 1.9);
       } else {
         this.horror.breath(0, 1.2);
       }
       if (o.id === 'ghost_lantern') this.fx.setLantern(true);
-      this.fx.glitch(1);
-      this.fx.shake(0.05);
+      this.fx.glitch(0.92);
+      this.fx.shake(0.042);
       this.dread = 1;
-      window.setTimeout(() => this.voice.line(this.obeyed === 1 ? 'ghost_caught' : 'ghost_first'), 2600);
+      this.schedule(2600, () => this.voice.line(this.obeyed === 1 ? 'ghost_caught' : 'ghost_first'));
     } else if (o.age > 7) {
       this.order = null;
       this.refused++;
-      if (this.refused === 1) window.setTimeout(() => this.voice.line('ghost_learned'), 900);
+      if (this.refused === 1) this.schedule(900, () => this.voice.line('ghost_learned'));
     }
   }
 }

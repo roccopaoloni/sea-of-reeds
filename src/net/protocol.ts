@@ -68,6 +68,7 @@ export type BlueActionType =
   | 'return_surface'
   | 'watchers_reveal'
   | 'pistol_shot'
+  | 'player_killed'
   | 'player_extracted';
 
 export interface BlueActionPayload {
@@ -127,6 +128,7 @@ export type GreenActionType =
   | 'open_children_door'
   | 'wipe_window'
   | 'groaning_vibration'
+  | 'player_killed'
   | 'player_extracted';
 
 export interface GreenActionPayload {
@@ -188,6 +190,7 @@ export type VioletActionType =
   | 'elevator_go_ground'
   | 'expressway_bellow'
   | 'pistol_shot'
+  | 'player_killed'
   | 'player_extracted';
 
 export interface VioletActionPayload {

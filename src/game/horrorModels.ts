@@ -119,11 +119,17 @@ export function loadUncleanGiantProto(): Promise<THREE.Group> {
             skinMap = std.map;
             skinMap.wrapS = THREE.RepeatWrapping;
             skinMap.wrapT = THREE.RepeatWrapping;
+            skinMap.magFilter = THREE.NearestFilter;
+            skinMap.minFilter = THREE.NearestFilter;
+            skinMap.generateMipmaps = false;
             skinMap.needsUpdate = true;
           } else if (std.name === 'Horror_Viscera' && std.map && !visceraMap) {
             visceraMap = std.map;
             visceraMap.wrapS = THREE.RepeatWrapping;
             visceraMap.wrapT = THREE.RepeatWrapping;
+            visceraMap.magFilter = THREE.NearestFilter;
+            visceraMap.minFilter = THREE.NearestFilter;
+            visceraMap.generateMipmaps = false;
             visceraMap.needsUpdate = true;
           }
         }
@@ -211,9 +217,9 @@ export function createNightmareWatcherMaterial(opts: {
 }
 
 /**
- * The Unclean: seamless triplanar corpse-parchment skin with writhing sub-dermal bulges,
- * Jacob's Ladder seizure spasms, dripping dark wet ichor streaks, pitch-black hollow sockets,
- * eerie cold rim light, and terrifying field-lantern reveal.
+ * The Unclean: authentic PS1 horror rendering — chunky affine-warped nearest-neighbor corpse skin,
+ * faceted low-poly + Gouraud vertex lighting (no modern Phong specular or Fresnel rim glow),
+ * stepped analog sub-dermal spasms, abyssal pitch-black sockets, world-matched fog, and 4x4 Bayer dissolve.
  */
 export function createHorrorUncleanMistMaterial(
   fogColor: THREE.Color,
@@ -251,50 +257,73 @@ export function createHorrorUncleanMistMaterial(
       uniform float uCloseKill;
       uniform float uTwitch;
       uniform float uBreath;
-      varying vec2 vUv;
-      varying vec3 vLocalPos;
-      varying vec3 vLocalN;
+      uniform vec3 uFogColor;
+      uniform vec3 uKey;
+      uniform vec3 uLampPos;
+      uniform vec3 uLampDir;
+      uniform float uLamp;
+      varying vec2 vAffUv;
+      varying float vPs1W;
       varying vec3 vTint;
       varying vec3 vN;
-      varying vec3 vNV;
       varying vec3 vWorldPos;
+      varying vec3 vGouraud;
       varying vec3 vViewDir;
+      varying vec3 vNV;
       varying float vDist;
       void main() {
-        vUv = uv;
-        vLocalPos = position;
-        vLocalN = normalize(normal);
         vTint = aTint;
         vec3 p = position;
 
-        // Trapped people pushing & writhing desperately beneath stretched skin
-        float speed = 0.85 + uAlert * 1.15 + uCloseKill * 0.9;
-        float w1 = sin(p.x * 1.55 + uTime * speed) * sin(p.y * 1.35 - uTime * (speed * 0.78)) * sin(p.z * 1.65 + uTime * (speed * 0.62));
-        float w2 = sin(p.x * 3.1 - uTime * (speed * 1.45) + p.z * 1.2) * cos(p.y * 2.6 + uTime * (speed * 1.15));
-        float bulge = max(0.0, w1) * (0.14 + uAlert * 0.10) + w2 * (0.045 + uAlert * 0.035);
+        // Analog stepped sub-dermal writhing (10fps tape cadence — never smooth modern jelly)
+        float stepT = floor(uTime * 10.0) / 10.0;
+        float speed = 0.85 + uAlert * 0.95 + uCloseKill * 0.65;
+        float w1 = sin(p.x * 1.45 + stepT * speed) * sin(p.y * 1.25 - stepT * (speed * 0.78)) * sin(p.z * 1.55 + stepT * (speed * 0.62));
+        float bulge = max(0.0, w1) * (0.048 + uAlert * 0.038);
 
-        // Ragged asymmetric respiration & ribcage heave
-        float heave = uBreath * (0.085 + 0.04 * sin(p.y * 0.7));
+        // Ragged respiration heave
+        float heave = uBreath * (0.045 + 0.022 * sin(p.y * 0.7));
 
-        // Jacob's Ladder / Silent Hill bone-snap high-frequency seizure tremor
-        float snapT = floor(uTime * 28.0);
+        // Jacob's Ladder / Silent Hill bone-snap tremor
+        float snapT = floor(uTime * 20.0);
         float jx = sin(snapT * 17.3 + p.y * 1.9) * cos(snapT * 9.1 + p.z * 1.3);
         float jy = cos(snapT * 23.7 + p.x * 2.1);
-        vec3 seizure = vec3(jx, jy * 0.45, -jx * 0.65) * (uTwitch * 0.18);
+        vec3 seizure = vec3(jx, jy * 0.45, -jx * 0.65) * (uTwitch * 0.14);
 
-        // Violent hit-stagger convulsion waves
-        float spasm = uStagger * (sin(uTime * 44.0 + p.y * 1.8) * 0.14 + cos(uTime * 33.0 + p.x * 1.4) * 0.11);
+        // Hit-stagger convulsion jolt
+        float spasm = uStagger * (sin(snapT * 2.1 + p.y * 1.8) * 0.11 + cos(snapT * 1.7 + p.x * 1.4) * 0.09);
 
         p += normal * (bulge + heave + spasm * 0.65) + seizure;
         vec4 wp = modelMatrix * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         vN = normalize(mat3(modelMatrix) * normal);
+
+        // PS1 GTE per-vertex Gouraud lighting (world-tinted ambient + matte directional + lantern cone)
+        vec3 keyDir = normalize(uKey);
+        float vKey = clamp(dot(vN, keyDir), 0.0, 1.0);
+        float vSky = vN.y * 0.5 + 0.5;
+        vec3 amb = mix(uFogColor, vec3(dot(uFogColor, vec3(0.333))), 0.28);
+        vec3 gLight = amb * (0.30 + 0.48 * vSky)
+                    + mix(uFogColor, vec3(0.76, 0.74, 0.68), 0.52) * (0.14 + 0.52 * vKey);
+
+        vec3 toLamp = uLampPos - vWorldPos;
+        float ld = length(toLamp);
+        vec3 ldir = toLamp / max(ld, 0.001);
+        float cone = smoothstep(0.76, 0.92, dot(-ldir, uLampDir));
+        float lampNdl = clamp(dot(vN, ldir), 0.0, 1.0);
+        float lampAtten = 13.0 / (7.5 + ld * ld * 0.11);
+        gLight += vec3(0.92, 0.86, 0.72) * uLamp * cone * lampNdl * lampAtten;
+        vGouraud = gLight;
+
         vec4 mv = viewMatrix * wp;
         vNV = normalize(normalMatrix * normal);
         vDist = -mv.z;
         vViewDir = normalize(-mv.xyz);
         gl_Position = projectionMatrix * mv;
         ${PS1_SNAP_GLSL}
+        // Authentic PS1 semi-affine texture coordinates (matches ps1Materials.ts)
+        vPs1W = max(gl_Position.w, 0.0) + 1.15;
+        vAffUv = uv * vPs1W;
       }
     `,
     fragmentShader: `
@@ -314,106 +343,86 @@ export function createHorrorUncleanMistMaterial(
       uniform float uLamp;
       uniform float uBright;
       uniform vec3 uKey;
-      varying vec2 vUv;
-      varying vec3 vLocalPos;
-      varying vec3 vLocalN;
+      varying vec2 vAffUv;
+      varying float vPs1W;
       varying vec3 vTint;
       varying vec3 vN;
-      varying vec3 vNV;
       varying vec3 vWorldPos;
+      varying vec3 vGouraud;
       varying vec3 vViewDir;
+      varying vec3 vNV;
       varying float vDist;
 
-      vec3 triplanarSkin(vec3 pos, vec3 nrm) {
-        vec3 w = pow(abs(normalize(nrm)), vec3(4.0));
-        w /= max(w.x + w.y + w.z, 0.0001);
-        float sc = 0.34;
-        vec3 cx = texture2D(uMap, pos.yz * sc).rgb;
-        vec3 cy = texture2D(uMap, pos.xz * sc).rgb;
-        vec3 cz = texture2D(uMap, pos.xy * sc).rgb;
-        return cx * w.x + cy * w.y + cz * w.z;
+      float bayer4(vec2 p) {
+        int x = int(mod(p.x, 4.0));
+        int y = int(mod(p.y, 4.0));
+        int i = y * 4 + x;
+        if (i == 0) return 0.0 / 16.0;  if (i == 1) return 8.0 / 16.0;  if (i == 2) return 2.0 / 16.0;  if (i == 3) return 10.0 / 16.0;
+        if (i == 4) return 12.0 / 16.0; if (i == 5) return 4.0 / 16.0;  if (i == 6) return 14.0 / 16.0; if (i == 7) return 6.0 / 16.0;
+        if (i == 8) return 3.0 / 16.0;  if (i == 9) return 11.0 / 16.0; if (i == 10) return 1.0 / 16.0; if (i == 11) return 9.0 / 16.0;
+        if (i == 12) return 15.0 / 16.0;if (i == 13) return 7.0 / 16.0;  if (i == 14) return 13.0 / 16.0;return 5.0 / 16.0;
       }
 
       void main() {
-        vec3 n = normalize(vN);
-        vec3 nv = normalize(vNV);
-        vec3 vd = normalize(vViewDir);
-        float ndv = clamp(dot(nv, vd), 0.0, 1.0);
+        vec3 smoothN = normalize(vN);
+        vec3 fCross = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+        float fLen = length(fCross);
+        vec3 flatN = fLen > 1e-6 ? (fCross / fLen) : smoothN;
+        if (dot(flatN, smoothN) < 0.0) flatN = -flatN;
 
-        // Seamless triplanar drowned-parchment skin multiplied by high-contrast anatomical vertex tint
-        vec3 texCol = triplanarSkin(vLocalPos, vLocalN);
-        // Desaturate slightly toward sickly drowned corpse-tallow so lantern never looks orange
+        // Affine-warped chunky nearest-neighbor PS1 pixel texture
+        vec2 ps1Uv = vAffUv / max(vPs1W, 0.001);
+        vec3 texCol = texture2D(uMap, ps1Uv).rgb;
         float texL = dot(texCol, vec3(0.299, 0.587, 0.114));
-        texCol = mix(texCol, vec3(texL) * vec3(0.98, 0.96, 0.88), 0.38);
+        texCol = mix(texCol, vec3(texL) * vec3(0.95, 0.93, 0.87), 0.35);
 
-        vec3 anat = pow(clamp(vTint, 0.0, 1.0), vec3(1.12));
+        // Baked SDF vertex AO + pitch-black hollow cavities (sockets, nose, mouth void)
+        vec3 anat = pow(clamp(vTint, 0.0, 1.0), vec3(1.14));
         float luma = dot(anat, vec3(0.299, 0.587, 0.114));
-        // Hollow mask: keeps deep eye sockets, screaming mouth & absorbed voids pitch-black!
-        float hollowMask = smoothstep(0.06, 0.32, luma);
+        float hollowMask = smoothstep(0.06, 0.30, luma);
+        vec3 skin = clamp(texCol * anat, 0.0, 1.0);
 
-        // Slowly oozing vertical dark wet ichor trails dripping down the flesh
-        float streakX = sin(vLocalPos.x * 3.8 + sin(vLocalPos.z * 2.1) * 1.4) * 0.5 + 0.5;
-        float dripWave = sin(vLocalPos.y * 1.15 + uTime * 0.38 + streakX * 5.2) * 0.5 + 0.5;
-        float ichor = smoothstep(0.76, 0.97, streakX * 0.72 + dripWave * 0.35) * smoothstep(0.2, 0.9, 1.0 - abs(vLocalN.y));
-        ichor *= (0.30 + uAlert * 0.30 + uCloseKill * 0.25);
+        // Flat-faceted polygon lighting blended with per-vertex Gouraud (matches hub.glb & player.glb!)
+        vec3 keyDir = normalize(uKey);
+        float fKey = clamp(dot(flatN, keyDir), 0.0, 1.0);
+        float fSky = flatN.y * 0.5 + 0.5;
+        vec3 amb = mix(uFogColor, vec3(dot(uFogColor, vec3(0.333))), 0.28);
+        vec3 flatLight = amb * (0.28 + 0.48 * fSky)
+                       + mix(uFogColor, vec3(0.76, 0.74, 0.68), 0.52) * (0.12 + 0.54 * fKey);
 
-        vec3 skin = pow(clamp(texCol * anat, 0.0, 1.0), vec3(1.18));
-        skin = mix(skin, skin * vec3(0.22, 0.10, 0.09), ichor * 0.72);
-
-        float key = clamp(dot(n, normalize(uKey)), 0.0, 1.0);
-        float fill = clamp(dot(n, normalize(vec3(0.45, 0.25, 0.75))), 0.0, 1.0);
-        float sky = n.y * 0.5 + 0.5;
-        vec3 ambient = mix(uFogColor, vec3(dot(uFogColor, vec3(0.333))), 0.52);
-        vec3 light = ambient * (0.24 + 0.52 * sky)
-                   + vec3(0.56, 0.55, 0.52) * pow(key, 1.35)
-                   + vec3(0.22, 0.23, 0.24) * fill;
-
-        // Wet glistening specular — stronger along dripping ichor trails, muted inside dark hollows
-        float specPow = mix(20.0, 42.0, ichor);
-        float wet = pow(clamp(dot(nv, normalize(vec3(-0.22, 0.78, 0.52) + vd)), 0.0, 1.0), specPow);
-        float wetAmt = (0.18 + ichor * 0.42) * hollowMask;
-
-        // Ghostly corpse rim highlight tracing ribs, cheekbones, stretched mouth strands & spider claws!
-        float rim = pow(1.0 - ndv, 2.35) * hollowMask * (0.34 + uAlert * 0.24 + uCloseKill * 0.28);
-        vec3 rimCol = mix(uFogColor * 0.85, vec3(0.76, 0.78, 0.74), 0.55);
-
-        // Field lantern: harsh sickly pale-tungsten horror reveal on wet corpse skin & screaming faces!
         vec3 toLamp = uLampPos - vWorldPos;
         float ld = length(toLamp);
         vec3 ldir = toLamp / max(ld, 0.001);
         float cone = smoothstep(0.76, 0.92, dot(-ldir, uLampDir));
-        float lampNdl = clamp(dot(n, ldir), 0.0, 1.0);
-        float lampAtten = 14.0 / (7.5 + ld * ld * 0.11);
-        light += vec3(0.95, 0.90, 0.76) * uLamp * cone * lampNdl * lampAtten;
-        float lampWet = pow(clamp(dot(n, normalize(ldir + vd)), 0.0, 1.0), 28.0);
-        wetAmt += uLamp * cone * lampAtten * lampWet * 0.28 * hollowMask;
+        float fLamp = clamp(dot(flatN, ldir), 0.0, 1.0) * (13.0 / (7.5 + ld * ld * 0.11));
+        flatLight += vec3(0.92, 0.86, 0.72) * uLamp * cone * fLamp;
 
-        vec3 body = skin * light * 1.32 * uBright + vec3(0.46, 0.45, 0.43) * wet * wetAmt + rimCol * rim * (0.38 + key * 0.42);
-        // Preserve abyssal pitch-black interior depth inside eye sockets, mouth chasm & absorbed mouths
-        body *= mix(0.06, 1.0, hollowMask);
-        body += uBodyTint * 0.18 * hollowMask;
+        // 68% flat-faceted PS1 polygon shading + 32% Gouraud vertex shading — zero glossy specular, zero Fresnel rim
+        vec3 light = mix(vGouraud, flatLight, 0.68);
 
-        // Wound flash & seizure exposure flicker
-        body = mix(body, body * vec3(1.45, 0.46, 0.38) + vec3(0.03, 0.0, 0.0), clamp(uStagger * 0.85, 0.0, 0.88));
-        body *= 1.0 + uTwitch * (sin(uTime * 55.0) * 0.14);
+        vec3 body = skin * light * 1.18 * uBright;
+        body *= mix(0.05, 1.0, hollowMask);
+        body += uBodyTint * 0.16 * hollowMask;
 
-        float swirl = sin(vWorldPos.x * 0.14 + uTime * 0.35) * cos(vWorldPos.y * 0.18 - uTime * 0.25) * 0.5 + 0.5;
-        float swirl2 = sin(vWorldPos.z * 0.12 - uTime * 0.28 + swirl * 2.2) * 0.5 + 0.5;
-        float veil = (swirl * 0.55 + swirl2 * 0.45) * 0.26;
-        vec3 fog = uFogColor * mix(0.24, 0.55, smoothstep(24.0, 115.0, vDist));
-        float distMist = clamp(1.0 - exp(-pow(vDist * uMistScale, 1.45)), 0.04, 0.76);
-        float heightFade = smoothstep(0.0, 5.8, vWorldPos.y - uGroundY);
-        float mist = clamp(mix(0.76, distMist + veil * 0.35, heightFade), 0.04, 0.80);
-        mist = mix(mist, 0.02, max(uCloseKill, uAlert * 0.65));
+        // Wound flash & seizure exposure flicker (stepped analog rate)
+        body = mix(body, body * vec3(1.40, 0.46, 0.38) + vec3(0.025, 0.0, 0.0), clamp(uStagger * 0.82, 0.0, 0.85));
+        float flickerStep = floor(uTime * 16.0);
+        body *= 1.0 + uTwitch * (sin(flickerStep * 3.7) * 0.12);
+
+        // World-matched exponential horizon fog (dissolves cleanly into scene fog instead of a dark cutout)
+        vec3 fog = uFogColor * mix(0.72, 1.0, smoothstep(26.0, 96.0, vDist));
+        float distMist = clamp(1.0 - exp(-pow(vDist * uMistScale, 1.45)), 0.04, 0.86);
+        float heightFade = smoothstep(0.0, 5.2, vWorldPos.y - uGroundY);
+        float mist = clamp(mix(0.78, distMist, heightFade), 0.04, 0.88);
+        mist = mix(mist, 0.02, max(uCloseKill, uAlert * 0.58));
         vec3 col = mix(body, fog, mist);
 
-        // Ordered Bayer screen-door dissolve (authentic PS1 transparency)
-        float ground = smoothstep(-0.6, 3.0, vWorldPos.y - uGroundY);
+        // Ordered 4x4 Bayer screen-door dissolve (authentic PS1 transparency)
+        float ndv = clamp(dot(normalize(vNV), normalize(vViewDir)), 0.0, 1.0);
+        float ground = smoothstep(-0.6, 2.8, vWorldPos.y - uGroundY);
         float alpha = mix(ground, 1.0, max(uCloseKill, uAlert * 0.50)) * uVisibility;
-        alpha *= mix(1.0, smoothstep(0.0, 0.14, ndv), smoothstep(32.0, 74.0, vDist));
-        vec2 px = mod(floor(gl_FragCoord.xy), 2.0);
-        float th = (px.x + px.y * 2.0 - 3.0 * px.x * px.y * step(1.5, px.x + px.y)) * 0.25 + 0.125;
-        if (alpha < th) discard;
+        alpha *= mix(1.0, smoothstep(0.0, 0.12, ndv), smoothstep(38.0, 82.0, vDist));
+        if (alpha < 0.995 && alpha < bayer4(floor(gl_FragCoord.xy)) + 0.03) discard;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -425,7 +434,7 @@ export function createHorrorUncleanMistMaterial(
 }
 
 /**
- * Dedicated slick, writhing wet-gore & necrotic ichor shader for Giant_Viscera,
+ * PS1 affine-textured, faceted necrotic gore shader for Giant_Viscera,
  * synchronized with the Giant's fog, lamp, stagger & visibility uniforms.
  */
 export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THREE.ShaderMaterial {
@@ -453,34 +462,31 @@ export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THRE
       uniform float uTime;
       uniform float uAlert;
       uniform float uStagger;
-      varying vec3 vLocalPos;
-      varying vec3 vLocalN;
+      varying vec2 vAffUv;
+      varying float vPs1W;
       varying vec3 vTint;
       varying vec3 vN;
-      varying vec3 vNV;
       varying vec3 vWorldPos;
-      varying vec3 vViewDir;
       varying float vDist;
       void main() {
-        vLocalPos = position;
-        vLocalN = normalize(normal);
         vTint = aTint;
         vec3 p = position;
-        // Trailing entrails slither, sag & drag behind the ruptured waist!
+        // Stepped 10fps dragging entrail motion (matches PS1 horror cadence)
+        float stepT = floor(uTime * 10.0) / 10.0;
         float tail = clamp(length(p.xz) * 0.14, 0.0, 1.0);
-        float sp = 1.4 + uAlert * 1.4;
-        p.x += sin(uTime * sp + p.z * 0.85) * 0.32 * tail;
-        p.y += cos(uTime * (sp * 1.2) + p.x * 1.1 + p.z * 0.6) * 0.18 * tail;
-        p += normal * (sin(uTime * 2.8 + p.z * 1.9) * 0.045 + uStagger * sin(uTime * 36.0 + p.z) * 0.12);
+        float sp = 1.4 + uAlert * 1.2;
+        p.x += sin(stepT * sp + p.z * 0.85) * 0.24 * tail;
+        p.y += cos(stepT * (sp * 1.2) + p.x * 1.1 + p.z * 0.6) * 0.14 * tail;
+        p += normal * (uStagger * sin(stepT * 28.0 + p.z) * 0.09);
         vec4 wp = modelMatrix * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         vN = normalize(mat3(modelMatrix) * normal);
         vec4 mv = viewMatrix * wp;
-        vNV = normalize(normalMatrix * normal);
         vDist = -mv.z;
-        vViewDir = normalize(-mv.xyz);
         gl_Position = projectionMatrix * mv;
         ${PS1_SNAP_GLSL}
+        vPs1W = max(gl_Position.w, 0.0) + 1.15;
+        vAffUv = uv * vPs1W;
       }
     `,
     fragmentShader: `
@@ -498,44 +504,49 @@ export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THRE
       uniform float uLamp;
       uniform float uBright;
       uniform vec3 uKey;
-      varying vec3 vLocalPos;
-      varying vec3 vLocalN;
+      varying vec2 vAffUv;
+      varying float vPs1W;
       varying vec3 vTint;
       varying vec3 vN;
-      varying vec3 vNV;
       varying vec3 vWorldPos;
-      varying vec3 vViewDir;
       varying float vDist;
+
+      float bayer4(vec2 p) {
+        int x = int(mod(p.x, 4.0));
+        int y = int(mod(p.y, 4.0));
+        int i = y * 4 + x;
+        if (i == 0) return 0.0 / 16.0;  if (i == 1) return 8.0 / 16.0;  if (i == 2) return 2.0 / 16.0;  if (i == 3) return 10.0 / 16.0;
+        if (i == 4) return 12.0 / 16.0; if (i == 5) return 4.0 / 16.0;  if (i == 6) return 14.0 / 16.0; if (i == 7) return 6.0 / 16.0;
+        if (i == 8) return 3.0 / 16.0;  if (i == 9) return 11.0 / 16.0; if (i == 10) return 1.0 / 16.0; if (i == 11) return 9.0 / 16.0;
+        if (i == 12) return 15.0 / 16.0;if (i == 13) return 7.0 / 16.0;  if (i == 14) return 13.0 / 16.0;return 5.0 / 16.0;
+      }
+
       void main() {
-        vec3 n = normalize(vN);
-        vec3 nv = normalize(vNV);
-        vec3 vd = normalize(vViewDir);
-        vec3 w = pow(abs(normalize(vLocalN)), vec3(4.0));
-        w /= max(w.x + w.y + w.z, 0.0001);
-        vec3 tex = (texture2D(uMap, vLocalPos.yz * 0.30).rgb * w.x
-                  + texture2D(uMap, vLocalPos.xz * 0.30).rgb * w.y
-                  + texture2D(uMap, vLocalPos.xy * 0.30).rgb * w.z) * vTint;
+        vec3 smoothN = normalize(vN);
+        vec3 fCross = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+        float fLen = length(fCross);
+        vec3 flatN = fLen > 1e-6 ? (fCross / fLen) : smoothN;
+        if (dot(flatN, smoothN) < 0.0) flatN = -flatN;
+        vec3 n = normalize(mix(smoothN, flatN, 0.72));
+
+        vec2 ps1Uv = vAffUv / max(vPs1W, 0.001);
+        vec3 tex = texture2D(uMap, ps1Uv).rgb * vTint;
 
         float key = clamp(dot(n, normalize(uKey)), 0.0, 1.0);
-        vec3 light = uFogColor * 0.25 + vec3(0.45, 0.26, 0.22) * key;
+        vec3 light = uFogColor * 0.32 + vec3(0.42, 0.25, 0.22) * (0.18 + 0.82 * key);
         vec3 toLamp = uLampPos - vWorldPos;
         float ld = length(toLamp);
         vec3 ldir = toLamp / max(ld, 0.001);
         float cone = smoothstep(0.78, 0.93, dot(-ldir, uLampDir));
-        light += vec3(1.0, 0.72, 0.48) * uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (12.0 / (8.0 + ld * ld * 0.14));
+        light += vec3(0.95, 0.70, 0.48) * uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (12.0 / (8.0 + ld * ld * 0.14));
 
-        // High glistening wet blood/gel sheen
-        float wet = pow(clamp(dot(nv, normalize(vec3(-0.2, 0.8, 0.5) + vd)), 0.0, 1.0), 38.0);
-        vec3 body = tex * light * 1.45 * uBright + vec3(0.55, 0.22, 0.18) * wet * 0.42;
+        vec3 body = tex * light * 1.32 * uBright;
 
-        float distMist = clamp(1.0 - exp(-pow(vDist * uMistScale, 1.45)), 0.06, 0.80);
-        vec3 fog = uFogColor * mix(0.20, 0.50, smoothstep(24.0, 115.0, vDist));
+        float distMist = clamp(1.0 - exp(-pow(vDist * uMistScale, 1.45)), 0.06, 0.86);
+        vec3 fog = uFogColor * mix(0.72, 1.0, smoothstep(26.0, 96.0, vDist));
         vec3 col = mix(body, fog, mix(distMist, 0.04, max(uCloseKill, uAlert * 0.55)));
 
-        float alpha = uVisibility;
-        vec2 px = mod(floor(gl_FragCoord.xy), 2.0);
-        float th = (px.x + px.y * 2.0 - 3.0 * px.x * px.y * step(1.5, px.x + px.y)) * 0.25 + 0.125;
-        if (alpha < th) discard;
+        if (uVisibility < 0.995 && uVisibility < bayer4(floor(gl_FragCoord.xy)) + 0.03) discard;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -547,12 +558,12 @@ export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THRE
 }
 
 /**
- * Swirling volumetric-style localized dark fog shroud attached directly around the Giant
- * so thick mist banks continuously drift across its torso, shoulders & base wherever it goes!
+ * Low-res PS1 Bayer-dithered mist shroud around the Giant's lower waist & silhouette
+ * (replaces smooth modern Perlin alpha cards with crisp pixelated PS1 screen-door fog).
  */
 export function createGiantFogShroud(fogColor: THREE.Color): { group: THREE.Group; mat: THREE.ShaderMaterial } {
   const mat = new THREE.ShaderMaterial({
-    transparent: true,
+    transparent: false,
     depthWrite: false,
     side: THREE.DoubleSide,
     uniforms: {
@@ -568,6 +579,7 @@ export function createGiantFogShroud(fogColor: THREE.Color): { group: THREE.Grou
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         vDist = -mv.z;
         gl_Position = projectionMatrix * mv;
+        ${PS1_SNAP_GLSL}
       }
     `,
     fragmentShader: `
@@ -576,6 +588,7 @@ export function createGiantFogShroud(fogColor: THREE.Color): { group: THREE.Grou
       uniform float uIntensity;
       varying vec2 vUv;
       varying float vDist;
+
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
       }
@@ -589,21 +602,30 @@ export function createGiantFogShroud(fogColor: THREE.Color): { group: THREE.Grou
           u.y
         );
       }
+      float bayer4(vec2 p) {
+        int x = int(mod(p.x, 4.0));
+        int y = int(mod(p.y, 4.0));
+        int i = y * 4 + x;
+        if (i == 0) return 0.0 / 16.0;  if (i == 1) return 8.0 / 16.0;  if (i == 2) return 2.0 / 16.0;  if (i == 3) return 10.0 / 16.0;
+        if (i == 4) return 12.0 / 16.0; if (i == 5) return 4.0 / 16.0;  if (i == 6) return 14.0 / 16.0; if (i == 7) return 6.0 / 16.0;
+        if (i == 8) return 3.0 / 16.0;  if (i == 9) return 11.0 / 16.0; if (i == 10) return 1.0 / 16.0; if (i == 11) return 9.0 / 16.0;
+        if (i == 12) return 15.0 / 16.0;if (i == 13) return 7.0 / 16.0;  if (i == 14) return 13.0 / 16.0;return 5.0 / 16.0;
+      }
+
       void main() {
-        vec2 c = vUv * 2.0 - 1.0;
-        float r = length(c);
-        float radial = smoothstep(1.0, 0.12, r);
-        vec2 p1 = vUv * 3.2 + vec2(uTime * 0.06, -uTime * 0.035);
-        vec2 p2 = vUv * 5.8 - vec2(uTime * 0.045, uTime * 0.05);
-        float n = noise(p1) * 0.62 + noise(p2) * 0.38;
-        float cloud = smoothstep(0.24, 0.82, n) * radial;
-        // Fade gracefully if camera gets right inside a fog card so it doesn't hard-clip
-        float nearFade = smoothstep(3.5, 11.0, vDist);
-        // Darkened atmospheric mist wrapping the dark colossus
-        vec3 col = mix(uFogColor * 0.34, uFogColor * 0.62, n);
-        float alpha = cloud * 0.42 * nearFade * uIntensity;
-        if (alpha < 0.006) discard;
-        gl_FragColor = vec4(col, alpha);
+        // Chunky pixelated mist grid stepping at 8fps
+        vec2 qUv = floor(vUv * 24.0) / 24.0;
+        float stepT = floor(uTime * 8.0) / 8.0;
+        vec2 c = qUv * 2.0 - 1.0;
+        float radial = smoothstep(0.95, 0.18, length(c));
+        float n = noise(qUv * 3.0 + vec2(stepT * 0.05, -stepT * 0.025)) * 0.65
+                + noise(qUv * 5.5 - vec2(stepT * 0.04, stepT * 0.035)) * 0.35;
+        float cloud = smoothstep(0.32, 0.84, n) * radial;
+        float nearFade = smoothstep(10.0, 24.0, vDist);
+        float coverage = cloud * 0.28 * nearFade * uIntensity;
+        if (coverage < bayer4(floor(gl_FragCoord.xy)) + 0.05) discard;
+        vec3 col = mix(uFogColor * 0.78, uFogColor * 0.96, n);
+        gl_FragColor = vec4(col, 1.0);
       }
     `,
   });

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { loadGLBModel, loadGLBWithAnimations } from '../engine/assetLoader';
+import { batchStatic } from '../engine/batchStatic';
 import { BoxCollider, WalkBounds, makeBoxFromCenter } from './collision';
 import { HubHaunt, HubVoices } from './hubHaunt';
 import { Interactable } from './interactable';
@@ -9,6 +10,7 @@ import { Photograph } from './photoSystem';
 export interface HubCallbacks {
   onTakeDisc: () => void;
   onCrossMirror: () => void;
+  onInspectBoard?: () => void;
   hasDisc: () => boolean;
   getDiscColor: () => DiscColor;
   voices: HubVoices;
@@ -68,8 +70,10 @@ export class HubScene {
   private roomLights: Array<{ light: THREE.PointLight; base: number }> = [];
   private stage = 0;
   private hemi = new THREE.HemisphereLight(0x4a5552, 0x0b0a09, 0.36);
+  private cb: HubCallbacks;
 
   constructor(cb: HubCallbacks) {
+    this.cb = cb;
     this.scene.background = new THREE.Color(0x050606);
     this.scene.fog = new THREE.FogExp2(0x050606, 0.045);
 
@@ -263,6 +267,14 @@ export class HubScene {
       onInteract: cb.onCrossMirror,
     };
     this.interactables.push(this.mirrorPromptItem);
+    this.interactables.push({
+      id: 'hub_corkboard',
+      label: 'E · EXAMINE FILES & PHOTOGRAPHS',
+      position: new THREE.Vector3(-2.45, 1.55, -0.58),
+      radius: 2.35,
+      enabled: () => !!this.cb.onInspectBoard,
+      onInteract: () => this.cb.onInspectBoard?.(),
+    });
   }
 
   public async load(): Promise<void> {
@@ -325,6 +337,7 @@ export class HubScene {
 
     this.scene.add(hub);
     this.scene.add(player);
+    batchStatic(this.scene, this);
     this.loaded = true;
     this.applyDiscColorVisuals();
   }
@@ -408,12 +421,12 @@ export class HubScene {
       this.discLight.color.setHex(lightHex);
     }
     if (this.mirrorLight) {
-      // Blend mirror glow gently toward player's personal disc resonance while keeping Blue Test undertone
-      const baseBlue = new THREE.Color(0x529ad4);
+      // Tint mirror glow authentically to the active test color (no more forced 65% Blue bias!)
       if (this.activeDiscColor) {
-        baseBlue.lerp(new THREE.Color(hex), 0.35);
+        this.mirrorLight.color.setHex(hex);
+      } else {
+        this.mirrorLight.color.setHex(0x8ba2b6);
       }
-      this.mirrorLight.color.copy(baseBlue);
     }
 
     for (const mesh of this.discMeshes) {
@@ -431,6 +444,8 @@ export class HubScene {
   public setTitleMode(isTitle: boolean): void {
     this.enclosureGroup.visible = !isTitle;
     if (this.playerModel) this.playerModel.visible = isTitle;
+    // Prevent showing TWO SCP-093 discs simultaneously on the Title Screen (player holds one already!)
+    if (this.pedestalDisc) this.pedestalDisc.visible = !isTitle && !this.cb.hasDisc();
   }
 
   public setPedestalDiscVisible(visible: boolean): void {
