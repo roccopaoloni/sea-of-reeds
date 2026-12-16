@@ -8,6 +8,44 @@ import { BoxCollider } from './collision';
 import { FirstPersonRig } from './firstPersonRig';
 import { Interactable } from './interactable';
 
+/**
+ * Safely dispose all non-cached GPU resources inside a scene (geometries, materials, textures, instanced meshes,
+ * points, lines) while preserving shared cached GLB assets (`userData.__cachedAsset`) to prevent use-after-free!
+ */
+export function disposeSceneResources(root: THREE.Object3D): void {
+  const seenGeos = new Set<THREE.BufferGeometry>();
+  const seenMats = new Set<THREE.Material>();
+  const seenTexs = new Set<THREE.Texture>();
+
+  root.traverse((o) => {
+    const im = o as THREE.InstancedMesh;
+    if (im.isInstancedMesh) {
+      im.dispose();
+    }
+    const obj = o as THREE.Mesh & THREE.Points & THREE.Line;
+    if (obj.geometry && !obj.geometry.userData?.__cachedAsset && !seenGeos.has(obj.geometry)) {
+      seenGeos.add(obj.geometry);
+    }
+    const rawMat = obj.material;
+    if (rawMat) {
+      const mats = Array.isArray(rawMat) ? rawMat : [rawMat];
+      for (const m of mats) {
+        if (!m || m.userData?.__cachedAsset || seenMats.has(m)) continue;
+        seenMats.add(m);
+        const std = m as THREE.MeshStandardMaterial;
+        for (const slot of ['map', 'emissiveMap', 'alphaMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'] as const) {
+          const tex = std[slot];
+          if (tex && !tex.userData?.__cachedAsset) seenTexs.add(tex);
+        }
+      }
+    }
+  });
+
+  for (const g of seenGeos) g.dispose();
+  for (const t of seenTexs) t.dispose();
+  for (const m of seenMats) m.dispose();
+}
+
 export interface PlayerBody {
   readonly pos: THREE.Vector3;
   yaw: number;
@@ -52,6 +90,8 @@ export abstract class LevelWorld {
   public spawnYaw = 0;
   public space: AcousticSpace = 'concrete';
   public dread = 0.1;
+  /** 0..1 proximity threat intensity driving diegetic Silent Hill tether-radio static! */
+  public proximity = 0;
   public label = '';
   public objective = '';
   public readout = '';
@@ -100,10 +140,7 @@ export abstract class LevelWorld {
   public enter(): void {}
 
   public dispose(): void {
-    this.scene.traverse((o) => {
-      const im = o as THREE.InstancedMesh;
-      if (im.isInstancedMesh) im.dispose();
-    });
+    disposeSceneResources(this.scene);
   }
 }
 

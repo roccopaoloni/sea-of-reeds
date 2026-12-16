@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ps1ifyStatic } from '../engine/ps1Materials';
+import { Crawler } from './crawler';
 import { Figure } from './figure';
 import { LevelHost, LevelWorld, Rift, loadProps, propClone, slab, speckle, surface, swatch } from './level';
 import { ReedField } from './reedField';
@@ -21,9 +22,11 @@ export class EndingWorld extends LevelWorld {
   private walker: Figure | null = null;
   private walkerLamp = new THREE.PointLight(0xffc878, 9, 12, 1.5);
   private lostRift: Rift | null = null;
+  private horizonGiant: Crawler | null = null;
   private dial: THREE.PointLight | null = null;
   private stood = 0;
   private done = false;
+  private disposed = false;
 
   constructor(host: LevelHost, public readonly ending: EndingId) {
     super(host);
@@ -52,8 +55,13 @@ export class EndingWorld extends LevelWorld {
     }));
     const floor = surface(swatch(32, 32, 42, speckle('#4d4a44', ['#3d3a35', '#5d5a53'], 0.9)));
     const s = this.scene;
-    s.add(slab(floor, 0, -0.1, 0, 6, 0.2, 7, 1.5), slab(wall, 0, 2.9, 0, 6, 0.2, 7, 2.8));
-    s.add(slab(wall, -3, 1.4, 0, 0.2, 2.8, 7, 2.8), slab(wall, 3, 1.4, 0, 0.2, 2.8, 7, 2.8), slab(wall, 0, 1.4, 3.5, 6, 2.8, 0.2, 2.8));
+    // Extend floor, ceiling, and side walls across BOTH the debrief room (Z=+3.5..-3.5) and Control's booth (Z=-3.5..-6.5)!
+    s.add(slab(floor, 0, -0.1, -1.5, 6, 0.2, 10.2, 1.5), slab(wall, 0, 2.9, -1.5, 6, 0.2, 10.2, 2.8));
+    s.add(
+      slab(wall, -3, 1.4, -1.5, 0.2, 2.8, 10.2, 2.8),
+      slab(wall, 3, 1.4, -1.5, 0.2, 2.8, 10.2, 2.8),
+      slab(wall, 0, 1.4, 3.5, 6, 2.8, 0.2, 2.8)
+    );
     // The observation window, and Control's side of it
     s.add(slab(wall, 0, 0.5, -3.5, 6, 1, 0.2, 2.8), slab(wall, 0, 2.5, -3.5, 6, 0.7, 0.2, 2.8));
     s.add(slab(wall, -2.4, 1.6, -3.5, 1.2, 1.3, 0.2, 2.8), slab(wall, 2.4, 1.6, -3.5, 1.2, 1.3, 0.2, 2.8));
@@ -89,6 +97,7 @@ export class EndingWorld extends LevelWorld {
     this.people.push(control);
     s.add(control.group);
     void loadProps().then((src) => {
+      if (this.disposed) return;
       const desk = propClone(src, 'P_Desk');
       desk.position.set(0, 0, -1.25);
       const disc = propClone(src, 'P_Disc');
@@ -119,6 +128,29 @@ export class EndingWorld extends LevelWorld {
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), surface(tex));
     ground.rotation.x = -Math.PI / 2;
     this.scene.add(ground);
+
+    // Dusk-blue horizon sky dome so the plains feel vast and haunted instead of flat void
+    const skyTex = swatch(16, 64, 46, (c, w, h) => {
+      const g = c.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#050b12');
+      g.addColorStop(0.55, '#132436');
+      g.addColorStop(0.85, '#1b3145');
+      g.addColorStop(1, '#0d1a26');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+    });
+    const sky = new THREE.Mesh(
+      new THREE.SphereGeometry(95, 16, 10),
+      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
+    );
+    this.scene.add(sky);
+
+    // Distant faceless Unclean silhouette crawling slowly across the misty dusk horizon!
+    this.horizonGiant = new Crawler(this.fog.color, 0, 1.0, this.fog.density);
+    this.horizonGiant.group.position.set(-28, 0, -58);
+    this.horizonGiant.group.rotation.y = Math.PI * 0.42;
+    this.horizonGiant.mode = 'crawl';
+    this.scene.add(this.horizonGiant.group);
     ps1ifyStatic(this.scene);
     this.reeds = new ReedField({
       count: 4200, minX: -42, maxX: 42, minZ: -60, maxZ: 14,
@@ -316,6 +348,11 @@ export class EndingWorld extends LevelWorld {
     this.reeds?.update(elapsed, this.fog.color, this.fog.density);
     this.lostRift?.update(elapsed);
     this.crowd?.update(new THREE.Vector3(0, 1.4, -60), elapsed);
+    if (this.horizonGiant) {
+      this.horizonGiant.group.position.x += dt * 1.15;
+      this.horizonGiant.phase += dt * 1.3;
+      this.horizonGiant.update(elapsed);
+    }
     this.dread = 0.18;
     this.readout = '';
     const w = this.walker!;
@@ -356,17 +393,28 @@ export class EndingWorld extends LevelWorld {
     if (this.dial) this.dial.intensity = 2.2 + Math.sin(elapsed * 3) * 0.3;
     if (past(2.2)) h.voice.line('end_clean_1', true);
     if (past(8.2)) h.voice.line('end_clean_2');
-    // Hide the 37 Watchers' appearance cleanly behind a brief lantern flicker blackout (zero pop-in!)
+    // Hide the 37 Watchers' appearance cleanly behind a brief lantern flicker blackout + spatial cues BEHIND you!
     if (past(13.2) && this.crowd) {
       h.blackout(0.28);
       this.crowd.group.visible = true;
+      // Directional sound directly behind you (+Z) so you instinctively turn around and see all 37 standing there!
+      h.horror.occludedKnock(new THREE.Vector3(0.4, 1.2, 3.6), 2, false);
+      h.horror.breath(0.35, 0.9);
     }
-    if (past(16.8)) h.voice.line('end_clean_3');
+    if (past(16.8)) {
+      h.voice.line('end_clean_3');
+      h.horror.breath(-0.45, 0.85);
+    }
     // Haunting final tactile beat: soft heavy knocking on the dark shattered glass void!
     if (past(21.5)) h.horror.occludedKnock(new THREE.Vector3(0, 1.35, -2.6), 3, true);
     if (past(23.2)) h.horror.breath(0.4, 0.85);
     if (this.t > 24) this.dread = 0.48;
     if (past(27.0)) h.blackout(3.5);
     if (this.t > 28.5) this.end();
+  }
+
+  public override dispose(): void {
+    this.disposed = true;
+    super.dispose();
   }
 }

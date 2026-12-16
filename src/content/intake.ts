@@ -22,7 +22,7 @@ export interface DiscColorMeta {
 export const DISC_COLORS: Record<DiscColor, DiscColorMeta> = {
   blue: {
     id: 'blue',
-    label: 'CERULEAN BLUE',
+    label: 'BLUE TEST · #01',
     shortLabel: 'BLUE',
     stageNumber: 1,
     hex: 0x3b88d8,
@@ -32,7 +32,7 @@ export const DISC_COLORS: Record<DiscColor, DiscColorMeta> = {
   },
   green: {
     id: 'green',
-    label: 'VERDANT GREEN',
+    label: 'GREEN TEST · #02',
     shortLabel: 'GREEN',
     stageNumber: 2,
     hex: 0x45a864,
@@ -42,7 +42,7 @@ export const DISC_COLORS: Record<DiscColor, DiscColorMeta> = {
   },
   violet: {
     id: 'violet',
-    label: 'DEEP VIOLET',
+    label: 'VIOLET TEST · #03',
     shortLabel: 'VIOLET',
     stageNumber: 3,
     hex: 0x8a52cc,
@@ -52,7 +52,7 @@ export const DISC_COLORS: Record<DiscColor, DiscColorMeta> = {
   },
   yellow: {
     id: 'yellow',
-    label: 'AMBER YELLOW',
+    label: 'YELLOW TEST · #04',
     shortLabel: 'YELLOW',
     stageNumber: 4,
     hex: 0xd4a438,
@@ -62,7 +62,7 @@ export const DISC_COLORS: Record<DiscColor, DiscColorMeta> = {
   },
   red: {
     id: 'red',
-    label: 'CRIMSON RED',
+    label: 'RED TEST · #05',
     shortLabel: 'RED',
     stageNumber: 5,
     hex: 0xc8261a,

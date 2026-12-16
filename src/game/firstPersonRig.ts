@@ -2,9 +2,84 @@ import * as THREE from 'three';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { loadGLBModel } from '../engine/assetLoader';
 
+/** Generate a crisp PS1 radial starburst texture for revolver muzzle flashes (no flat yellow square!). */
+function createStarburstFlashTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  const cx = 32;
+  const cy = 32;
+  // Soft radial hot core
+  const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, 28);
+  g.addColorStop(0.0, 'rgba(255, 252, 232, 1.0)');
+  g.addColorStop(0.28, 'rgba(255, 214, 120, 0.92)');
+  g.addColorStop(0.62, 'rgba(255, 136, 48, 0.32)');
+  g.addColorStop(1.0, 'rgba(255, 90, 20, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+
+  // 7 asymmetric PS1 spiky muzzle rays
+  ctx.save();
+  ctx.translate(cx, cy);
+  const rays = [0, 0.85, 1.72, 2.55, 3.45, 4.35, 5.3];
+  for (let i = 0; i < rays.length; i++) {
+    ctx.save();
+    ctx.rotate(rays[i]);
+    const len = i % 2 === 0 ? 30 : 22;
+    const w = i % 2 === 0 ? 4.5 : 3.0;
+    ctx.fillStyle = 'rgba(255, 238, 175, 0.88)';
+    ctx.beginPath();
+    ctx.moveTo(0, -w);
+    ctx.lineTo(len, 0);
+    ctx.lineTo(0, w);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.userData.__cachedAsset = true;
+  return tex;
+}
+
+/** Generate a carved cinnabar-stone texture for SCP-093 with canon concentric engravings. */
+function createDiscEngravingTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#dcd4cc';
+  ctx.fillRect(0, 0, 64, 64);
+  ctx.strokeStyle = 'rgba(24, 16, 14, 0.72)';
+  ctx.lineWidth = 2;
+  for (const r of [10, 18, 26]) {
+    ctx.beginPath();
+    ctx.arc(32, 32, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // Canon deep radial cuts
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.2;
+    ctx.beginPath();
+    ctx.moveTo(32 + Math.cos(a) * 10, 32 + Math.sin(a) * 10);
+    ctx.lineTo(32 + Math.cos(a) * 26, 32 + Math.sin(a) * 26);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.userData.__cachedAsset = true;
+  return tex;
+}
+
 /**
- * What the subject carries: battery lamp, revolver, disc, each in a gloved hand. One at a time, because the
- * dark and the gun are meant to be a choice.
+ * What the subject carries: battery lamp, revolver, disc, each in a gloved hand.
+ * Smooth draw/holster/toggle transitions, starburst muzzle flash, and proper strange_revolver hand retention.
  */
 export class FirstPersonRig {
   public readonly root = new THREE.Group();
@@ -22,6 +97,9 @@ export class FirstPersonRig {
   public strange = false;
   public maxAmmo = 5;
   private lowered = 0;
+  private lanternLift = 0;
+  private pistolLift = 0;
+  private discLift = 0;
   private hideHands = false;
   private lanternSpot: THREE.SpotLight;
   private lanternTarget = new THREE.Object3D();
@@ -32,6 +110,7 @@ export class FirstPersonRig {
   private muzzleLight: THREE.PointLight;
   private muzzleTimer = 0;
   private recoilAmt = 0;
+  private dryClickAmt = 0;
 
   public lanternOn = false;
   public pistolDrawn = false;
@@ -40,6 +119,7 @@ export class FirstPersonRig {
   public equipped = false;
 
   private bobPhase = 0;
+  private tremorClock = 0;
   private swayX = 0;
   private swayY = 0;
   private flickerMul = 1.0;
@@ -48,21 +128,24 @@ export class FirstPersonRig {
     camera.add(this.root);
 
     // --- RIGHT HAND: CHUNKY 1960s FIELD LANTERN ---
-    this.lanternGroup.position.set(0.27, -0.26, -0.44);
+    this.lanternGroup.position.set(0.25, -0.275, -0.5);
     this.root.add(this.lanternGroup);
 
     this.lanternBulbMat = new THREE.MeshStandardMaterial({
       color: 0xffd796,
       emissive: 0xffb854,
       emissiveIntensity: 0,
-      roughness: 0.2,
+      roughness: 0.25,
     });
-    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.053, 0.053, 0.006, 12), this.lanternBulbMat);
+    this.lanternBulbMat.defines = { PS1_NO_SNAP: '' };
+    this.lanternBulbMat.userData.alwaysNoSnap = true;
+    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.006, 12), this.lanternBulbMat);
     bulb.rotation.x = Math.PI / 2;
-    bulb.position.set(0, 0, -0.1);
+    bulb.position.set(0, 0, -0.098);
+    bulb.frustumCulled = false;
     this.lanternGroup.add(bulb);
 
-    // Focused narrow claustrophobic beam + crisp 256px PS1 BasicShadowMap flashlight shadow!
+    // Focused narrow claustrophobic beam + crisp 256px PS1 BasicShadowMap flashlight shadow
     this.lanternSpot = new THREE.SpotLight(0xffcf8a, 0, 26.0, Math.PI / 4.8, 0.56, 1.55);
     this.lanternSpot.position.set(0, -0.02, -0.10);
     this.lanternSpot.castShadow = true;
@@ -75,27 +158,30 @@ export class FirstPersonRig {
     this.lanternGroup.add(this.lanternTarget);
     this.lanternSpot.target = this.lanternTarget;
 
-    // Pull lanternFill close to camera so it NEVER clips through walls into adjacent rooms!
+    // Pull lanternFill close to camera so it NEVER clips through walls into adjacent rooms
     this.lanternFill = new THREE.PointLight(0xffb866, 0, 4.4, 2.0);
     this.lanternFill.position.set(-0.10, 0.14, -0.14);
     this.lanternGroup.add(this.lanternFill);
 
-    // --- CANON 1960s .38 SERVICE REVOLVER (5 ROUNDS) ---
-    this.pistolGroup.position.set(0.22, -0.22, -0.44);
+    // --- CANON 1960s .38 SERVICE REVOLVER / STRANGE RAIL REVOLVER ---
+    this.pistolGroup.position.set(0.125, -0.138, -0.46);
     this.root.add(this.pistolGroup);
 
-    // Starburst muzzle flash
     const flashMat = new THREE.MeshBasicMaterial({
+      map: createStarburstFlashTexture(),
       color: 0xffe49e,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const fGeo = new THREE.PlaneGeometry(0.24, 0.24);
+    flashMat.defines = { PS1_NO_SNAP: '' };
+    flashMat.userData.alwaysNoSnap = true;
+    const fGeo = new THREE.PlaneGeometry(0.26, 0.26);
     this.muzzleFlashMesh = new THREE.Mesh(fGeo, flashMat);
-    this.muzzleFlashMesh.position.set(0, 0.026, -0.25);
+    this.muzzleFlashMesh.position.set(0, 0.036, -0.27);
+    this.muzzleFlashMesh.frustumCulled = false;
     this.muzzleFlashMesh.visible = false;
     this.pistolGroup.add(this.muzzleFlashMesh);
 
@@ -108,14 +194,18 @@ export class FirstPersonRig {
     this.root.add(this.discGroup);
 
     this.discMat = new THREE.MeshStandardMaterial({
+      map: createDiscEngravingTexture(),
       color: DISC_COLORS.blue.hex,
       emissive: DISC_COLORS.blue.hex,
-      emissiveIntensity: 0.95,
-      roughness: 0.38,
+      emissiveIntensity: 0.85,
+      roughness: 0.42,
       metalness: 0.12,
     });
-    this.discMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.016, 20), this.discMat);
+    this.discMat.defines = { PS1_NO_SNAP: '' };
+    this.discMat.userData.alwaysNoSnap = true;
+    this.discMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.014, 18), this.discMat);
     this.discMesh.rotation.set(Math.PI / 2, 0, 0);
+    this.discMesh.frustumCulled = false;
     this.discGroup.add(this.discMesh);
 
     this.discGlowLight = new THREE.PointLight(DISC_COLORS.blue.hex, 0, 2.8, 2.0);
@@ -126,66 +216,77 @@ export class FirstPersonRig {
     void this.loadModels();
   }
 
-  /** Hands, sleeves and tools come from models/scripts/build_props.py. */
+  /** Hands, sleeves and tools come from models/scripts/build_props.py + strange_revolver.glb. */
   private async loadModels(): Promise<void> {
-    const src = await loadGLBModel('./models/fp_rig.glb', true);
-    const take = (prefix: string, into: THREE.Object3D): void => {
-      for (const o of [...src.children]) {
-        if (o.name !== prefix && !o.name.startsWith(prefix + '_')) continue;
-        o.traverse((c) => {
-          c.frustumCulled = false;
-          const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-          if (m) {
-            // The snap grid would make anything this close to the lens swim
-            m.defines = { ...m.defines, PS1_NO_SNAP: '' };
-            // A trace of fill so the hands never vanish into an unlit level
+    const prepMesh = (o: THREE.Object3D): void => {
+      o.traverse((c) => {
+        c.frustumCulled = false;
+        const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (m) {
+          m.defines = { ...m.defines, PS1_NO_SNAP: '' };
+          m.userData.alwaysNoSnap = true;
+          if (!m.emissive || m.emissive.getHex() === 0) {
             m.emissive = new THREE.Color(0x0b0d10);
             m.emissiveIntensity = 1;
-            // Bare metal this close to a lamp is nothing but sparkle at this resolution
-            m.metalness = Math.min(m.metalness, 0.25);
-            m.roughness = Math.max(m.roughness, 0.72);
-            m.needsUpdate = true;
           }
-        });
-        into.add(o);
-      }
-    };
-    take('FP_Lantern', this.lanternGroup);
-    take('FP_Revolver', this.serviceGun);
-    take('FP_Strange', this.strangeGun);
-    take('FP_Disc', this.discGroup);
-    // Load our dedicated sculpted Yellow Floor -54 Strange Revolver model cleanly into strangeGun!
-    loadGLBModel('./models/strange_revolver.glb', true)
-      .then((sr) => {
-        sr.traverse((c) => {
-          c.frustumCulled = false;
-          const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-          if (m) {
-            m.defines = { ...m.defines, PS1_NO_SNAP: '' };
-            m.needsUpdate = true;
-          }
-        });
-        sr.scale.setScalar(1.18);
-        sr.position.set(0, 0.015, 0.02);
-        this.strangeGun.clear();
-        this.strangeGun.add(sr);
-      })
-      .catch(() => {
-        // Fallback to FP_Strange if missing
+          m.metalness = Math.min(m.metalness ?? 0, 0.25);
+          m.roughness = Math.max(m.roughness ?? 0.8, 0.72);
+          m.needsUpdate = true;
+        }
       });
-    // Respect current state even if setStrangeGun was called before GLB finished loading!
+    };
+
+    try {
+      const src = await loadGLBModel('./models/fp_rig.glb', true);
+      const take = (prefix: string, into: THREE.Object3D): void => {
+        for (const o of [...src.children]) {
+          if (o.name !== prefix && !o.name.startsWith(prefix + '_')) continue;
+          prepMesh(o);
+          into.add(o);
+        }
+      };
+      take('FP_Lantern', this.lanternGroup);
+      take('FP_Revolver', this.serviceGun);
+      take('FP_Strange', this.strangeGun);
+      take('FP_Disc', this.discGroup);
+    } catch (err) {
+      console.warn('[FirstPersonRig] fp_rig.glb failed to load:', err);
+    }
+
+    // Load sculpted Yellow Floor -54 Strange Revolver WITHOUT deleting FP_Strange_Hand & FP_Strange_Sleeve!
+    try {
+      const sr = await loadGLBModel('./models/strange_revolver.glb', true);
+      prepMesh(sr);
+      sr.scale.setScalar(1.08);
+      sr.position.set(0, 0.018, -0.02);
+      // Remove only the old placeholder gun body, preserving the gloved hand and sleeve!
+      for (const child of [...this.strangeGun.children]) {
+        if (!/hand|sleeve/i.test(child.name)) {
+          this.strangeGun.remove(child);
+        }
+      }
+      this.strangeGun.add(sr);
+    } catch {
+      // Keep fallback FP_Strange mesh if strange_revolver.glb is unavailable
+    }
+
     this.serviceGun.visible = !this.strange;
     this.strangeGun.visible = this.strange;
     this.pistolGroup.add(this.serviceGun, this.strangeGun);
   }
 
-  /** Swap the service revolver for the one from the safe on fifty-four. */
+  /** Swap the service revolver for the magnetic-rail revolver from Safe -54. */
   public setStrangeGun(on: boolean, rounds = 6): void {
     this.strange = on;
     this.serviceGun.visible = !on;
     this.strangeGun.visible = on;
     this.maxAmmo = on ? rounds : 5;
     this.ammo = this.maxAmmo;
+    // Tint muzzle flash cold amber-white for the rail revolver vs warm orange for .38 service
+    const fMat = this.muzzleFlashMesh.material as THREE.MeshBasicMaterial;
+    fMat.color.setHex(on ? 0xfff0b8 : 0xffe49e);
+    this.muzzleFlashMesh.position.set(0, on ? 0.048 : 0.036, on ? -0.31 : -0.27);
+    this.muzzleLight.color.setHex(on ? 0xffd27a : 0xffb454);
   }
 
   public setEquipped(equipped: boolean): void {
@@ -246,19 +347,26 @@ export class FirstPersonRig {
   }
 
   public firePistol(): boolean {
-    if (!this.equipped || !this.pistolDrawn || this.ammo <= 0) return false;
+    if (!this.equipped || !this.pistolDrawn) return false;
+    if (this.ammo <= 0) {
+      this.dryClickAmt = 1.0;
+      return false;
+    }
     this.ammo--;
     this.recoilAmt = 1.0;
-    this.muzzleTimer = 0.075;
+    this.muzzleTimer = 0.068;
     this.muzzleFlashMesh.visible = true;
-    this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
-    this.muzzleLight.intensity = 28.0;
+    this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI * 2;
+    this.muzzleFlashMesh.scale.setScalar(0.88 + Math.random() * 0.28);
+    this.muzzleLight.intensity = this.strange ? 34.0 : 26.0;
     return true;
   }
 
   /** 0..1 strength of the lantern beam, for shaders that light themselves. */
   public get lampStrength(): number {
-    return this.equipped && this.lanternOn && !this.pistolDrawn ? this.flickerMul : 0;
+    return this.equipped && this.lanternOn && !this.pistolDrawn
+      ? this.flickerMul * (1 - this.lowered * 0.92)
+      : 0;
   }
 
   /** Drop the hands out of frame while the land camera is raised. */
@@ -267,21 +375,22 @@ export class FirstPersonRig {
   }
 
   public setAnomalyFlicker(multiplier: number): void {
-    this.flickerMul = THREE.MathUtils.clamp(multiplier, 0, 1.3);
+    const clamped = THREE.MathUtils.clamp(multiplier, 0, 1.3);
+    if (Math.abs(clamped - this.flickerMul) < 0.005) return;
+    this.flickerMul = clamped;
     this.applyLightState();
   }
 
   private applyLightState(): void {
+    const camDim = 1 - this.lowered * 0.95;
     const lanternActive = this.equipped && this.lanternOn && !this.pistolDrawn;
     const discActive = this.equipped && this.showDiscInHand && !this.pistolDrawn;
-    this.lanternGroup.visible = lanternActive;
-    this.pistolGroup.visible = this.equipped && this.pistolDrawn;
-    this.discGroup.visible = discActive;
-    this.discMesh.visible = discActive && this.handDiscMeshVisible;
-    this.discGlowLight.intensity = discActive && this.handDiscMeshVisible ? 1.55 : 0.0;
 
-    this.lanternSpot.intensity = lanternActive ? 24.0 * this.flickerMul : 0.0;
-    this.lanternFill.intensity = lanternActive ? 2.0 * this.flickerMul : 0.0;
+    this.discMesh.visible = this.handDiscMeshVisible;
+    this.discGlowLight.intensity = discActive && this.handDiscMeshVisible ? 1.55 * camDim : 0.0;
+
+    this.lanternSpot.intensity = lanternActive ? 24.0 * this.flickerMul * camDim : 0.0;
+    this.lanternFill.intensity = lanternActive ? 2.0 * this.flickerMul * camDim : 0.0;
     this.lanternBulbMat.emissiveIntensity = lanternActive ? 2.1 * this.flickerMul : 0.0;
   }
 
@@ -294,9 +403,25 @@ export class FirstPersonRig {
     nervousTremor = 0
   ): void {
     if (!this.equipped) return;
-    const smooth = 1 - Math.exp(-10 * dt);
+    const smooth = 1 - Math.exp(-11 * dt);
+    const prevLowered = this.lowered;
     this.lowered = THREE.MathUtils.lerp(this.lowered, this.hideHands ? 1 : 0, smooth);
     this.root.position.y = -0.42 * this.lowered;
+
+    // Smooth draw/holster transitions instead of instant pop-in/out!
+    const wantLantern = this.lanternOn && !this.pistolDrawn ? 1 : 0;
+    const wantPistol = this.pistolDrawn ? 1 : 0;
+    const wantDisc = this.showDiscInHand && !this.pistolDrawn ? 1 : 0;
+    this.lanternLift = THREE.MathUtils.lerp(this.lanternLift, wantLantern, smooth);
+    this.pistolLift = THREE.MathUtils.lerp(this.pistolLift, wantPistol, smooth);
+    this.discLift = THREE.MathUtils.lerp(this.discLift, wantDisc, smooth);
+
+    this.lanternGroup.visible = this.lanternLift > 0.03;
+    this.pistolGroup.visible = this.pistolLift > 0.03;
+    this.discGroup.visible = this.discLift > 0.03;
+    if (Math.abs(this.lowered - prevLowered) > 0.004) {
+      this.applyLightState();
+    }
 
     const invDt = 1 / Math.max(dt, 1 / 240);
     const rateX = mouseDX * invDt * 0.016;
@@ -314,12 +439,22 @@ export class FirstPersonRig {
     const bobMul = headBobEnabled ? (moveSpeedRatio > 0.05 ? 1.0 : 0.15) : 0.1;
     const bx = Math.cos(this.bobPhase * 0.5) * 0.01 * bobMul;
     const by = Math.abs(Math.sin(this.bobPhase * 0.5)) * 0.011 * bobMul;
-    const tremScale = this.pistolDrawn ? 0.0085 : 0.0045;
-    const tremX = nervousTremor > 0.01 ? (Math.random() - 0.5) * tremScale * nervousTremor : 0;
-    const tremY = nervousTremor > 0.01 ? (Math.random() - 0.5) * tremScale * nervousTremor : 0;
 
-    this.lanternGroup.position.set(0.25 + this.swayX + bx + tremX, -0.275 + this.swayY - by + tremY, -0.5);
-    this.lanternGroup.rotation.set(0.04 - by * 1.5, 0.1 + this.swayX * 1.4, -bx * 2.2);
+    // Framerate-independent organic nervous hand tremor
+    this.tremorClock += dt;
+    const tremScale = this.pistolDrawn ? 0.0055 : 0.0032;
+    const tremX =
+      nervousTremor > 0.01
+        ? (Math.sin(this.tremorClock * 31.3) * 0.6 + Math.sin(this.tremorClock * 53.7) * 0.4) * tremScale * nervousTremor
+        : 0;
+    const tremY =
+      nervousTremor > 0.01
+        ? (Math.cos(this.tremorClock * 27.9) * 0.6 + Math.sin(this.tremorClock * 46.1) * 0.4) * tremScale * nervousTremor
+        : 0;
+
+    const lDrop = (1 - this.lanternLift) * 0.28;
+    this.lanternGroup.position.set(0.25 + this.swayX + bx + tremX, -0.275 + this.swayY - by + tremY - lDrop, -0.5);
+    this.lanternGroup.rotation.set(0.04 - by * 1.5 - (1 - this.lanternLift) * 0.48, 0.1 + this.swayX * 1.4, -bx * 2.2);
 
     if (this.discPlaceReach > 0.001 || this.discHandRetract > 0.001) {
       const r = this.discPlaceReach;
@@ -327,7 +462,6 @@ export class FirstPersonRig {
       const ret = this.discHandRetract;
       const easeRet = ret * ret * (3 - 2 * ret);
 
-      // Reach forward from resting left hand toward center mirror glass, then retract empty hand cleanly
       let dx = THREE.MathUtils.lerp(-0.24, -0.015, easeR);
       let dy = THREE.MathUtils.lerp(-0.22, -0.045, easeR);
       let dz = THREE.MathUtils.lerp(-0.38, -0.58, easeR);
@@ -345,13 +479,19 @@ export class FirstPersonRig {
         THREE.MathUtils.lerp(0, -0.18, easeR) * (1 - easeRet)
       );
     } else {
-      this.discGroup.position.set(-0.24 + this.swayX * 0.7 - bx * 0.65, -0.22 + this.swayY * 0.7 - by * 0.65, -0.38);
-      this.discGroup.rotation.set(0, 0, 0);
+      const dDrop = (1 - this.discLift) * 0.26;
+      this.discGroup.position.set(-0.24 + this.swayX * 0.7 - bx * 0.65, -0.22 + this.swayY * 0.7 - by * 0.65 - dDrop, -0.38);
+      this.discGroup.rotation.set(-(1 - this.discLift) * 0.4, 0, 0);
     }
 
-    // Pistol recoil spring recovery & muzzle flash decay
+    // Exponential spring recoil + dry-fire hammer nudge + muzzle flash decay
     if (this.recoilAmt > 0.001) {
-      this.recoilAmt = Math.max(0, this.recoilAmt - dt * 6.2);
+      this.recoilAmt *= Math.exp(-9.5 * dt);
+      if (this.recoilAmt < 0.002) this.recoilAmt = 0;
+    }
+    if (this.dryClickAmt > 0.001) {
+      this.dryClickAmt *= Math.exp(-16 * dt);
+      if (this.dryClickAmt < 0.002) this.dryClickAmt = 0;
     }
     if (this.muzzleTimer > 0) {
       this.muzzleTimer -= dt;
@@ -361,13 +501,14 @@ export class FirstPersonRig {
       }
     }
 
-    const recZ = this.recoilAmt * 0.085;
-    const recPitch = this.recoilAmt * 0.42;
+    const pDrop = (1 - this.pistolLift) * 0.28;
+    const recZ = this.recoilAmt * 0.088;
+    const recPitch = this.recoilAmt * 0.44 + this.dryClickAmt * 0.04;
     this.pistolGroup.position.set(
       0.125 + this.swayX * 0.85 + bx * 0.7 + tremX,
-      -0.138 + this.swayY * 0.85 - by * 0.7 + tremY + this.recoilAmt * 0.025,
+      -0.138 + this.swayY * 0.85 - by * 0.7 + tremY + this.recoilAmt * 0.028 - pDrop,
       -0.46 + recZ
     );
-    this.pistolGroup.rotation.set(recPitch, 0.035, -this.recoilAmt * 0.08);
+    this.pistolGroup.rotation.set(recPitch - (1 - this.pistolLift) * 0.65, 0.035, -this.recoilAmt * 0.085);
   }
 }

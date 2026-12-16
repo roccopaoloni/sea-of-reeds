@@ -2403,7 +2403,6 @@ export class BlueTestWorld {
       if (d.life <= 0) {
         this.scene.remove(d.mesh);
         d.mesh.geometry.dispose();
-        (d.mesh.material as THREE.Material).dispose();
         this.giantIchorDrops.splice(i, 1);
       }
     }
@@ -2635,10 +2634,10 @@ export class BlueTestWorld {
       this.dispatchOrExec('l1_book_screech', () => this.triggerScreechEvent());
     }
 
-    // Door 07 silent gaze & close -> visually cracks R-2 slightly open with a thump to draw you straight there!
+    // Door 07 silent gaze & close: only trigger once player is close enough to actually see it through fog!
     const camDir = new THREE.Vector3();
     camera.getWorldDirection(camDir);
-    if (this.door7State === 'peering' && playerPos.y < -40 && playerPos.x > -1.35 && playerPos.z < -140) {
+    if (this.door7State === 'peering' && playerPos.y < -40 && playerPos.x > -1.35 && playerPos.z < -154) {
       if (camDir.z < -0.64) {
         this.dispatchOrExec('door7_spotted', () => this.execDoor7Spotted());
       }

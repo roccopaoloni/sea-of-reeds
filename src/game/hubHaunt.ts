@@ -199,6 +199,7 @@ export class HubHaunt {
         if (p.unseen > 2.4 && p.at < p.maps.length - 1) {
           p.at++;
           p.mat.map = p.maps[p.at];
+          p.mat.needsUpdate = true;
           p.seen = false;
           this.wrongness = Math.min(0.5, this.wrongness + 0.03);
         }
@@ -231,7 +232,7 @@ export class HubHaunt {
     } else if (this.behindState === 'there') {
       b.face(this.eye, 0.3);
       b.update(elapsed);
-      const seen = this.facing(new THREE.Vector3(b.group.position.x, 1.5, b.group.position.z)) > 0.75;
+      const seen = this.facing(b.group.position) > 0.75;
       if (seen && this.behindAge < 90) {
         this.behindAge = 90;
         this.voices.sting(0.9);

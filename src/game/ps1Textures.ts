@@ -17,7 +17,8 @@ function makeCanvasTex(
   draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
   repeatX = 1,
   repeatY = 1,
-  nearest = true
+  nearest = true,
+  mipmapped = false
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = w;
@@ -31,9 +32,10 @@ function makeCanvasTex(
   tex.colorSpace = THREE.SRGBColorSpace;
   if (nearest) {
     tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.NearestFilter;
-    tex.generateMipmaps = false;
+    tex.minFilter = mipmapped ? THREE.NearestMipmapLinearFilter : THREE.NearestFilter;
+    tex.generateMipmaps = mipmapped;
   }
+  tex.userData.__cachedAsset = true;
   tex.needsUpdate = true;
   return tex;
 }
@@ -54,8 +56,12 @@ export interface BluePS1Textures {
   clippingPaper: THREE.CanvasTexture;
 }
 
+const doorStencilCache = new Map<string, THREE.CanvasTexture>();
+
 export function createDoorStencilTexture(label: string): THREE.CanvasTexture {
-  return makeCanvasTex(
+  const existing = doorStencilCache.get(label);
+  if (existing) return existing;
+  const tex = makeCanvasTex(
     64,
     32,
     (ctx, w, h) => {
@@ -80,10 +86,15 @@ export function createDoorStencilTexture(label: string): THREE.CanvasTexture {
     1,
     1
   );
+  doorStencilCache.set(label, tex);
+  return tex;
 }
 
+let cachedBlueTextures: BluePS1Textures | null = null;
+
 export function createBluePS1Textures(): BluePS1Textures {
-  // 1. Lowland steppe ground (muted dry grass & dark soil — tinted organically by the blue world light)
+  if (cachedBlueTextures) return cachedBlueTextures;
+  // 1. Lowland steppe ground (mipmapped to eliminate distant nearest-neighbor shimmer on wide plains!)
   const plainsGround = makeCanvasTex(
     128,
     128,
@@ -100,7 +111,9 @@ export function createBluePS1Textures(): BluePS1Textures {
       }
     },
     140,
-    140
+    140,
+    true,
+    true
   );
 
   // 2. Raw dug dirt / shaft earth
@@ -125,7 +138,9 @@ export function createBluePS1Textures(): BluePS1Textures {
       }
     },
     6,
-    6
+    6,
+    true,
+    true
   );
 
   // 3. Tall grass/weed blade clump alpha card (64x64 fine natural wild reeds)
@@ -383,26 +398,26 @@ export function createBluePS1Textures(): BluePS1Textures {
     1
   );
 
-  // 10. Aged yellowed newspaper clipping with squiggly unreadable columns
+  // 10. Aged yellowed newspaper clipping (power-of-two 64x64 for WebGL 1 potato GPU compatibility)
   const clippingPaper = makeCanvasTex(
     64,
-    80,
+    64,
     (ctx, w, h) => {
       const rnd = mulberry32(1414);
       ctx.fillStyle = '#c9be9e';
       ctx.fillRect(0, 0, w, h);
       // Headline block
       ctx.fillStyle = '#25211a';
-      ctx.fillRect(6, 7, w - 12, 6);
-      ctx.fillRect(6, 16, w - 20, 4);
+      ctx.fillRect(6, 6, w - 12, 5);
+      ctx.fillRect(6, 13, w - 20, 3);
       // Unreadable column squiggles
       ctx.fillStyle = 'rgba(38, 34, 26, 0.72)';
-      for (let y = 26; y < h - 8; y += 5) {
+      for (let y = 21; y < h - 6; y += 5) {
         ctx.fillRect(6, y, 22 - ((rnd() * 6) | 0), 2);
         ctx.fillRect(34, y, 24 - ((rnd() * 6) | 0), 2);
       }
       // Age foxing & dirt smudges
-      for (let i = 0; i < 320; i++) {
+      for (let i = 0; i < 280; i++) {
         ctx.fillStyle = rnd() > 0.6 ? 'rgba(72, 52, 28, 0.22)' : 'rgba(0,0,0,0.08)';
         ctx.fillRect((rnd() * w) | 0, (rnd() * h) | 0, 2, 2);
       }
@@ -411,7 +426,7 @@ export function createBluePS1Textures(): BluePS1Textures {
     1
   );
 
-  return {
+  cachedBlueTextures = {
     plainsGround,
     barrenDirt,
     grassBlade,
@@ -426,4 +441,5 @@ export function createBluePS1Textures(): BluePS1Textures {
     paleSkin,
     clippingPaper,
   };
+  return cachedBlueTextures;
 }

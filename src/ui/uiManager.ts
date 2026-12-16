@@ -1,5 +1,5 @@
 import { DOCUMENTS, GameDocument } from '../content/documents';
-import { DISC_COLORS, MAX_LOBBY_PLAYERS, getRequiredCanonColor } from '../content/intake';
+import { DISC_COLORS, DiscColor, MAX_LOBBY_PLAYERS, getRequiredCanonColor } from '../content/intake';
 import { GameSettings, ResolutionPreset, VoiceMode, settingsManager } from '../engine/settings';
 import { LobbySnapshot } from '../net/protocol';
 import { MicState } from '../net/voiceAudio';
@@ -23,6 +23,18 @@ export interface MultiplayerHUDState {
   voiceMode: VoiceMode;
   speakingPeers: Array<{ slot: number; onRadio: boolean }>;
   inHub: boolean;
+}
+
+export interface KitHUDState {
+  equipped: boolean;
+  lanternOn: boolean;
+  pistolDrawn: boolean;
+  ammo: number;
+  maxAmmo: number;
+  strange: boolean;
+  film: number;
+  discColor?: DiscColor;
+  inHub?: boolean;
 }
 
 export interface UIActions {
@@ -50,12 +62,12 @@ export interface UIActions {
 }
 
 /**
- * Stark, diegetic 1974 Foundation Field-Test Camcorder HUD:
- * - Subtle viewfinder corner ticks, blinking REC timecode, tether cable meter
- * - Quiet 1-line field-log whisper so player never feels lost in the bunker
- * - Crisp center dot + 1-line interaction prompt + cinema bottom captions
- * - Minimal cylinder ammo pips only when service firearm is drawn
- * - Compact diegetic multiplayer lobby / voice / spectator overlays only when online
+ * Cohesive 1974 Foundation Tele-Tape & PS1 Survival-Horror UI/HUD:
+ * - Zero per-frame DOM thrashing (every HUD setter is dirty-checked; REC dot actually blinks!)
+ * - Strict z-index layering (HUD < Viewfinder < Polaroid < Captions < Lock Banner < Modals < Cards < Toasts)
+ * - Clean, minimal Field Kit strip (Lantern, Film, Revolver cylinder, Disc resonance)
+ * - Authentic archival documents (no Comic Sans!), styled Corkboard Dossier with Polaroid lightbox,
+ *   organized Settings sections, high-contrast 1953 Elevator Panel, and Pointer-Lock recovery banner.
  */
 export class UIManager {
   private root: HTMLElement;
@@ -68,17 +80,40 @@ export class UIManager {
   private promptEl: HTMLDivElement;
   private tapeIdEl: HTMLDivElement;
   private stampEl: HTMLDivElement;
+  private stampTextEl: HTMLSpanElement;
+  private stampDotEl: HTMLSpanElement;
   private cableEl: HTMLDivElement;
+  private signalEl: HTMLDivElement;
   private objectiveEl: HTMLDivElement;
   private mpLobbyEl: HTMLDivElement;
   private mpVoiceEl: HTMLDivElement;
   private spectatorEl: HTMLDivElement;
   private toastEl: HTMLDivElement;
   private ammoEl: HTMLDivElement;
+  private kitEl: HTMLDivElement;
   private captionEl: HTMLDivElement;
+  private lockBannerEl: HTMLDivElement;
   private modalEl: HTMLDivElement;
   private cardEl: HTMLDivElement;
   private toastTimer = 0;
+
+  // Dirty-check caches (eliminates 60fps layout thrash!)
+  private lastPrompt: string | null = '__init__';
+  private lastTape = '';
+  private lastStamp: string | null = '__init__';
+  private lastCableKey = '';
+  private lastSignalLevel = -1;
+  private lastObj: string | null = '__init__';
+  private lastSpectatorKey = '';
+  private lastAmmoKey = '';
+  private lastKitKey = '';
+  private lastMpLobbyHtml = '';
+  private lastMpVoiceHtml = '';
+  private lastInHub = false;
+
+  private modalClose: (() => void) | null = null;
+  private modalTimers: number[] = [];
+  private cardTimer = 0;
 
   constructor(root: HTMLElement, actions: UIActions) {
     this.root = root;
@@ -87,48 +122,106 @@ export class UIManager {
     this.hudEl = document.createElement('div');
     this.hudEl.className = 'hud-layer hidden';
     this.hudEl.innerHTML = `
-      <div class="vf-corner tl"></div>
-      <div class="vf-corner tr"></div>
-      <div class="vf-corner bl"></div>
-      <div class="vf-corner br"></div>
-      <div class="cam-meta-left">
-        <div class="cam-tape-id" id="u-tape-id">SCP-093 // BLUE TEST · 1974</div>
-        <div class="field-cue" id="u-objective"></div>
+      <div class="hud-top-left">
+        <div class="hud-tape-bar">
+          <span class="cam-tape-id" id="u-tape-id">SITE-19 // ANNEX 093</span>
+        </div>
+        <div class="field-cue hidden" id="u-objective"></div>
         <div class="mp-lobby-bar hidden" id="u-mp-lobby"></div>
       </div>
-      <div class="cam-meta-right">
-        <div class="cam-stamp" id="u-stamp"><span class="dot"></span>REC 00:00:00</div>
-        <div class="cam-cable" id="u-cable">TETHER 000m</div>
+      <div class="hud-top-right">
+        <div class="cam-stamp hidden" id="u-stamp"><span class="dot" id="u-stamp-dot"></span><span id="u-stamp-txt"></span></div>
+        <div class="cam-tele-row">
+          <div class="cam-cable hidden" id="u-cable"></div>
+          <div class="sig-bars hidden" id="u-signal"><i></i><i></i><i></i><i></i></div>
+        </div>
       </div>
       <div class="spectator-banner hidden" id="u-spectator"></div>
-      <div class="mp-toast hidden" id="u-toast"></div>
-      <div class="reticle" id="u-reticle"></div>
+      <div class="reticle" id="u-reticle"><i></i><i></i><i></i><i></i></div>
       <div class="prompt-whisper hidden" id="u-prompt"></div>
       <div class="mp-voice-strip hidden" id="u-mp-voice"></div>
-      <div class="ammo-strip hidden" id="u-ammo"></div>
-      <div class="caption-line hidden" id="u-caption"></div>
+      <div class="hud-bottom-right">
+        <div class="ammo-strip hidden" id="u-ammo"></div>
+        <div class="kit-strip hidden" id="u-kit"></div>
+      </div>
     `;
     this.root.appendChild(this.hudEl);
 
+    // Captions live in their own top-priority layer above the Land Camera viewfinder!
+    this.captionEl = document.createElement('div');
+    this.captionEl.className = 'caption-line hidden';
+    this.root.appendChild(this.captionEl);
+
+    // Pointer-lock recovery banner (interactive so clicking immediately re-acquires lock)
+    this.lockBannerEl = document.createElement('div');
+    this.lockBannerEl.className = 'lock-banner interactive hidden';
+    this.lockBannerEl.innerHTML = '<span>CLICK TO RESUME FEED · [ESC] PAUSE</span>';
+    this.lockBannerEl.addEventListener('click', () => {
+      this.actions.onRequestLock();
+    });
+    this.root.appendChild(this.lockBannerEl);
+
     this.modalEl = document.createElement('div');
+    this.modalEl.className = 'modal-host';
     this.root.appendChild(this.modalEl);
 
     this.cardEl = document.createElement('div');
     this.cardEl.className = 'card hidden';
     this.root.appendChild(this.cardEl);
 
+    this.toastEl = document.createElement('div');
+    this.toastEl.className = 'mp-toast hidden';
+    this.root.appendChild(this.toastEl);
+
     this.reticleEl = this.hudEl.querySelector('#u-reticle')!;
     this.promptEl = this.hudEl.querySelector('#u-prompt')!;
     this.tapeIdEl = this.hudEl.querySelector('#u-tape-id')!;
     this.stampEl = this.hudEl.querySelector('#u-stamp')!;
+    this.stampDotEl = this.hudEl.querySelector('#u-stamp-dot')!;
+    this.stampTextEl = this.hudEl.querySelector('#u-stamp-txt')!;
     this.cableEl = this.hudEl.querySelector('#u-cable')!;
+    this.signalEl = this.hudEl.querySelector('#u-signal')!;
     this.objectiveEl = this.hudEl.querySelector('#u-objective')!;
     this.mpLobbyEl = this.hudEl.querySelector('#u-mp-lobby')!;
     this.mpVoiceEl = this.hudEl.querySelector('#u-mp-voice')!;
     this.spectatorEl = this.hudEl.querySelector('#u-spectator')!;
-    this.toastEl = this.hudEl.querySelector('#u-toast')!;
     this.ammoEl = this.hudEl.querySelector('#u-ammo')!;
-    this.captionEl = this.hudEl.querySelector('#u-caption')!;
+    this.kitEl = this.hudEl.querySelector('#u-kit')!;
+
+    // Live-sync Settings mute checkbox if user presses [M] while Settings is open
+    settingsManager.subscribe((s) => {
+      if (this.mode === 'settings') {
+        const muteEl = this.modalEl.querySelector('#s-mute') as HTMLInputElement | null;
+        if (muteEl && muteEl.checked !== s.micMuted) muteEl.checked = s.micMuted;
+      }
+    });
+  }
+
+  private clearModalTimers(): void {
+    for (const t of this.modalTimers) window.clearTimeout(t);
+    this.modalTimers = [];
+  }
+
+  private addModalTimer(fn: () => void, ms: number): void {
+    const id = window.setTimeout(fn, ms);
+    this.modalTimers.push(id);
+  }
+
+  private cancelCard(): void {
+    if (this.cardTimer) {
+      window.clearTimeout(this.cardTimer);
+      this.cardTimer = 0;
+    }
+    this.cardEl.classList.add('hidden');
+  }
+
+  /** Enter any non-playing modal cleanly: hide HUD & lock banner, clear stale timers/callbacks. */
+  private beginModal(mode: ScreenMode, preserveModalClose = false): void {
+    this.clearModalTimers();
+    if (!preserveModalClose) this.modalClose = null;
+    this.mode = mode;
+    this.hudEl.classList.add('hidden');
+    this.lockBannerEl.classList.add('hidden');
   }
 
   public getMode(): ScreenMode {
@@ -139,51 +232,92 @@ export class UIManager {
     return this.returnTo;
   }
 
-  public setPointerLockVisible(_visible: boolean): void {
-    // Unified single-Escape pause: no secondary pointer-lock pause overlay
+  public setPointerLockVisible(visible: boolean): void {
+    const show = visible && this.mode === 'playing';
+    this.lockBannerEl.classList.toggle('hidden', !show);
   }
 
   public setPrompt(label: string | null): void {
+    if (label === this.lastPrompt) return;
+    this.lastPrompt = label;
     if (!label) {
       this.reticleEl.classList.remove('focused');
       this.promptEl.classList.add('hidden');
       return;
     }
     this.reticleEl.classList.add('focused');
-    this.promptEl.textContent = label;
+    // Style leading "[E]" / "E ·" as a crisp tactile keycap badge
+    const m = label.match(/^(?:\[([A-Z0-9]+)\]|([A-Z0-9]+)\s*[·:-])\s*(.+)$/i);
+    if (m) {
+      const key = m[1] || m[2];
+      const text = m[3];
+      this.promptEl.innerHTML = `<kbd>${this.esc(key.toUpperCase())}</kbd><span>${this.esc(text)}</span>`;
+    } else {
+      this.promptEl.innerHTML = `<span>${this.esc(label)}</span>`;
+    }
     this.promptEl.classList.remove('hidden');
   }
 
   public setTapeLabel(label: string): void {
+    if (label === this.lastTape) return;
+    this.lastTape = label;
     this.tapeIdEl.textContent = label;
+    const isHub = label.includes('ANNEX 093');
+    if (isHub !== this.lastInHub) {
+      this.lastInHub = isHub;
+      this.hudEl.classList.toggle('hub-mode', isHub);
+      this.stampDotEl.classList.toggle('hidden', isHub);
+    }
   }
 
   public setCameraStamp(text: string | null): void {
+    if (text === this.lastStamp) return;
+    this.lastStamp = text;
     if (!text) {
       this.stampEl.classList.add('hidden');
       return;
     }
-    this.stampEl.innerHTML = `<span class="dot"></span>${this.esc(text)}`;
+    // Mutate ONLY the text span so <span class="dot"> keeps its CSS blink animation intact!
+    this.stampTextEl.textContent = text;
     this.stampEl.classList.remove('hidden');
   }
 
   public setCableReadout(text: string | null, warning = false, customColorCss?: string): void {
+    const key = `${text ?? ''}|${warning ? 1 : 0}|${customColorCss ?? ''}`;
+    if (key === this.lastCableKey) return;
+    this.lastCableKey = key;
     if (!text) {
       this.cableEl.classList.add('hidden');
       return;
     }
     this.cableEl.textContent = text;
     this.cableEl.classList.toggle('warn', warning);
-    this.cableEl.style.color = customColorCss ?? '';
+    // Warning state ALWAYS overrides custom tint so danger never stays calm violet!
+    this.cableEl.style.color = warning ? '' : (customColorCss ?? '');
     this.cableEl.classList.remove('hidden');
   }
 
+  /** 0..4 signal strength bars (hidden in Annex Hub; degrades dynamically with dread/entity proximity). */
+  public setSignalStrength(bars: number | null): void {
+    const val = bars === null ? -1 : Math.max(0, Math.min(4, Math.round(bars)));
+    if (val === this.lastSignalLevel) return;
+    this.lastSignalLevel = val;
+    if (val < 0) {
+      this.signalEl.classList.add('hidden');
+      return;
+    }
+    this.signalEl.classList.remove('hidden');
+    this.signalEl.dataset.lvl = String(val);
+  }
+
   public setObjectiveHint(text: string | null): void {
+    if (text === this.lastObj) return;
+    this.lastObj = text;
     if (!text) {
       this.objectiveEl.classList.add('hidden');
       return;
     }
-    this.objectiveEl.textContent = `▸ ${text}`;
+    this.objectiveEl.textContent = text;
     this.objectiveEl.classList.remove('hidden');
   }
 
@@ -203,6 +337,9 @@ export class UIManager {
   }
 
   public setSpectatorBanner(text: string | null, dead = false): void {
+    const key = `${text ?? ''}|${dead ? 1 : 0}`;
+    if (key === this.lastSpectatorKey) return;
+    this.lastSpectatorKey = key;
     if (!text) {
       this.spectatorEl.classList.add('hidden');
       return;
@@ -214,86 +351,115 @@ export class UIManager {
 
   public setMultiplayerHUD(state: MultiplayerHUDState | null): void {
     if (!state) {
-      this.mpLobbyEl.classList.add('hidden');
-      this.mpVoiceEl.classList.add('hidden');
+      if (this.lastMpLobbyHtml !== '') {
+        this.lastMpLobbyHtml = '';
+        this.mpLobbyEl.classList.add('hidden');
+      }
+      if (this.lastMpVoiceHtml !== '') {
+        this.lastMpVoiceHtml = '';
+        this.mpVoiceEl.classList.add('hidden');
+      }
       return;
     }
 
     const { lobby, myId, micState, micTransmitting, micMuted, voiceMode, speakingPeers, inHub } = state;
+    const reqColor = getRequiredCanonColor(lobby.canonStageIndex);
+    const reqMeta = DISC_COLORS[reqColor];
+    const speakingSlots = new Set(speakingPeers.map((s) => s.slot));
 
-    // Only show lobby code & squad roster pips in the Annex Hub — keep top-left clean during active levels!
-    if (inHub) {
-      const reqColor = getRequiredCanonColor(lobby.canonStageIndex);
-      const reqMeta = DISC_COLORS[reqColor];
-      const speakingSlots = new Set(speakingPeers.map((s) => s.slot));
+    const pipsHtml = lobby.players
+      .map((p) => {
+        const meta = DISC_COLORS[p.color];
+        const isMe = p.id === myId;
+        const isTalk = speakingSlots.has(p.slot) || (isMe && micTransmitting);
+        const statusSuffix = !p.alive ? ' · LOST' : p.extracted ? ' · SAFE' : '';
+        return `<span class="mp-pip ${isTalk ? 'speaking' : ''} ${!p.alive ? 'down' : ''}">
+          <span class="mp-pip-dot" style="background:${meta.css};"></span>
+          UNIT-${String(p.slot).padStart(2, '0')}${isMe ? '*' : ''}${statusSuffix}
+        </span>`;
+      })
+      .join('');
 
-      const pipsHtml = lobby.players
-        .map((p) => {
-          const meta = DISC_COLORS[p.color];
-          const isMe = p.id === myId;
-          const isTalk = speakingSlots.has(p.slot) || (isMe && micTransmitting);
-          const statusSuffix = !p.alive ? ' · LOST' : p.extracted ? ' · SAFE' : '';
-          return `<span class="mp-pip ${isTalk ? 'speaking' : ''} ${!p.alive ? 'down' : ''}">
-            <span class="mp-pip-dot" style="background:${meta.css}; box-shadow:0 0 6px ${meta.glowCss};"></span>
-            U-${String(p.slot).padStart(2, '0')}${isMe ? '*' : ''}${statusSuffix}
-          </span>`;
-        })
-        .join('');
+    // Show full room code in Hub and compact squad health/status strip during active tests!
+    const lobbyHtml = inHub
+      ? `<div class="mp-code-line"><strong>${this.esc(lobby.roomCode)}</strong> · <span style="color:${reqMeta.css};">${reqMeta.shortLabel}</span></div><div class="mp-squad-pips">${pipsHtml}</div>`
+      : `<div class="mp-squad-pips compact">${pipsHtml}</div>`;
 
-      this.mpLobbyEl.innerHTML = `
-        <div class="mp-code-line">
-          <strong>${this.esc(lobby.roomCode)}</strong> · <span style="color:${reqMeta.css};">${reqMeta.shortLabel}</span>
-        </div>
-        <div class="mp-squad-pips">${pipsHtml}</div>
-      `;
+    if (lobbyHtml !== this.lastMpLobbyHtml) {
+      this.lastMpLobbyHtml = lobbyHtml;
+      this.mpLobbyEl.innerHTML = lobbyHtml;
       this.mpLobbyEl.classList.remove('hidden');
-    } else {
-      this.mpLobbyEl.innerHTML = '';
-      this.mpLobbyEl.classList.add('hidden');
     }
 
-    let micLabel = '[V] PUSH-TO-TALK';
+    let micLabel = '[V] TALK';
     let micCls = '';
     if (micState === 'denied' || micState === 'unavailable') {
-      micLabel = 'MIC UNAVAILABLE (LISTEN ONLY)';
+      micLabel = 'NO MIC';
       micCls = 'muted';
     } else if (micMuted) {
-      micLabel = 'MIC MUTED [M]';
+      micLabel = 'MUTED [M]';
       micCls = 'muted';
     } else if (micTransmitting) {
-      micLabel = voiceMode === 'ptt' ? 'TX LIVE [V]' : 'MIC OPEN [M MUTE]';
+      micLabel = voiceMode === 'ptt' ? 'TX LIVE [V]' : 'OPEN [M]';
       micCls = 'live';
     } else {
-      micLabel = voiceMode === 'ptt' ? 'HOLD [V] TALK · [M] MUTE' : 'MIC READY [M]';
+      micLabel = voiceMode === 'ptt' ? 'HOLD [V] · [M] MUTE' : 'MIC READY [M]';
     }
 
     const speakersText =
       speakingPeers.length > 0
-        ? speakingPeers
-            .map((s) => `U-${String(s.slot).padStart(2, '0')}${s.onRadio ? ' [RADIO]' : ''}`)
-            .join(' · ')
+        ? speakingPeers.map((s) => `UNIT-${String(s.slot).padStart(2, '0')}${s.onRadio ? ' [R]' : ''}`).join(' · ')
         : '';
 
-    this.mpVoiceEl.innerHTML = `
-      ${speakersText ? `<div class="mp-speakers-line">RX ▸ ${this.esc(speakersText)}</div>` : ''}
-      <div class="mp-mic-pill ${micCls}">
-        <span class="mp-mic-dot"></span>
-        <span>${micLabel}</span>
-      </div>
-    `;
-    this.mpVoiceEl.classList.remove('hidden');
+    const voiceHtml = `${speakersText ? `<div class="mp-speakers-line">RX ▸ ${this.esc(speakersText)}</div>` : ''}<div class="mp-mic-pill ${micCls}"><span class="mp-mic-dot"></span><span>${micLabel}</span></div>`;
+    if (voiceHtml !== this.lastMpVoiceHtml) {
+      this.lastMpVoiceHtml = voiceHtml;
+      this.mpVoiceEl.innerHTML = voiceHtml;
+      this.mpVoiceEl.classList.remove('hidden');
+    }
+  }
+
+  /** Compact diegetic bottom-right Field Kit strip (Lantern / Film / Revolver / Disc). */
+  public setKitState(kit: KitHUDState | null): void {
+    if (!kit || !kit.equipped) {
+      if (this.lastKitKey !== '') {
+        this.lastKitKey = '';
+        this.kitEl.classList.add('hidden');
+      }
+      return;
+    }
+    const key = `${kit.lanternOn ? 1 : 0}|${kit.pistolDrawn ? 1 : 0}|${kit.ammo}|${kit.maxAmmo}|${kit.strange ? 1 : 0}|${kit.film}|${kit.discColor ?? ''}|${kit.inHub ? 1 : 0}`;
+    if (key === this.lastKitKey) return;
+    this.lastKitKey = key;
+
+    const discHtml = kit.discColor
+      ? `<span class="kit-chip disc"><i class="kit-disc-dot" style="background:${DISC_COLORS[kit.discColor].css}"></i>093</span>`
+      : '';
+    const lampHtml = `<span class="kit-chip ${kit.lanternOn ? 'on' : ''}"><kbd>F</kbd>LAMP</span>`;
+    const filmHtml = kit.inHub
+      ? ''
+      : `<span class="kit-chip ${kit.film > 0 ? '' : 'empty'}"><kbd>RMB</kbd>FILM ${kit.film}</span>`;
+    const gunHtml = kit.inHub
+      ? ''
+      : `<span class="kit-chip ${kit.pistolDrawn ? 'on' : ''} ${kit.ammo === 0 ? 'empty' : ''}"><kbd>R</kbd>${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`;
+
+    this.kitEl.innerHTML = `${discHtml}${lampHtml}${filmHtml}${gunHtml}`;
+    this.kitEl.classList.remove('hidden');
   }
 
   public setAmmoDisplay(visible: boolean, rounds: number, maxRounds = 5, strange = false): void {
+    const key = visible ? `1|${rounds}|${maxRounds}|${strange ? 1 : 0}` : '0';
+    if (key === this.lastAmmoKey) return;
+    this.lastAmmoKey = key;
     if (!visible) {
       this.ammoEl.classList.add('hidden');
       return;
     }
     let pips = '';
     for (let i = 0; i < maxRounds; i++) {
-      pips += `<span class="ammo-pip ${i < rounds ? 'loaded' : 'spent'}"></span>`;
+      pips += `<span class="ammo-pip ${strange ? 'rail' : ''} ${i < rounds ? 'loaded' : 'spent'}"></span>`;
     }
-    const label = strange ? 'RECOVERED REVOLVER · LMB FIRE' : '.38 SERVICE · LMB FIRE';
+    const label = strange ? 'RECOVERED RAIL · LMB' : '.38 SERVICE · LMB';
     this.ammoEl.innerHTML = `<span class="ammo-lbl">${label}</span><div class="ammo-pips">${pips}</div>`;
     this.ammoEl.classList.remove('hidden');
   }
@@ -311,35 +477,44 @@ export class UIManager {
   }
 
   public showTitle(): void {
-    this.mode = 'title';
-    this.hudEl.classList.add('hidden');
+    this.cancelCard();
+    this.beginModal('title');
     this.setMultiplayerHUD(null);
     this.setSpectatorBanner(null);
+    this.setKitState(null);
     const p = this.actions.getProgress();
     const going = p.started || p.stage > 0;
     const next = DISC_COLORS[getRequiredCanonColor(p.stage)];
     const tapes = (['blue', 'green', 'violet', 'yellow', 'red'] as const)
       .map((c) => `<button class="tape" id="t-${c}" style="--tape:${DISC_COLORS[c].css}">${DISC_COLORS[c].shortLabel}</button>`)
       .join('');
-    const ends = [['unclean', 'CLEAN'], ['lost', 'SEA OF REEDS'], ['clean', 'LOST']]
+    const ends = [
+      ['unclean', 'CLEAN'],
+      ['lost', 'SEA OF REEDS'],
+      ['clean', 'BROKEN GLASS'],
+    ]
       .map(([id, label]) => `<span class="${p.endings.includes(id) ? 'seen' : ''}">${p.endings.includes(id) ? label : '— — —'}</span>`)
       .join('');
     this.modalEl.innerHTML = `
       <div class="title-screen interactive">
-        <div>
+        <div class="title-col">
+          <div class="title-tag">SCP-093 · FIELD TEST ARCHIVE</div>
           <h1 class="title-wordmark">SEA OF REEDS</h1>
-          <div class="title-sub">SITE-19 · ANNEX 093 · 1974</div>
+          <div class="title-sub">SITE-19 · ANNEX 093 · NOVEMBER 1974</div>
           <nav class="title-nav">
-            <button class="nav-link primary" id="t-hub">${going ? `CONTINUE <em style="color:${next.css}">${next.shortLabel}</em>` : 'BEGIN'}</button>
+            <button class="nav-link primary" id="t-hub">${going ? `CONTINUE <em style="color:${next.css}">${next.shortLabel}</em>` : 'BEGIN TEST'}</button>
             ${going ? '<button class="nav-link" id="t-new">NEW SUBJECT</button>' : ''}
-            <button class="nav-link" id="t-mp">GO IN TOGETHER · 2–5</button>
+            <button class="nav-link" id="t-mp">CO-OP EXPEDITION · 2–5</button>
             <button class="nav-link" id="t-settings">SETTINGS</button>
             <button class="nav-link" id="t-credits">CREDITS</button>
           </nav>
-          <div class="tapes"><label>TAPES</label>${tapes}</div>
+          <div class="tapes"><label>DIRECT TAPES</label>${tapes}</div>
           ${p.endings.length ? `<div class="ends">${ends}</div>` : ''}
         </div>
-        <div class="title-foot">WASD MOVE · SHIFT RUN · C CROUCH · E USE · F LANTERN · R REVOLVER · HOLD RIGHT MOUSE FOR CAMERA<br>HEADPHONES. LIGHTS OFF.</div>
+        <div class="title-foot">
+          WASD MOVE · SHIFT SPRINT · C CROUCH · E INTERACT · F LANTERN · R/1 REVOLVER · LMB FIRE/EXPOSE · HOLD RMB CAMERA · ESC PAUSE<br>
+          HEADPHONES RECOMMENDED. LISTEN FOR THE CARRIER TONE.
+        </div>
       </div>
     `;
     const on = (id: string, fn: () => void): void => {
@@ -360,10 +535,9 @@ export class UIManager {
     on('t-credits', () => this.showCredits());
   }
 
-  private modalClose: (() => void) | null = null;
-
   /** Whatever was waiting for the document or terminal to be put down. */
   public runModalClose(): void {
+    this.clearModalTimers();
     const fn = this.modalClose;
     this.modalClose = null;
     fn?.();
@@ -371,7 +545,7 @@ export class UIManager {
 
   /** A green-screen machine with a handful of files on it. */
   public showTerminal(title: string, files: Array<{ name: string; body: string }>, onClose?: () => void): void {
-    this.mode = 'clipping';
+    this.beginModal('clipping', false);
     this.modalClose = onClose ?? null;
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
@@ -394,11 +568,12 @@ export class UIManager {
       const body = files[i].body;
       let n = 0;
       pre.textContent = '';
+      pre.scrollTop = 0;
       timer = window.setInterval(() => {
-        n += 3;
+        n += 5;
         pre.textContent = body.slice(0, n);
         if (n >= body.length || !pre.isConnected) window.clearInterval(timer);
-      }, 16);
+      }, 14);
     };
     buttons.forEach((b, i) =>
       b.addEventListener('click', () => {
@@ -408,36 +583,43 @@ export class UIManager {
     );
     open(0);
     this.modalEl.querySelector('#crt-exit')?.addEventListener('click', () => {
+      window.clearInterval(timer);
       this.actions.onClickSound();
       this.actions.onCloseModal();
     });
   }
 
-  private cardTimer = 0;
-
   /** One word and one line on black, while the game carries on underneath. */
   public showCard(title: string, line: string, color: string, sec: number): void {
-    this.cardEl.innerHTML = `<b style="color:${color}">${this.esc(title)}</b><span>${this.esc(line)}</span>`;
+    const safeColor = /^#[0-9a-fA-F]{3,8}$|^[a-zA-Z]+$|^rgba?\([0-9.,\s]+\)$/.test(color) ? color : '#ddd8cc';
+    this.cardEl.innerHTML = `<b style="color:${safeColor}">${this.esc(title)}</b><span>${this.esc(line)}</span>`;
     this.cardEl.classList.remove('hidden');
     this.cardEl.style.animation = 'none';
     void this.cardEl.offsetWidth;
     this.cardEl.style.animation = `card ${sec}s linear both`;
     window.clearTimeout(this.cardTimer);
-    this.cardTimer = window.setTimeout(() => this.cardEl.classList.add('hidden'), sec * 1000);
+    this.cardTimer = window.setTimeout(() => {
+      this.cardTimer = 0;
+      this.cardEl.classList.add('hidden');
+    }, sec * 1000);
   }
 
   public showLevelReport(title: string, o: { isHost: boolean; survivors: number; total: number }): void {
-    this.mode = 'complete';
+    this.beginModal('complete');
     const buttons = o.isHost
-      ? `${o.survivors === 0 ? '<button class="btn primary" id="r-retry">AGAIN</button>' : ''}<button class="btn ${o.survivors ? 'primary' : ''}" id="r-hub">BACK TO THE ANNEX</button><button class="btn" id="r-leave">LEAVE LOBBY</button>`
+      ? `${o.survivors === 0 ? '<button class="btn primary" id="r-retry">TRY AGAIN</button>' : ''}<button class="btn ${o.survivors ? 'primary' : ''}" id="r-hub">BACK TO THE ANNEX</button><button class="btn" id="r-leave">LEAVE LOBBY</button>`
       : '<span class="dim">WAITING FOR HOST</span><button class="btn" id="r-leave">LEAVE LOBBY</button>';
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:420px;">
         <div class="modal-title">${this.esc(title)}</div>
-        <p style="margin-bottom:18px;">${o.survivors ? `${o.total} went in. ${o.survivors} came out.` : 'No feed.'}</p>
+        <p style="margin-bottom:18px;">${o.survivors ? `${o.total} went in. ${o.survivors} came out.` : 'No carrier signal.'}</p>
         <div class="modal-actions">${buttons}</div>
       </div></div>`;
-    for (const [id, fn] of [['r-retry', this.actions.onRetryReturnSprint], ['r-hub', this.actions.onReturnToHub], ['r-leave', this.actions.onLeaveLobby]] as const) {
+    for (const [id, fn] of [
+      ['r-retry', this.actions.onRetryReturnSprint],
+      ['r-hub', this.actions.onReturnToHub],
+      ['r-leave', this.actions.onLeaveLobby],
+    ] as const) {
       this.modalEl.querySelector(`#${id}`)?.addEventListener('click', () => {
         this.actions.onClickSound();
         fn();
@@ -446,34 +628,33 @@ export class UIManager {
   }
 
   public showLobbyModal(prefillCode = '', initialError = ''): void {
-    this.mode = 'lobby';
-    this.hudEl.classList.add('hidden');
+    this.cancelCard();
+    this.beginModal('lobby');
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="modal-box" style="max-width: 480px;">
-          <div class="modal-title">GO IN TOGETHER</div>
+          <div class="modal-title">CO-OP EXPEDITION · 2–5</div>
 
           <div class="lobby-section">
-            <div class="lobby-label">OPEN THE ROOM</div>
-            <button class="btn primary" id="mp-host">HOST</button>
+            <div class="lobby-label">OPEN AN ANNEX ROOM</div>
+            <button class="btn primary" id="mp-host">HOST SESSION</button>
           </div>
 
           <div class="lobby-section">
-            <div class="lobby-label">OR JOIN ONE</div>
+            <div class="lobby-label">OR JOIN WITH ROOM CODE</div>
             <div class="lobby-join-row">
-              <input class="lobby-input" id="mp-code" maxlength="8" placeholder="6-CHAR CODE" value="${this.esc(prefillCode)}" />
+              <input class="lobby-input" id="mp-code" maxlength="8" placeholder="ROOM CODE" value="${this.esc(prefillCode)}" />
               <button class="btn primary" id="mp-join">JOIN</button>
             </div>
             <div class="lobby-status ${initialError ? 'err' : ''}" id="mp-status">${this.esc(initialError)}</div>
           </div>
 
           <div class="lobby-note">
-            Two to five of you. Hold <strong>V</strong> to talk: close by it is your voice, far off it is only the cable. <strong>M</strong> mutes.
-            Count heads now and then.
+            Two to five subjects. Hold <strong>V</strong> to talk: nearby it is your voice, far off it bleeds through the tether radio. <strong>M</strong> mutes. Count heads now and then.
           </div>
 
           <div class="modal-actions">
-            <button class="btn" id="mp-back">BACK</button>
+            <button class="btn" id="mp-back">BACK [ESC]</button>
           </div>
         </div>
       </div>
@@ -505,11 +686,11 @@ export class UIManager {
     const triggerJoin = async () => {
       const code = codeInp.value.trim();
       if (!code) {
-        setBusy(false, 'Enter a lobby code first.', true);
+        setBusy(false, 'Enter a room code first.', true);
         return;
       }
       this.actions.onClickSound();
-      setBusy(true, `CONNECTING TO LOBBY ${code.toUpperCase()}...`);
+      setBusy(true, `CONNECTING TO ${code.toUpperCase()}...`);
       try {
         await this.actions.onJoinLobby(code);
       } catch (err) {
@@ -517,13 +698,9 @@ export class UIManager {
       }
     };
 
-    joinBtn.addEventListener('click', () => {
-      void triggerJoin();
-    });
+    joinBtn.addEventListener('click', () => void triggerJoin());
     codeInp.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        void triggerJoin();
-      }
+      if (e.key === 'Enter') void triggerJoin();
     });
 
     this.modalEl.querySelector('#mp-back')?.addEventListener('click', () => {
@@ -533,49 +710,63 @@ export class UIManager {
   }
 
   public showPlaying(): void {
+    this.clearModalTimers();
     this.mode = 'playing';
     this.modalEl.innerHTML = '';
     this.hudEl.classList.remove('hidden');
   }
 
-  public showPause(inBlue: boolean, lobby?: LobbySnapshot | null, myId?: string, isHost = true): void {
-    this.mode = 'paused';
+  private renderPauseRosterRows(lobby: LobbySnapshot, myId?: string): string {
+    return lobby.players
+      .map((p) => {
+        const meta = DISC_COLORS[p.color];
+        const status = !p.alive ? 'SIGNAL LOST' : p.extracted ? 'EXTRACTED' : p.hasDisc ? 'DISC HELD' : 'READY';
+        return `<div class="lobby-roster-row">
+          <span>
+            <span class="mp-pip-dot" style="display:inline-block; margin-right:7px; background:${meta.css};"></span>
+            UNIT-${String(p.slot).padStart(2, '0')}${p.isHost ? ' (HOST)' : ''}${p.id === myId ? ' · YOU' : ''}
+          </span>
+          <span style="color:${meta.css};">${meta.shortLabel} · ${status}</span>
+        </div>`;
+      })
+      .join('');
+  }
+
+  /** Refresh multiplayer roster inside an already-open Pause menu without destroying buttons mid-click! */
+  public updatePauseRoster(lobby: LobbySnapshot, myId?: string): void {
+    if (this.mode !== 'paused') return;
+    const rowsEl = this.modalEl.querySelector('#p-roster-rows');
+    const countEl = this.modalEl.querySelector('#p-roster-count');
+    if (rowsEl) rowsEl.innerHTML = this.renderPauseRosterRows(lobby, myId);
+    if (countEl) countEl.textContent = `(${lobby.players.length}/${MAX_LOBBY_PLAYERS})`;
+  }
+
+  public showPause(canReturnToHub: boolean, lobby?: LobbySnapshot | null, myId?: string, isHost = true): void {
+    this.cancelCard();
+    this.beginModal('paused');
     let rosterHtml = '';
     if (lobby) {
-      const rows = lobby.players
-        .map((p) => {
-          const meta = DISC_COLORS[p.color];
-          const status = !p.alive ? 'SIGNAL LOST' : p.extracted ? 'EXTRACTED' : p.hasDisc ? 'DISC HELD' : 'READY';
-          return `<div class="lobby-roster-row">
-            <span>
-              <span class="mp-pip-dot" style="display:inline-block; margin-right:7px; background:${meta.css};"></span>
-              UNIT-${String(p.slot).padStart(2, '0')}${p.isHost ? ' (HOST)' : ''}${p.id === myId ? ' · YOU' : ''}
-            </span>
-            <span style="color:${meta.css};">${meta.shortLabel} · ${status}</span>
-          </div>`;
-        })
-        .join('');
       rosterHtml = `
         <div class="lobby-roster-box">
           <div class="lobby-roster-head">
-            <span><strong>${this.esc(lobby.roomCode)}</strong> (${lobby.players.length}/${MAX_LOBBY_PLAYERS})</span>
+            <span><strong>${this.esc(lobby.roomCode)}</strong> <span id="p-roster-count">(${lobby.players.length}/${MAX_LOBBY_PLAYERS})</span></span>
             <button class="btn" id="p-copy-link" style="padding:4px 9px; font-size:10px;">COPY LINK</button>
           </div>
-          ${rows}
+          <div id="p-roster-rows">${this.renderPauseRosterRows(lobby, myId)}</div>
         </div>
       `;
     }
 
-    const canReturnHub = inBlue && (!lobby || isHost);
+    const showHubBtn = canReturnToHub && (!lobby || isHost);
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="modal-box" style="max-width: ${lobby ? '440px' : '360px'};">
-          <div class="modal-title">${lobby ? 'STILL RUNNING' : 'PAUSED'}</div>
+          <div class="modal-title">${lobby ? 'FEED LIVE · MENU' : 'TAPE PAUSED'}</div>
           ${rosterHtml}
           <div style="display:flex; flex-direction:column; gap:10px;">
-            <button class="btn primary" id="p-resume">RESUME</button>
+            <button class="btn primary" id="p-resume">RESUME [ESC]</button>
             <button class="btn" id="p-settings">SETTINGS</button>
-            ${canReturnHub ? `<button class="btn" id="p-hub">BACK TO THE ANNEX</button>` : ''}
+            ${showHubBtn ? `<button class="btn" id="p-hub">BACK TO THE ANNEX</button>` : ''}
             ${lobby ? `<button class="btn" id="p-leave">LEAVE LOBBY</button>` : `<button class="btn" id="p-title">TITLE SCREEN</button>`}
           </div>
         </div>
@@ -609,14 +800,35 @@ export class UIManager {
 
   public showSettings(returnTo: ScreenMode): void {
     this.returnTo = returnTo;
-    this.mode = 'settings';
+    this.beginModal('settings');
     const s = settingsManager.get();
     const pct = (v: number) => `${Math.round(v * 100)}%`;
 
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
-        <div class="modal-box">
+        <div class="modal-box settings-box">
           <div class="modal-title">SETTINGS</div>
+
+          <div class="set-sec-title">DISPLAY &amp; PS1 PIPELINE</div>
+          <div class="settings-grid">
+            <label class="toggle-row highlight"><span>Potato Mode (Low-Spec PC)</span><input type="checkbox" id="s-potato" ${s.potatoMode ? 'checked' : ''}></label>
+            <div class="setting-row">
+              <label>Resolution <span id="v-res-note">${s.potatoMode ? '(CAPPED 240p)' : ''}</span></label>
+              <select id="s-res">
+                <option value="240" ${s.resolutionHeight === 240 ? 'selected' : ''}>240p (Classic PS1)</option>
+                <option value="270" ${s.resolutionHeight === 270 ? 'selected' : ''}>270p (Crisp 16:9)</option>
+                <option value="360" ${s.resolutionHeight === 360 ? 'selected' : ''}>360p (Sharp)</option>
+                <option value="0" ${s.resolutionHeight === 0 ? 'selected' : ''}>Native</option>
+              </select>
+            </div>
+            <label class="toggle-row"><span>PS1 Dither &amp; GTE Snap</span><input type="checkbox" id="s-ps1" ${s.ps1Enabled ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>Analog 1974 Tape FX</span><input type="checkbox" id="s-analog" ${s.analogEffects ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>CRT Scanlines</span><input type="checkbox" id="s-scan" ${s.scanlines ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>Vignette</span><input type="checkbox" id="s-vig" ${s.vignette ? 'checked' : ''}></label>
+            <label class="toggle-row ${s.potatoMode ? 'dimmed' : ''}" id="row-shad"><span>Flashlight Shadows ${s.potatoMode ? '(OFF IN POTATO)' : ''}</span><input type="checkbox" id="s-shad" ${s.flashlightShadows ? 'checked' : ''} ${s.potatoMode ? 'disabled' : ''}></label>
+          </div>
+
+          <div class="set-sec-title">AUDIO &amp; RADIO</div>
           <div class="settings-grid">
             <div class="setting-row">
               <label>Master <span id="v-m">${pct(s.masterVolume)}</span></label>
@@ -634,8 +846,28 @@ export class UIManager {
               <label>Drone / Music <span id="v-mu">${pct(s.musicVolume)}</span></label>
               <input type="range" id="s-mu" min="0" max="1" step="0.02" value="${s.musicVolume}">
             </div>
+            <label class="toggle-row"><span>Control Radio Voice</span><input type="checkbox" id="s-voice" ${s.radioVoice ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>Captions</span><input type="checkbox" id="s-sub" ${s.subtitles ? 'checked' : ''}></label>
+          </div>
+
+          <div class="set-sec-title">CONTROLS &amp; CAMERA</div>
+          <div class="settings-grid">
             <div class="setting-row">
-              <label>Voice Chat <span id="v-vo">${pct(s.voiceVolume)}</span></label>
+              <label>Field of View <span id="v-fov">${s.fov}°</span></label>
+              <input type="range" id="s-fov" min="50" max="95" step="1" value="${s.fov}">
+            </div>
+            <div class="setting-row">
+              <label>Mouse Sensitivity <span id="v-sens">${s.mouseSensitivity.toFixed(2)}</span></label>
+              <input type="range" id="s-sens" min="0.2" max="3.0" step="0.05" value="${s.mouseSensitivity}">
+            </div>
+            <label class="toggle-row"><span>Head Bob</span><input type="checkbox" id="s-bob" ${s.headBob ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>Invert Y Axis</span><input type="checkbox" id="s-inv" ${s.invertY ? 'checked' : ''}></label>
+          </div>
+
+          <div class="set-sec-title">CO-OP VOICE CHAT</div>
+          <div class="settings-grid">
+            <div class="setting-row">
+              <label>Voice Volume <span id="v-vo">${pct(s.voiceVolume)}</span></label>
               <input type="range" id="s-vo" min="0" max="1" step="0.02" value="${s.voiceVolume}">
             </div>
             <div class="setting-row">
@@ -645,38 +877,12 @@ export class UIManager {
                 <option value="open" ${s.voiceMode === 'open' ? 'selected' : ''}>Open Mic</option>
               </select>
             </div>
-            <div class="setting-row">
-              <label>FOV <span id="v-fov">${s.fov}°</span></label>
-              <input type="range" id="s-fov" min="54" max="84" step="1" value="${s.fov}">
-            </div>
-            <div class="setting-row">
-              <label>Sensitivity <span id="v-sens">${s.mouseSensitivity.toFixed(2)}</span></label>
-              <input type="range" id="s-sens" min="0.3" max="2.4" step="0.05" value="${s.mouseSensitivity}">
-            </div>
-            <div class="setting-row">
-              <label>Resolution</label>
-              <select id="s-res">
-                <option value="240" ${s.resolutionHeight === 240 ? 'selected' : ''}>240p (PS1)</option>
-                <option value="270" ${s.resolutionHeight === 270 ? 'selected' : ''}>270p</option>
-                <option value="360" ${s.resolutionHeight === 360 ? 'selected' : ''}>360p</option>
-                <option value="0" ${s.resolutionHeight === 0 ? 'selected' : ''}>Native</option>
-              </select>
-            </div>
-            <label class="toggle-row"><span>Mute Mic [M]</span><input type="checkbox" id="s-mute" ${s.micMuted ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Control Radio Voice</span><input type="checkbox" id="s-voice" ${s.radioVoice ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Captions</span><input type="checkbox" id="s-sub" ${s.subtitles ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>PS1 Dither</span><input type="checkbox" id="s-ps1" ${s.ps1Enabled ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Analog VHS FX</span><input type="checkbox" id="s-analog" ${s.analogEffects ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Scanlines</span><input type="checkbox" id="s-scan" ${s.scanlines ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Vignette</span><input type="checkbox" id="s-vig" ${s.vignette ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>PS1 Flashlight Shadows</span><input type="checkbox" id="s-shad" ${s.flashlightShadows ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Potato Mode (Low-Spec PC)</span><input type="checkbox" id="s-potato" ${s.potatoMode ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Head Bob</span><input type="checkbox" id="s-bob" ${s.headBob ? 'checked' : ''}></label>
-            <label class="toggle-row"><span>Invert Y</span><input type="checkbox" id="s-inv" ${s.invertY ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>Mute Microphone [M]</span><input type="checkbox" id="s-mute" ${s.micMuted ? 'checked' : ''}></label>
           </div>
+
           <div class="modal-actions">
-            <button class="btn" id="set-reset">RESET</button>
-            <button class="btn primary" id="set-back">BACK</button>
+            <button class="btn" id="set-reset">RESET DEFAULTS</button>
+            <button class="btn primary" id="set-back">BACK [ESC]</button>
           </div>
         </div>
       </div>
@@ -699,10 +905,11 @@ export class UIManager {
     bindRange('s-fov', 'v-fov', 'fov', (n) => `${Math.round(n)}°`);
     bindRange('s-sens', 'v-sens', 'mouseSensitivity', (n) => n.toFixed(2));
 
-    const bindCheck = (id: string, key: keyof GameSettings) => {
+    const bindCheck = (id: string, key: keyof GameSettings, onChange?: (v: boolean) => void) => {
       const inp = this.modalEl.querySelector(`#${id}`) as HTMLInputElement;
       inp?.addEventListener('change', () => {
         settingsManager.update({ [key]: inp.checked } as Partial<GameSettings>);
+        onChange?.(inp.checked);
       });
     };
     bindCheck('s-mute', 'micMuted');
@@ -713,7 +920,18 @@ export class UIManager {
     bindCheck('s-scan', 'scanlines');
     bindCheck('s-vig', 'vignette');
     bindCheck('s-shad', 'flashlightShadows');
-    bindCheck('s-potato', 'potatoMode');
+    bindCheck('s-potato', 'potatoMode', (isPotato) => {
+      const shad = this.modalEl.querySelector('#s-shad') as HTMLInputElement | null;
+      const rowShad = this.modalEl.querySelector('#row-shad');
+      const resNote = this.modalEl.querySelector('#v-res-note');
+      if (shad) shad.disabled = isPotato;
+      if (rowShad) {
+        rowShad.classList.toggle('dimmed', isPotato);
+        const span = rowShad.querySelector('span');
+        if (span) span.textContent = isPotato ? 'Flashlight Shadows (OFF IN POTATO)' : 'Flashlight Shadows';
+      }
+      if (resNote) resNote.textContent = isPotato ? '(CAPPED 240p)' : '';
+    });
     bindCheck('s-bob', 'headBob');
     bindCheck('s-inv', 'invertY');
 
@@ -728,6 +946,7 @@ export class UIManager {
     });
 
     this.modalEl.querySelector('#set-reset')?.addEventListener('click', () => {
+      this.actions.onClickSound();
       settingsManager.reset();
       this.showSettings(this.returnTo);
     });
@@ -738,24 +957,26 @@ export class UIManager {
     });
   }
 
-  public showDocument(doc: GameDocument): void {
+  public showDocument(doc: GameDocument, onBackToArchive?: () => void): void {
     const docKey = Object.entries(DOCUMENTS).find(([, v]) => v === doc || v.title === doc.title)?.[0];
     if (docKey) this.actions.onDiscoverDoc?.(docKey);
-    this.mode = 'clipping';
+    this.beginModal('clipping', false);
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="paper-wrap">
-          <div class="paper ${doc.style}">
-            <div class="paper-front">
-              <small>${this.esc(doc.date)}</small>
-              <h3>${this.esc(doc.title)}</h3>
-              ${doc.front.map((p) => `<p>${this.esc(p)}</p>`).join('')}
+          <div class="paper-shadow">
+            <div class="paper ${doc.style}">
+              <div class="paper-front">
+                <small>${this.esc(doc.date)}</small>
+                <h3>${this.esc(doc.title)}</h3>
+                ${doc.front.map((p) => `<p>${this.esc(p)}</p>`).join('')}
+              </div>
+              <div class="paper-back" hidden>${this.esc(doc.back)}</div>
             </div>
-            <div class="paper-back" hidden>${this.esc(doc.back)}</div>
           </div>
           <div class="modal-actions">
-            <button class="btn" id="doc-turn">TURN IT OVER</button>
-            <button class="btn primary" id="doc-close">KEEP IT [E]</button>
+            <button class="btn" id="doc-turn">TURN OVER</button>
+            <button class="btn primary" id="doc-close">${onBackToArchive ? 'BACK TO BOARD' : 'KEEP IT [E]'}</button>
           </div>
         </div>
       </div>
@@ -763,31 +984,38 @@ export class UIManager {
     const paper = this.modalEl.querySelector('.paper') as HTMLElement;
     const front = this.modalEl.querySelector('.paper-front') as HTMLElement;
     const back = this.modalEl.querySelector('.paper-back') as HTMLElement;
-    this.modalEl.querySelector('#doc-turn')?.addEventListener('click', () => {
+    const turnBtn = this.modalEl.querySelector('#doc-turn') as HTMLButtonElement;
+    let flipping = false;
+    turnBtn?.addEventListener('click', () => {
+      if (flipping) return;
+      flipping = true;
       this.actions.onClickSound();
       paper.classList.add('turning');
-      window.setTimeout(() => {
+      this.addModalTimer(() => {
         front.hidden = !front.hidden;
         back.hidden = !back.hidden;
+        turnBtn.textContent = back.hidden ? 'TURN OVER' : 'FRONT SIDE';
         paper.classList.remove('turning');
-      }, 170);
+        flipping = false;
+      }, 160);
     });
     this.modalEl.querySelector('#doc-close')?.addEventListener('click', () => {
       this.actions.onClickSound();
-      this.actions.onCloseModal();
+      if (onBackToArchive) onBackToArchive();
+      else this.actions.onCloseModal();
     });
   }
 
   /** The lobby slab. It has no plug, and it already knows who is asking. */
   public showLobbyTerminal(onLockout: () => void, onTouchBeep: (error?: boolean) => void): void {
-    this.mode = 'clipping';
+    this.beginModal('clipping', false);
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="crt crt-login">
-          <div class="crt-head"><span>FAITHFUL OS</span><span class="crt-cursor">READY</span></div>
+          <div class="crt-head"><span>FAITHFUL OS · ACCESS</span><span class="crt-cursor">READY</span></div>
           <label>WHO ARE YOU<input id="fos-login" autocomplete="off" spellcheck="false" maxlength="24" /></label>
           <div id="fos-status"></div>
-          <button class="crt-exit" id="crt-exit">STEP AWAY</button>
+          <button class="crt-exit" id="crt-exit">STEP AWAY [ESC]</button>
         </div>
       </div>
     `;
@@ -800,87 +1028,122 @@ export class UIManager {
       lockedOut = true;
       onLockout();
     };
+    this.modalClose = () => {
+      if (answered) finishLockout();
+    };
     input.addEventListener('input', () => onTouchBeep(false));
     input.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || answered || !input.value.trim()) return;
       answered = true;
       input.disabled = true;
       status.textContent = '...';
-      window.setTimeout(() => {
+      this.addModalTimer(() => {
         if (!status.isConnected) return;
         onTouchBeep(true);
         status.textContent = 'NO.';
-      }, 900);
-      window.setTimeout(() => {
+      }, 850);
+      this.addModalTimer(() => {
         if (!status.isConnected) return;
         status.textContent = 'WE KNOW HIM. WHO ARE YOU';
-      }, 2100);
-      window.setTimeout(() => {
+      }, 2000);
+      this.addModalTimer(() => {
+        if (!status.isConnected) return;
         finishLockout();
-        if (status.isConnected) this.actions.onCloseModal();
-      }, 4200);
+        this.actions.onCloseModal();
+      }, 3900);
     });
     this.modalEl.querySelector('#crt-exit')?.addEventListener('click', () => {
       this.actions.onClickSound();
-      if (answered) finishLockout();
       this.actions.onCloseModal();
     });
-    window.setTimeout(() => input.focus(), 40);
+    this.addModalTimer(() => input.focus(), 40);
   }
 
-  /** Annex 093 Corkboard Archive: inspect recovered front/back documents and Polaroid evidence count! */
+  /** Annex 093 Corkboard Archive: styled dossier with clickable Polaroid lightbox & document return! */
   public showArchive(
     docs: Array<{ id: string; doc: GameDocument }>,
     photos: Array<{ area: string; url: string; figure: boolean }>,
     evidenceCount: number,
     evidenceNeeded: number
   ): void {
-    this.mode = 'clipping';
+    this.beginModal('clipping', false);
+    const reopen = () => this.showArchive(docs, photos, evidenceCount, evidenceNeeded);
+
     const docList =
       docs.length > 0
         ? docs
             .map(
               ({ id, doc }) =>
-                `<button class="btn" data-doc="${this.esc(id)}" style="text-align:left;width:100%;margin-bottom:6px">${this.esc(doc.title)} <small style="opacity:.6">· ${this.esc(doc.date)}</small></button>`
+                `<button class="archive-doc-btn" data-doc="${this.esc(id)}"><span>${this.esc(doc.title)}</span><small>${this.esc(doc.date)}</small></button>`
             )
             .join('')
-        : '<div style="opacity:.55;font-size:12px;padding:8px 0">No recovered documents pinned yet.</div>';
+        : '<div class="archive-empty">No recovered documents pinned yet.</div>';
+
     const photoGrid =
       photos.length > 0
         ? photos
             .map(
-              (p) =>
-                `<div style="display:inline-block;width:96px;margin:4px;padding:5px 5px 14px;background:#cfc8b4;color:#1b1a16;font-size:10px;text-align:center"><img src="${p.url}" alt="" style="width:86px;height:86px;object-fit:cover;display:block;margin-bottom:4px;image-rendering:pixelated"/>${this.esc(p.area.toUpperCase())}${p.figure ? ' ★' : ''}</div>`
+              (p, idx) =>
+                `<button class="archive-polaroid ${p.figure ? 'anomalous' : ''}" data-photo="${idx}" title="Inspect photograph">
+                  <img src="${p.url}" alt="" />
+                  <span>${this.esc(p.area.toUpperCase())}${p.figure ? ' · ANOMALY' : ''}</span>
+                </button>`
             )
             .join('')
-        : '<div style="opacity:.55;font-size:12px;padding:8px 0">Hold RIGHT MOUSE during tests to raise the Land Camera and shoot photographs.</div>';
+        : '<div class="archive-empty">Hold RIGHT MOUSE during tests to raise the Land Camera and expose film.</div>';
 
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
-        <div class="modal-card" style="max-width:680px;max-height:84vh;overflow:auto">
+        <div class="modal-box archive-board">
           <div class="modal-title">ANNEX 093 // EVIDENCE CORKBOARD</div>
-          <div style="font-size:12px;opacity:.85;margin-bottom:12px;letter-spacing:.08em">
-            ANOMALOUS PHOTOGRAPHS CAPTURED: <strong style="color:${evidenceCount >= evidenceNeeded ? '#8cf0a0' : '#f0c060'}">${evidenceCount} / ${evidenceNeeded}</strong>
-            <span style="opacity:.65"> (HOLD RMB IN TESTS TO USE LAND CAMERA)</span>
+          <div class="archive-stat">
+            ANOMALOUS PHOTOGRAPHS: <strong class="${evidenceCount >= evidenceNeeded ? 'ok' : 'warn'}">${evidenceCount} / ${evidenceNeeded}</strong>
           </div>
-          <div style="margin-bottom:14px">${photoGrid}</div>
-          <div class="modal-title" style="font-size:12px;margin-top:8px">RECOVERED DOCUMENTS (${docs.length})</div>
-          <div id="arch-docs" style="margin-bottom:14px">${docList}</div>
+          <div class="archive-photos">${photoGrid}</div>
+          <div class="set-sec-title">RECOVERED DOCUMENTS (${docs.length})</div>
+          <div class="archive-docs">${docList}</div>
           <div class="modal-actions">
             <button class="btn primary" id="arch-close">STEP BACK [E]</button>
           </div>
         </div>
       </div>
     `;
+
     this.modalEl.querySelectorAll<HTMLButtonElement>('[data-doc]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const found = docs.find((d) => d.id === btn.dataset.doc);
         if (found) {
           this.actions.onClickSound();
-          this.showDocument(found.doc);
+          this.showDocument(found.doc, reopen);
         }
       });
     });
+
+    this.modalEl.querySelectorAll<HTMLButtonElement>('[data-photo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = photos[Number(btn.dataset.photo)];
+        if (!p) return;
+        this.actions.onClickSound();
+        this.modalEl.innerHTML = `
+          <div class="modal-backdrop interactive">
+            <div class="photo-lightbox">
+              <div class="lightbox-card">
+                <img src="${p.url}" alt="" />
+                <div class="lightbox-cap">${this.esc(p.area.toUpperCase())}${p.figure ? ' — FIGURE PRESENT ON FILM' : ' — NO ANOMALY'}</div>
+              </div>
+              <div class="modal-actions" style="justify-content:center;">
+                <button class="btn primary" id="lb-back">BACK TO BOARD</button>
+              </div>
+            </div>
+          </div>
+        `;
+        this.modalEl.querySelector('#lb-back')?.addEventListener('click', () => {
+          this.actions.onClickSound();
+          reopen();
+        });
+      });
+    });
+
     this.modalEl.querySelector('#arch-close')?.addEventListener('click', () => {
       this.actions.onClickSound();
       this.actions.onCloseModal();
@@ -894,26 +1157,37 @@ export class UIManager {
     onSelectFloor: (floor: 1 | 114 | 74) => void;
     onTouchBeep: (error?: boolean) => void;
   }): void {
-    this.mode = 'clipping';
+    this.beginModal('clipping', false);
     const sampleButtons: Array<{ num: number; active?: boolean; lit?: boolean; target?: 1 | 114 | 74 }> = [
       { num: 114, active: opts.currentFloor !== 114, target: 114 },
-      { num: 112 }, { num: 98 }, { num: 87 },
+      { num: 112 },
+      { num: 98 },
+      { num: 87 },
       { num: 74, active: opts.floor74Lit && opts.currentFloor !== 74, lit: opts.floor74Lit, target: 74 },
-      { num: 54 }, { num: 34 }, { num: 14 }, { num: 12 }, { num: 7 }, { num: 2 },
+      { num: 54 },
+      { num: 34 },
+      { num: 14 },
+      { num: 12 },
+      { num: 7 },
+      { num: 2 },
       { num: 1, active: opts.canReturnGround && opts.currentFloor !== 1, target: 1 },
     ];
 
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="lift">
-          <div class="lift-floor">${opts.currentFloor}</div>
+          <div class="lift-head">X.E.A. CAR #2</div>
+          <div class="lift-floor">${String(opts.currentFloor).padStart(3, '0')}</div>
           <div class="lift-keys">
             ${sampleButtons
-              .map((b, i) => `<button class="elev-key ${b.lit ? 'lit' : ''} ${b.num === opts.currentFloor ? 'here' : ''}" data-idx="${i}" data-num="${b.num}">${b.num}</button>`)
+              .map(
+                (b, i) =>
+                  `<button class="elev-key ${b.lit ? 'lit' : ''} ${b.active ? 'avail' : ''} ${b.num === opts.currentFloor ? 'here' : ''}" data-idx="${i}" data-num="${b.num}">${b.num}</button>`
+              )
               .join('')}
           </div>
           <div id="elev-status" class="lift-status"></div>
-          <button id="elev-cancel" class="lift-out">STEP OUT</button>
+          <button id="elev-cancel" class="lift-out">STEP BACK [ESC]</button>
         </div>
       </div>
     `;
@@ -936,7 +1210,7 @@ export class UIManager {
           return;
         }
         opts.onTouchBeep(true);
-        statusEl.textContent = spec.num === 1 ? 'NOT YET' : '';
+        statusEl.textContent = spec.num === 1 ? 'LOCKED — FINISH FLOOR 74' : 'NO RESPONSE';
       });
     });
 
@@ -947,19 +1221,19 @@ export class UIManager {
   }
 
   public showCredits(): void {
-    this.mode = 'credits';
+    this.beginModal('credits');
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="modal-box">
           <div class="modal-title">CREDITS</div>
-          <p style="color:var(--dim); font-size:12px; line-height:1.7;">
-            Based on <strong style="color:var(--text);">SCP-093</strong> by NekoChris, SCP Wiki. CC BY-SA 3.0.<br/><br/>
-            Recorded sounds: Wikimedia Commons. Authors and licences are in AUDIO_CREDITS.md.<br/>
-            Voices: synthesised with Kokoro-82M (Apache 2.0). No actor was recorded.<br/>
-            Hymn and drones: generated by the game.
+          <p style="color:var(--dim); font-size:12px; line-height:1.75;">
+            Based on <strong style="color:var(--text);">SCP-093 ("Red Sea Object")</strong> by NekoChris, SCP Wiki. Licensed CC BY-SA 3.0.<br/><br/>
+            Recorded sounds: Wikimedia Commons. Full attribution in AUDIO_CREDITS.md.<br/>
+            Procedural hymns, proximity static, drones, and spatial horrors: Web Audio API synthesis.<br/>
+            3D Low-Poly PS1 Models: Custom Blender + SDF sculpt pipeline.
           </p>
           <div class="modal-actions">
-            <button class="btn primary" id="cr-back">BACK</button>
+            <button class="btn primary" id="cr-back">BACK [ESC]</button>
           </div>
         </div>
       </div>
@@ -971,6 +1245,11 @@ export class UIManager {
   }
 
   private esc(s: string): string {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 }

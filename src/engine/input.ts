@@ -23,19 +23,19 @@ export class InputManager {
     ]);
 
     window.addEventListener('keydown', (e) => {
-      // Typing into a field is typing, not playing.
-      const isTextInput =
-        (e.target instanceof HTMLInputElement && e.target.type === 'text') ||
-        e.target instanceof HTMLTextAreaElement;
-      if (e.code !== 'Escape' && isTextInput) return;
+      const isFormControl =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement;
+      if (e.code !== 'Escape' && isFormControl) return;
 
       if (!this.keys.has(e.code)) {
         this.justPressed.add(e.code);
       }
       this.keys.add(e.code);
 
-      // Block browser shortcuts that hijack/reload/navigate away during gameplay (Ctrl+S/D/F/R/E/W, Alt+Left, Space, Tab)
-      if (e.code === 'Tab' || e.code === 'F5') {
+      // Only block Tab when pointer-locked so keyboard Tab navigation works in menus/modals!
+      if (e.code === 'F5' || (e.code === 'Tab' && this.isPointerLocked)) {
         e.preventDefault();
       } else if (this.isPointerLocked || this.guardUnload) {
         if ((e.ctrlKey || e.metaKey || e.altKey) && BLOCKED_MOD_CODES.has(e.code)) {
@@ -46,8 +46,6 @@ export class InputManager {
       }
     });
 
-    // Windowed browsers refuse to let JS cancel Ctrl+W / Ctrl+Shift+W directly on keydown;
-    // beforeunload intercepts accidental tab/window closure during active play with a confirmation prompt.
     window.addEventListener('beforeunload', (e) => {
       if (this.guardUnload || this.isPointerLocked) {
         e.preventDefault();
@@ -55,21 +53,20 @@ export class InputManager {
       }
     });
 
-    // In fullscreen mode, Chromium's Keyboard Lock API can trap Ctrl+W / Ctrl+Shift+W completely!
     document.addEventListener('fullscreenchange', () => {
       const nav = navigator as Navigator & {
         keyboard?: { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void };
       };
       if (!nav.keyboard) return;
       if (document.fullscreenElement) {
-        nav.keyboard.lock?.(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyT', 'KeyN', 'ControlLeft', 'ShiftLeft']).catch(() => {
-          /* unsupported or denied */
-        });
+        nav.keyboard
+          .lock?.(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyT', 'KeyN', 'ControlLeft', 'ShiftLeft'])
+          .catch(() => {});
       } else {
         try {
           nav.keyboard.unlock?.();
         } catch {
-          /* ignore */
+          // ignore
         }
       }
     });
@@ -80,19 +77,22 @@ export class InputManager {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.justPressed.clear();
       this.rightMouseDown = false;
+      this.leftMouseJustClicked = false;
       this.clearMouseDelta();
     });
 
     document.addEventListener('pointerlockchange', () => {
       const nowLocked = document.pointerLockElement === this.targetEl;
       this.isPointerLocked = nowLocked;
-      // Always discard buffered deltas & ignore initial OS cursor-warp spike on lock change
       this.clearMouseDelta();
       this.ignoreMouseUntil = performance.now() + 90;
       if (!nowLocked) {
         this.keys.clear();
+        this.justPressed.clear();
         this.rightMouseDown = false;
+        this.leftMouseJustClicked = false;
       }
       for (const fn of this.lockListeners) fn(this.isPointerLocked);
     });
@@ -103,24 +103,20 @@ export class InputManager {
 
       const mx = e.movementX;
       const my = e.movementY;
+      if (!Number.isFinite(mx) || !Number.isFinite(my)) return;
 
-      // Guard against Chromium/Windows PointerLock cursor-recenter warp spikes
-      // (which fire single-frame movementX/Y of ±400..±1900px, snapping the camera 180°)
       const absX = Math.abs(mx);
       const absY = Math.abs(my);
-      if (!Number.isFinite(mx) || !Number.isFinite(my)) return;
-      if (absX > 460 || absY > 460) return;
-
-      // Reject only true Chromium pointer-warp spikes while allowing fast 180° horror flicks
-      if ((absX > 320 && this.lastAbsDX < 14) || (absY > 320 && this.lastAbsDY < 14)) {
+      if (absX > 520 || absY > 520) return;
+      if ((absX > 380 && this.lastAbsDX < 14) || (absY > 380 && this.lastAbsDY < 14)) {
         return;
       }
 
       this.lastAbsDX = this.lastAbsDX * 0.5 + absX * 0.5;
       this.lastAbsDY = this.lastAbsDY * 0.5 + absY * 0.5;
 
-      this.mouseDX += Math.max(-200, Math.min(200, mx));
-      this.mouseDY += Math.max(-200, Math.min(200, my));
+      this.mouseDX += Math.max(-220, Math.min(220, mx));
+      this.mouseDY += Math.max(-220, Math.min(220, my));
     });
 
     window.addEventListener('mousedown', (e) => {
@@ -140,7 +136,6 @@ export class InputManager {
 
   public requestPointerLock(): void {
     try {
-      // Request raw OS mouse deltas (unadjustedMovement) on Windows/Chromium to prevent pointer-warp snaps
       const el = this.targetEl as HTMLElement & {
         requestPointerLock: (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void;
       };
@@ -202,16 +197,15 @@ export class InputManager {
   }
 
   public consumeMouseDelta(): { dx: number; dy: number } {
-    // Hard per-frame clamp: fast flicks remain responsive, single-frame 180° snaps are impossible
-    const dx = Math.max(-145, Math.min(145, this.mouseDX));
-    const dy = Math.max(-145, Math.min(145, this.mouseDY));
+    // Radial clamp preserves diagonal flick direction without distorting angles
+    const mag = Math.hypot(this.mouseDX, this.mouseDY);
+    const maxMag = 180;
+    const scale = mag > maxMag ? maxMag / mag : 1;
+    const dx = this.mouseDX * scale;
+    const dy = this.mouseDY * scale;
     this.mouseDX = 0;
     this.mouseDY = 0;
     return { dx, dy };
-  }
-
-  public isListeningHeld(): boolean {
-    return this.keys.has('KeyQ') || this.rightMouseDown;
   }
 
   public endFrame(): void {

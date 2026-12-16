@@ -12,6 +12,25 @@ const loader = new GLTFLoader();
 const cache = new Map<string, LoadedGLBAsset>();
 const inFlight = new Map<string, Promise<LoadedGLBAsset>>();
 
+/** Tag cached GPU buffers so scene disposal never causes use-after-free corruption on cached GLBs. */
+function markCachedAsset(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.geometry) mesh.geometry.userData.__cachedAsset = true;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      mat.userData.__cachedAsset = true;
+      const std = mat as THREE.MeshStandardMaterial;
+      for (const slot of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'] as const) {
+        const tex = std[slot];
+        if (tex) tex.userData.__cachedAsset = true;
+      }
+    }
+  });
+}
+
 export function enforcePS1Materials(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
@@ -20,11 +39,10 @@ export function enforcePS1Materials(root: THREE.Object3D): void {
     mats.forEach((mat) => {
       if (!mat) return;
       const std = mat as THREE.MeshStandardMaterial;
-      // Preserve smooth glossy liquid look on amber sludge materials (Blue Room 1 & Green Ethernet jack)
       if (std.name === 'BP_AmberSludge' || std.name === 'G_AmberSludge') {
         (['map', 'roughnessMap', 'normalMap'] as const).forEach((slot) => {
           const tex = std[slot];
-          if (tex) {
+          if (tex && tex.magFilter !== THREE.LinearFilter) {
             tex.magFilter = THREE.LinearFilter;
             tex.minFilter = THREE.LinearMipmapLinearFilter;
             tex.generateMipmaps = true;
@@ -35,7 +53,7 @@ export function enforcePS1Materials(root: THREE.Object3D): void {
       }
       (['map', 'emissiveMap'] as const).forEach((slot) => {
         const tex = std[slot];
-        if (tex) {
+        if (tex && tex.magFilter !== THREE.NearestFilter) {
           tex.magFilter = THREE.NearestFilter;
           tex.minFilter = THREE.NearestFilter;
           tex.generateMipmaps = false;
@@ -45,6 +63,8 @@ export function enforcePS1Materials(root: THREE.Object3D): void {
     });
   });
 }
+
+const SKIP_PS1IFY_RE = /watcher|unclean|player|escort|fp_rig|auditor|harvester|husk|seep|militia|eye|him|strange|flesh_throat/;
 
 function loadRawGLB(path: string): Promise<LoadedGLBAsset> {
   const cached = cache.get(path);
@@ -58,8 +78,8 @@ function loadRawGLB(path: string): Promise<LoadedGLBAsset> {
       path,
       (gltf: GLTF) => {
         enforcePS1Materials(gltf.scene);
-        // Creatures swap in their own shaders and keep their authored topology
-        if (!/watcher|unclean|player|escort|fp_rig/.test(path)) ps1ifyStatic(gltf.scene);
+        if (!SKIP_PS1IFY_RE.test(path)) ps1ifyStatic(gltf.scene);
+        markCachedAsset(gltf.scene);
         const asset: LoadedGLBAsset = {
           scene: gltf.scene,
           animations: gltf.animations ?? [],

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { loadGLBModel } from '../engine/assetLoader';
 import { PS1_SNAP_GLSL } from '../engine/ps1Materials';
 import { worldFx } from '../engine/worldFx';
-import { BoxCollider } from './collision';
+import { BoxCollider, moveWithHorizontalCollisions } from './collision';
 
 // Pre-allocated scratch objects so canon monsters allocate ZERO garbage per frame
 const _cmV1 = new THREE.Vector3();
@@ -674,11 +674,11 @@ export class OverwatcherEye {
     }
     this.fallbackHalo.rotation.y = this.gyroSpin;
 
-    // Check if player is inside the Eye's forward optical cone AND unobstructed by walls!
+    // Check if player is inside the Eye's forward optical cone AND unobstructed by walls (using WORLD quaternion!)
     this.body.getWorldPosition(_cmV1);
     _cmV2.set(playerPos.x - _cmV1.x, playerPos.y + 1.1 - _cmV1.y, playerPos.z - _cmV1.z);
     const dist = _cmV2.length();
-    _cmV3.set(0, 0, 1).applyQuaternion(this.body.quaternion).normalize();
+    this.body.getWorldDirection(_cmV3).normalize();
     const dot = dist > 0.01 ? (_cmV2.x * _cmV3.x + _cmV2.y * _cmV3.y + _cmV2.z * _cmV3.z) / dist : 0;
 
     _cmV4.set(playerPos.x, playerPos.y + 1.1, playerPos.z);
@@ -950,7 +950,8 @@ export class TearsHusk {
    */
   public tryQuantumBlink(
     targetPos: THREE.Vector3,
-    bounds?: { minX?: number; maxX?: number; minZ?: number; maxZ?: number }
+    bounds?: { minX?: number; maxX?: number; minZ?: number; maxZ?: number },
+    colliders?: BoxCollider[]
   ): boolean {
     if (this.stagger > 0 || this.blinkCooldown > 0) return false;
     const p = this.group.position;
@@ -959,12 +960,23 @@ export class TearsHusk {
     const dist = Math.hypot(dx, dz);
     if (dist < 3.4 || dist > 11.5) return false;
 
+    // Never blink through a solid wall!
+    if (colliders && colliders.length > 0) {
+      _cmV1.set(p.x, p.y + 1.1, p.z);
+      _cmV4.set(targetPos.x, targetPos.y + 1.1, targetPos.z);
+      if (segmentBlockedByColliders(_cmV1, _cmV4, colliders)) return false;
+    }
+
     this.blinkCooldown = 4.6 + Math.random() * 2.4;
     this.phase = 0.98;
     this.seizureTimer = 0.42;
     const step = Math.min(1.65, dist - 2.1);
-    p.x += (dx / dist) * step;
-    p.z += (dz / dist) * step;
+    if (colliders && colliders.length > 0) {
+      moveWithHorizontalCollisions(p, (dx / dist) * step, (dz / dist) * step, 0.35, 1.85, colliders);
+    } else {
+      p.x += (dx / dist) * step;
+      p.z += (dz / dist) * step;
+    }
     if (bounds) {
       if (bounds.minX !== undefined) p.x = Math.max(bounds.minX, p.x);
       if (bounds.maxX !== undefined) p.x = Math.min(bounds.maxX, p.x);
@@ -1442,7 +1454,7 @@ export class HollowMilitia {
     elapsed: number,
     playerPos: THREE.Vector3,
     advance = false,
-    opts: { camera?: THREE.Camera; eyeAlert?: number; maxChaseDist?: number; minDist?: number } = {}
+    opts: { camera?: THREE.Camera; eyeAlert?: number; maxChaseDist?: number; minDist?: number; colliders?: BoxCollider[] } = {}
   ): MilitiaUpdateResult {
     this.ricochetTimer = Math.max(0, this.ricochetTimer - dt);
     this.arcCooldown = Math.max(0, this.arcCooldown - dt);
@@ -1453,13 +1465,16 @@ export class HollowMilitia {
     const dz = playerPos.z - p.z;
     const dist = Math.hypot(dx, dz);
 
-    // Check if the player is staring straight at the Hollow Militia (zero allocation!)
+    // Check if the player is staring straight at the Hollow Militia (with LOS occlusion!)
     let playerStaring = false;
     if (opts.camera && dist < 30) {
       opts.camera.getWorldPosition(_cmV1);
       opts.camera.getWorldDirection(_cmV2);
       _cmV3.set(p.x - _cmV1.x, p.y + 1.45 - _cmV1.y, p.z - _cmV1.z).normalize();
-      playerStaring = _cmV2.dot(_cmV3) > 0.66;
+      if (_cmV2.dot(_cmV3) > 0.66) {
+        _cmV4.set(p.x, p.y + 1.45, p.z);
+        playerStaring = !opts.colliders || !segmentBlockedByColliders(_cmV1, _cmV4, opts.colliders);
+      }
     }
 
     const eyeSpotted = (opts.eyeAlert ?? 0) > 0.58;
@@ -1496,15 +1511,18 @@ export class HollowMilitia {
     this.arcLight.intensity = (1.8 + (shouldAdvance ? 0.9 : 0)) * spark + shockBoost;
     this.censerLight.intensity = 1.15 + Math.sin(elapsed * 5.5) * 0.25;
 
-    const boltAttr = this.lanceBolt.geometry.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < boltAttr.count; i++) {
-      const f = i / (boltAttr.count - 1);
-      const jx = (Math.random() - 0.5) * 0.14;
-      const jy = -0.35 + f * 0.50 + (Math.random() - 0.5) * 0.08;
-      const jz = (Math.random() - 0.5) * 0.14;
-      boltAttr.setXYZ(i, tipWorld.x + jx, tipWorld.y + jy, tipWorld.z + jz);
+    // Throttle jagged lance lightning vertex upload to ~15Hz instead of 144Hz (zero visual loss, big potato win!)
+    if (Math.floor(elapsed * 15) !== Math.floor((elapsed - dt) * 15)) {
+      const boltAttr = this.lanceBolt.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < boltAttr.count; i++) {
+        const f = i / (boltAttr.count - 1);
+        const jx = (Math.random() - 0.5) * 0.14;
+        const jy = -0.35 + f * 0.50 + (Math.random() - 0.5) * 0.08;
+        const jz = (Math.random() - 0.5) * 0.14;
+        boltAttr.setXYZ(i, tipWorld.x + jx, tipWorld.y + jy, tipWorld.z + jz);
+      }
+      boltAttr.needsUpdate = true;
     }
-    boltAttr.needsUpdate = true;
 
     // Articulated stop-motion posture animation
     const setAdd = (n: THREE.Object3D | null, rx: number, ry: number, rz: number) => {
@@ -1540,7 +1558,7 @@ export class HollowMilitia {
       setAdd(this.armRNode, lanceRaise, 0, 0);
     }
 
-    // Stop-motion jerky liturgical strides!
+    // Stop-motion jerky liturgical strides (collider-aware so Militia never phases through walls/pillars!)
     let stepped = false;
     if (shouldAdvance && dist > minStop) {
       this.stepAccum += dt * (eyeSpotted ? 1.45 : 1.0);
@@ -1549,8 +1567,12 @@ export class HollowMilitia {
         this.stepAccum = 0;
         this.stepParity *= -1;
         const stepLen = Math.min(eyeSpotted ? 0.85 : 0.68, dist - (minStop - 0.15));
-        p.x += (dx / dist) * stepLen;
-        p.z += (dz / dist) * stepLen;
+        if (opts.colliders && opts.colliders.length > 0) {
+          moveWithHorizontalCollisions(p, (dx / dist) * stepLen, (dz / dist) * stepLen, 0.36, 2.2, opts.colliders);
+        } else {
+          p.x += (dx / dist) * stepLen;
+          p.z += (dz / dist) * stepLen;
+        }
         stepped = true;
       }
     }

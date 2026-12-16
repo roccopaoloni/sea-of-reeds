@@ -1184,14 +1184,21 @@ export class GreenTestWorld {
     cue('arrive', u > 0.3);
     cue('ghost', u > 0.8 && !this.uncleanHunting);
     const here = THREE.MathUtils.smoothstep(u, 0.28, 0.42) * (1 - THREE.MathUtils.smoothstep(u, 0.68, 0.76));
-    const nearSteps = playerPos.z > -9 && playerPos.x > 15 && playerPos.x < 21;
-    // Coming up because a voice said so
-    if (u > 0.76 && u < 1 && playerPos.z > -3.6 && nearSteps) this.faceLunge += dt * 0.01;
-    if (here > 0.75 && nearSteps && !safe && (playerSpeed > 0.07 || lanternOn || crouch < 0.3)) this.faceNoise += dt;
-    else this.faceNoise = Math.max(0, this.faceNoise - dt * 0.5);
-    if (this.faceNoise > 1.1 && this.faceLunge === 0) this.faceLunge = 0.01;
+    const nearSteps = playerPos.z > -7.8 && playerPos.x > 15 && playerPos.x < 21;
+    // Coming up because the mimic voice lied, or making noise / shining light near the open bulkhead
+    if (u > 0.76 && u < 1 && playerPos.z > -3.4 && nearSteps && !safe) this.faceNoise += dt * 1.4;
+    if (here > 0.72 && nearSteps && !safe && (playerSpeed > 0.12 || lanternOn || crouch < 0.3)) this.faceNoise += dt;
+    else this.faceNoise = Math.max(0, this.faceNoise - dt * 0.65);
 
-    if (this.faceLunge > 0) this.faceLunge += dt;
+    if (this.faceNoise > 1.35 && this.faceLunge === 0) this.faceLunge = 0.02;
+    if (this.faceLunge > 0) {
+      // Ducking back deep into the dark cellar lets you escape an early lunge instead of unfair unavoidable death!
+      if (safe && this.faceLunge < 0.45) {
+        this.faceLunge = Math.max(0, this.faceLunge - dt * 1.2);
+      } else {
+        this.faceLunge += dt;
+      }
+    }
     cue('lunge', this.faceLunge > 0);
     const go = THREE.MathUtils.clamp(this.faceLunge / 0.75, 0, 1);
     const show = Math.max(here, go);
@@ -1961,7 +1968,7 @@ export class GreenTestWorld {
     if (zone === 'bunker' || this.bunkerEntered) {
       if (!this.diaryTaken) return 'THE BOOK';
       if (!this.clippingsTaken) return 'THE CLIPPINGS';
-      return this.ethernetInspected ? 'CLIMB' : 'THE LADDER';
+      return this.ethernetInspected ? 'CLIMB' : 'THE WALL SOCKET';
     }
     if (this.hatchOpened) return 'DOWN';
     return zone === 'exterior' ? 'THE HOUSE' : 'A HATCH IN THE FLOOR';
@@ -2236,7 +2243,7 @@ export class GreenTestWorld {
     // 10. Animate TWO Colossal Grotesque Crawling Torso Unclean (Forward Crawl + REAL Aggro, Pursuit & Kill!)
     if (this.uncleanStealthActive && !this.uncleanKilledPlayer) {
       dreadBoost = Math.max(dreadBoost, this.uncleanHunting ? 0.96 : 0.68);
-      const stealthDurationSec = 42.0;
+      const stealthDurationSec = 24.0;
       if (isHostOrSolo && !this.uncleanHunting) {
         this.uncleanStealthProgress = Math.min(1.0, this.uncleanStealthProgress + dt / stealthDurationSec);
       }

@@ -1,21 +1,18 @@
-import { DiscColor, pickRandomDiscColor } from '../content/intake';
+import { DISC_COLORS, DiscColor, pickRandomDiscColor } from '../content/intake';
 
 export interface SavedGameState {
   discColor: DiscColor;
-  hasGear: boolean;         // lantern + harness + SCP-093 disc picked up in hub
+  hasGear: boolean;
   debriefWatched: boolean;
   handlerTalked: boolean;
   discoveredDocs: string[];
-  /** Highest timestamp (seconds) heard per memory echo */
   memoryProgress: Record<string, number>;
-  /** Confirmed conclusion IDs on the Hub Evidence Wall */
   confirmedDeductions: string[];
-  /** Blue Prologue progress flags */
   visitedPlains: boolean;
   descendedShaft: boolean;
   door7EventSeen: boolean;
   bluePrologueCompleted: boolean;
-  lanternBattery: number;   // 0..100
+  lanternBattery: number;
   lastLocation: 'hub' | 'blue_prologue';
   /** Index into the five colours: which one the mirror wants next. */
   stage: number;
@@ -32,7 +29,7 @@ export function createDefaultState(): SavedGameState {
     hasGear: false,
     debriefWatched: false,
     handlerTalked: false,
-    discoveredDocs: ['hub_agent_note'],
+    discoveredDocs: [],
     memoryProgress: {},
     confirmedDeductions: [],
     visitedPlains: false,
@@ -61,19 +58,32 @@ export class GameStateStore {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return false;
       const parsed = JSON.parse(raw) as Partial<SavedGameState>;
-      return Boolean(parsed.hasGear || parsed.visitedPlains);
+      return Boolean(parsed.started || (typeof parsed.stage === 'number' && parsed.stage > 0));
     } catch {
       return false;
     }
   }
 
   private load(): SavedGameState {
+    const def = createDefaultState();
     try {
       const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return createDefaultState();
-      return { ...createDefaultState(), ...JSON.parse(raw) };
+      if (!raw) return def;
+      const parsed = JSON.parse(raw) as Partial<SavedGameState>;
+      const merged: SavedGameState = { ...def, ...parsed };
+      // Validate critical schema fields so corrupted storage can never crash the game
+      if (!(merged.discColor in DISC_COLORS)) merged.discColor = 'blue';
+      if (typeof merged.stage !== 'number' || !Number.isFinite(merged.stage)) merged.stage = 0;
+      merged.stage = Math.max(0, Math.min(4, Math.floor(merged.stage)));
+      if (!Array.isArray(merged.endings)) merged.endings = [];
+      merged.endings = merged.endings.filter((e): e is string => typeof e === 'string');
+      if (!Array.isArray(merged.discoveredDocs)) merged.discoveredDocs = [];
+      merged.discoveredDocs = merged.discoveredDocs.filter((d): d is string => typeof d === 'string' && d !== 'hub_agent_note');
+      merged.started = Boolean(merged.started || merged.stage > 0);
+      merged.toldAboutTone = Boolean(merged.toldAboutTone);
+      return merged;
     } catch {
-      return createDefaultState();
+      return def;
     }
   }
 

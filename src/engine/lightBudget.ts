@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 let activePointCap = 6;
+let shadowsEnabled = false;
 const MAX_POINTS = 6;
 const SPOTS = 2;
 
@@ -17,7 +18,6 @@ interface LightCache {
   dirs: THREE.DirectionalLight[];
   hemis: THREE.HemisphereLight[];
   lastRefreshFrame: number;
-  lastChildCount: number;
 }
 
 const pads = new WeakMap<THREE.Scene, Pads>();
@@ -27,13 +27,18 @@ const look = new THREE.Vector3();
 const at = new THREE.Vector3();
 
 // Pre-allocated scratch arrays so budgetLights does ZERO per-frame GC allocations
-const pointScores: Array<{ w: number; l: THREE.PointLight }> = [];
-const spotScores: Array<{ w: number; l: THREE.SpotLight }> = [];
+const pointScores: Array<{ w: number; l: THREE.PointLight | null }> = [];
+const spotScores: Array<{ w: number; l: THREE.SpotLight | null }> = [];
 let frameCounter = 0;
 
-/** Reduce active dynamic lights in Potato Mode (keeps shader count identical via black pads). */
+/** Reduce active dynamic point lights in Potato Mode (4 real shader lights instead of 6). */
 export function setLightBudgetPotato(potato: boolean): void {
   activePointCap = potato ? 4 : MAX_POINTS;
+}
+
+/** Keep shadow-slot pad light matched to renderer.shadowMap.enabled so toggling the flashlight never recompiles shaders. */
+export function setLightBudgetShadows(enabled: boolean): void {
+  shadowsEnabled = enabled;
 }
 
 /** Force a scene's cached light list to refresh on next render (call after adding/removing lights). */
@@ -49,9 +54,12 @@ function padsFor(scene: THREE.Scene): Pads {
       scene.add(l);
       return l;
     };
+    const spot0 = add(new THREE.SpotLight(0x000000, 0, 1));
+    spot0.shadow.mapSize.set(64, 64);
+    const spot1 = add(new THREE.SpotLight(0x000000, 0, 1));
     p = {
       points: Array.from({ length: MAX_POINTS }, () => add(new THREE.PointLight(0x000000, 0, 1))),
-      spots: Array.from({ length: SPOTS }, () => add(new THREE.SpotLight(0x000000, 0, 1))),
+      spots: [spot0, spot1],
       dirs: [add(new THREE.DirectionalLight(0x000000, 0))],
       hemis: [add(new THREE.HemisphereLight(0x000000, 0x000000, 0))],
     };
@@ -71,9 +79,8 @@ function isBranchVisible(o: THREE.Object3D): boolean {
 
 function getCache(scene: THREE.Scene): LightCache {
   let c = caches.get(scene);
-  const childCount = scene.children.length;
-  // Refresh light registry lazily every 45 frames or when top-level children change
-  if (!c || c.lastChildCount !== childCount || frameCounter - c.lastRefreshFrame > 45) {
+  // Refresh lazily every 120 frames (or when explicitly invalidated) — never thrash on transient particles!
+  if (!c || frameCounter - c.lastRefreshFrame > 120) {
     const points: THREE.PointLight[] = [];
     const spots: THREE.SpotLight[] = [];
     const dirs: THREE.DirectionalLight[] = [];
@@ -86,7 +93,7 @@ function getCache(scene: THREE.Scene): LightCache {
       else if ((l as THREE.DirectionalLight).isDirectionalLight) dirs.push(l as THREE.DirectionalLight);
       else if ((l as THREE.HemisphereLight).isHemisphereLight) hemis.push(l as THREE.HemisphereLight);
     });
-    c = { points, spots, dirs, hemis, lastRefreshFrame: frameCounter, lastChildCount: childCount };
+    c = { points, spots, dirs, hemis, lastRefreshFrame: frameCounter };
     caches.set(scene, c);
   }
   return c;
@@ -99,19 +106,21 @@ function weight(l: THREE.PointLight | THREE.SpotLight): number {
   const d = at.length();
   const range = l.distance || 40;
   if (d > range * 1.15 && at.dot(look) < 0) return 0;
-  // Slightly favor lights in front of camera to prevent peripheral pop-in
   const viewBias = at.dot(look) >= -1.5 ? 1.25 : 0.72;
-  return (l.intensity * Math.min(range, 30) * viewBias) / (3 + d * d * 0.12 + d);
+  // Shadow-casting spotlight (player lantern) always keeps top priority when lit
+  const shadowBoost = (l as THREE.SpotLight).isSpotLight && l.castShadow ? 10000 : 0;
+  return shadowBoost + (l.intensity * Math.min(range, 30) * viewBias) / (3 + d * d * 0.12 + d);
 }
 
 /**
- * Keeps exact active light counts constant across every scene so Three.js NEVER recompiles shaders
- * mid-frame, while eliminating per-frame full-scene traversals and GC allocations.
+ * Keeps active light counts strictly capped & constant per mode so Three.js NEVER recompiles shaders
+ * mid-frame (including when toggling the flashlight), while actually cutting shader light count in Potato Mode.
  */
 export function budgetLights(scene: THREE.Scene, camera: THREE.Camera): void {
   frameCounter++;
   const pad = padsFor(scene);
   const cache = getCache(scene);
+  scene.updateMatrixWorld(false);
   camera.updateWorldMatrix(true, false);
   eye.setFromMatrixPosition(camera.matrixWorld);
   camera.getWorldDirection(look);
@@ -132,7 +141,6 @@ export function budgetLights(scene: THREE.Scene, camera: THREE.Camera): void {
     }
     pCount++;
   }
-  // Partial insertion sort for top activePointCap entries (pCount is typically < 30)
   for (let i = 1; i < pCount; i++) {
     const curW = pointScores[i].w;
     const curL = pointScores[i].l;
@@ -147,15 +155,20 @@ export function budgetLights(scene: THREE.Scene, camera: THREE.Camera): void {
   }
   let usedPoints = 0;
   for (let i = 0; i < pCount; i++) {
+    const l = pointScores[i].l!;
     const on = pointScores[i].w > 0 && usedPoints < activePointCap;
-    pointScores[i].l.layers.mask = on ? 1 : 0;
+    l.layers.mask = on ? 1 : 0;
     if (on) usedPoints++;
   }
+  // Clear trailing references so disposed scene lights are never retained
+  for (let i = pCount; i < pointScores.length; i++) pointScores[i].l = null;
+
+  // Pad only up to activePointCap (4 in Potato Mode, 6 normally) — real fragment ALU savings!
   for (let i = 0; i < pad.points.length; i++) {
-    pad.points[i].layers.mask = i < MAX_POINTS - usedPoints ? 1 : 0;
+    pad.points[i].layers.mask = i < activePointCap - usedPoints ? 1 : 0;
   }
 
-  // Score visible spot lights
+  // Score and sort visible spot lights so player flashlight never gets evicted
   let sCount = 0;
   for (let i = 0; i < cache.spots.length; i++) {
     const l = cache.spots[i];
@@ -171,23 +184,53 @@ export function budgetLights(scene: THREE.Scene, camera: THREE.Camera): void {
     }
     sCount++;
   }
-  let usedSpots = 0;
-  for (let i = 0; i < sCount; i++) {
-    const on = spotScores[i].w > 0 && usedSpots < SPOTS;
-    spotScores[i].l.layers.mask = on ? 1 : 0;
-    if (on) usedSpots++;
+  for (let i = 1; i < sCount; i++) {
+    const curW = spotScores[i].w;
+    const curL = spotScores[i].l;
+    let j = i - 1;
+    while (j >= 0 && spotScores[j].w < curW) {
+      spotScores[j + 1].w = spotScores[j].w;
+      spotScores[j + 1].l = spotScores[j].l;
+      j--;
+    }
+    spotScores[j + 1].w = curW;
+    spotScores[j + 1].l = curL;
   }
+  let usedSpots = 0;
+  let usedShadowSpot = false;
+  for (let i = 0; i < sCount; i++) {
+    const l = spotScores[i].l!;
+    const on = spotScores[i].w > 0 && usedSpots < SPOTS;
+    l.layers.mask = on ? 1 : 0;
+    if (on) {
+      usedSpots++;
+      if (l.castShadow && shadowsEnabled) usedShadowSpot = true;
+    }
+  }
+  for (let i = sCount; i < spotScores.length; i++) spotScores[i].l = null;
+
+  // Keep NUM_SPOT_LIGHT_SHADOWS constant when shadows are enabled so toggling the flashlight never stalls!
+  const needShadowPad = shadowsEnabled && !usedShadowSpot;
+  pad.spots[0].castShadow = needShadowPad;
+  const padSpotsNeeded = SPOTS - usedSpots;
   for (let i = 0; i < pad.spots.length; i++) {
-    pad.spots[i].layers.mask = i < SPOTS - usedSpots ? 1 : 0;
+    pad.spots[i].layers.mask = i < padSpotsNeeded ? 1 : 0;
   }
 
+  // Cap directional and hemisphere lights cleanly at 1 each
   let dirs = 0;
   for (let i = 0; i < cache.dirs.length; i++) {
-    if (isBranchVisible(cache.dirs[i])) dirs++;
+    const l = cache.dirs[i];
+    const on = isBranchVisible(l) && l.intensity > 0.001 && dirs < 1;
+    l.layers.mask = on ? 1 : 0;
+    if (on) dirs++;
   }
   let hemis = 0;
   for (let i = 0; i < cache.hemis.length; i++) {
-    if (isBranchVisible(cache.hemis[i])) hemis++;
+    const l = cache.hemis[i];
+    const on = isBranchVisible(l) && l.intensity > 0.001 && hemis < 1;
+    l.layers.mask = on ? 1 : 0;
+    if (on) hemis++;
   }
   pad.dirs[0].layers.mask = dirs > 0 ? 0 : 1;
   pad.hemis[0].layers.mask = hemis > 0 ? 0 : 1;

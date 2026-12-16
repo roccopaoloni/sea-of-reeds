@@ -118,8 +118,8 @@
  "violet_count": "20409f6d7597",
  "yellow_intro": "1f66e2f6ffe6",
  "yellow_intro_subj": "2b8940bc55a4",
- "yellow_hymn_warn": "132f294c1ba2",
- "yellow_hymn_safe": "4d5d9c504ba6",
+ "yellow_hymn_warn": "52675dbe6cc1",
+ "yellow_hymn_safe": "345613dad04f",
  "yellow_manager": "bc520b484aa1",
  "yellow_donut": "0f9cd39501af",
  "yellow_terminal": "f4cf07a2f597",
@@ -193,7 +193,7 @@
  "photo_giant": "e1e56da8d77e",
  "photo_film_out": "cc6e8ec7eb57",
  "photo_mirror": "1d775e0c2ace",
- "violet_city_eye_alert": "b8e650dcb29a",
+ "violet_city_eye_alert": "2f617ba0a9d5",
  "violet_city_husk_breach": "debc364a8013",
  "violet_city_militia": "95308b0c13ea",
  "violet_maul_1": "03d6ff920d03",
@@ -203,5 +203,10 @@
  "hub_phone_4": "4d8051b34572",
  "violet_city_blank_house": "9978158facf7",
  "violet_city_blank_house_subj": "ded69cca1e13",
- "violet_city_blank_shop": "df222ac9ede4"
+ "violet_city_blank_shop": "df222ac9ede4",
+ "photo_auditor": "0a4597696992",
+ "photo_militia": "9415e4243e24",
+ "photo_pillar": "70a5263a5d11",
+ "photo_him": "ee0227705c63",
+ "photo_harvester": "d78cda00662c"
 }

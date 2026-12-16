@@ -779,52 +779,52 @@ export class VioletTestWorld {
     this.lobbyRoot.add(elevWarm);
 
     const f114CabWarm = new THREE.PointLight(0xffdfad, 3.0, 9.0, 1.4);
-    f114CabWarm.position.set(3.0, VIOLET_F114_Y + 2.35, -34.55);
+    f114CabWarm.position.set(3.0, 2.35, -34.55);
     this.floor114Root.add(f114CabWarm);
 
     const f74CabWarm = new THREE.PointLight(0xffdfad, 3.0, 9.0, 1.4);
-    f74CabWarm.position.set(3.0, VIOLET_F74_Y + 2.25, -18.85);
+    f74CabWarm.position.set(3.0, 2.25, -18.85);
     this.floor74Root.add(f74CabWarm);
 
     const brokenShaftCold = new THREE.PointLight(0x8a7ec0, 3.0, 12.0, 1.35);
     brokenShaftCold.position.set(-3.0, 2.1, -41.4);
     this.lobbyRoot.add(brokenShaftCold);
 
-    // 2. Floor 114 Dusty Lounge
+    // 2. Floor 114 Dusty Lounge (local Y inside floor114Root which is already at Y = VIOLET_F114_Y!)
     const f114Fill = new THREE.PointLight(0xcab8f2, 3.4, 28, 1.2);
-    f114Fill.position.set(0, VIOLET_F114_Y + 3.8, -31.0);
+    f114Fill.position.set(0, 3.8, -31.0);
     this.floor114Root.add(f114Fill);
 
     for (const sx of [-4.5, 1.5, 4.5]) {
-      const sunShaft = this.createFresnelCone(0.45, 1.35, 3.8, 0xc9b4f2, 0.042);
-      sunShaft.mesh.position.set(sx, VIOLET_F114_Y + 1.35, -24.4);
+      const sunShaft = this.createFresnelCone(0.45, 1.35, 3.8, 0xc9b4f2, 0.048);
+      sunShaft.mesh.position.set(sx, 1.35, -24.4);
       sunShaft.mesh.rotation.x = -0.68;
       this.floor114Root.add(sunShaft.mesh);
     }
 
-    // 3. Floor 74 Waiting Area, Sterile White Dust-Free Hallway & Vast Containment Capsule Chamber!
+    // 3. Floor 74 Waiting Area, Sterile White Dust-Free Hallway & Containment Capsule Chamber (local Y inside floor74Root!)
     const f74Wait = new THREE.PointLight(0xedf2e6, 2.9, 18, 1.35);
-    f74Wait.position.set(-0.5, VIOLET_F74_Y + 3.0, -25.0);
+    f74Wait.position.set(-0.5, 3.0, -25.0);
     this.floor74Root.add(f74Wait);
 
-    const f74PcGlow = new THREE.PointLight(0xffd78a, 1.4, 5.5, 1.5);
-    f74PcGlow.position.set(2.9, VIOLET_F74_Y + 1.55, -26.2);
+    const f74PcGlow = new THREE.PointLight(0xffd78a, 1.5, 5.5, 1.5);
+    f74PcGlow.position.set(2.9, 1.55, -26.2);
     this.floor74Root.add(f74PcGlow);
 
     for (const hz of [-32.5, -37.0, -41.5]) {
       const hl = new THREE.PointLight(0xf8fffc, 2.6, 11, 1.4);
-      hl.position.set(0, VIOLET_F74_Y + 3.1, hz);
+      hl.position.set(0, 3.1, hz);
       this.floor74Root.add(hl);
-      const hc = this.createFresnelCone(0.45, 1.45, 3.2, 0xf2fff8, 0.08);
-      hc.mesh.position.set(0, VIOLET_F74_Y + 1.75, hz);
+      const hc = this.createFresnelCone(0.45, 1.45, 3.2, 0xf2fff8, 0.085);
+      hc.mesh.position.set(0, 1.75, hz);
       this.floor74Root.add(hc.mesh);
     }
 
     const chLight1 = new THREE.PointLight(0xc2ccb8, 2.4, 24, 1.3);
-    chLight1.position.set(0, VIOLET_F74_Y + 4.7, -50.0);
+    chLight1.position.set(0, 4.7, -50.0);
     this.floor74Root.add(chLight1);
     const chLight2 = new THREE.PointLight(0xdcb472, 2.8, 24, 1.3);
-    chLight2.position.set(0, VIOLET_F74_Y + 4.7, -58.0);
+    chLight2.position.set(0, 4.7, -58.0);
     this.floor74Root.add(chLight2);
 
     for (const [cx, cz] of [
@@ -832,11 +832,11 @@ export class VioletTestWorld {
       [-5.2, -60.0],
       [5.2, -60.0],
     ]) {
-      const capGlow = new THREE.PointLight(0xffa436, 2.6, 8.5, 1.45);
-      capGlow.position.set(cx, VIOLET_F74_Y + 1.85, cz);
+      const capGlow = new THREE.PointLight(0xffa436, 2.8, 8.5, 1.45);
+      capGlow.position.set(cx, 1.85, cz);
       this.floor74Root.add(capGlow);
-      const capCone = this.createFresnelCone(0.68, 1.15, 2.6, 0xffae42, 0.13);
-      capCone.mesh.position.set(cx, VIOLET_F74_Y + 1.65, cz);
+      const capCone = this.createFresnelCone(0.68, 1.15, 2.6, 0xffae42, 0.14);
+      capCone.mesh.position.set(cx, 1.65, cz);
       this.floor74Root.add(capCone.mesh);
     }
   }
@@ -1441,7 +1441,7 @@ export class VioletTestWorld {
       -27.65,
       3.0,
       () => this.emitOrRun('take_lords_tears_binder', () => this.applyAction('take_lords_tears_binder')),
-      () => this.currentFloor === 74 && !this.binderTaken
+      () => this.currentFloor === 74 && this.borisizkiDoorOpened && !this.binderTaken
     );
     add(
       'v_f74_doctor_door',
@@ -2524,11 +2524,11 @@ export class VioletTestWorld {
       this.ambientDread = Math.max(this.ambientDread, cityDread);
     }
 
-    // Update Floor 74 broken capsule SeepMass (whispers & ankle-snare if you step right into the amber spill!)
+    // Update Floor 74 broken capsule SeepMass (use WORLD Y = 40.04 for spatial audio!)
     if (zone === 'floor74') {
       const cSeep = this.chamberSeep.update(dt, elapsed, playerPos);
-      if (cSeep.whisperTick) this.cb.onSeepWhisper?.(this.chamberSeep.group.position.clone());
-      if (cSeep.justGrabbed) this.cb.onSeepGrab?.(this.chamberSeep.group.position.clone());
+      if (cSeep.whisperTick) this.cb.onSeepWhisper?.(this.chamberSeep.group.getWorldPosition(new THREE.Vector3()));
+      if (cSeep.justGrabbed) this.cb.onSeepGrab?.(this.chamberSeep.group.getWorldPosition(new THREE.Vector3()));
       if (cSeep.grabbing) {
         this.playerSlowFactor = Math.min(this.playerSlowFactor, cSeep.slowFactor);
         this.ambientDread = Math.max(this.ambientDread, 0.72);
@@ -2590,6 +2590,8 @@ export class VioletTestWorld {
       p.mesh.position.addScaledVector(p.vel, dt);
       if (p.life <= 0) {
         this.scene.remove(p.mesh);
+        p.mesh.geometry.dispose();
+        (p.mesh.material as THREE.Material).dispose();
         this.brownSprayParticles.splice(i, 1);
       }
     }
@@ -2608,6 +2610,8 @@ export class VioletTestWorld {
       }
       if (c.life <= 0) {
         this.scene.remove(c.mesh);
+        c.mesh.geometry.dispose();
+        (c.mesh.material as THREE.Material).dispose();
         this.climaxDebris.splice(i, 1);
       }
     }
@@ -2636,8 +2640,10 @@ export class VioletTestWorld {
     this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, 0.98, dt * 2.2);
 
     // Storm-dark oppressive fog & lighting shift during the final assault
-    this.fog.color.lerp(new THREE.Color(0x1b1224), dt * 1.2);
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, 0.0175, dt * 1.2);
+    this.fog.color.r = THREE.MathUtils.lerp(this.fog.color.r, 0x1b / 255, 1 - Math.exp(-1.2 * dt));
+    this.fog.color.g = THREE.MathUtils.lerp(this.fog.color.g, 0x12 / 255, 1 - Math.exp(-1.2 * dt));
+    this.fog.color.b = THREE.MathUtils.lerp(this.fog.color.b, 0x24 / 255, 1 - Math.exp(-1.2 * dt));
+    this.fog.density = THREE.MathUtils.lerp(this.fog.density, 0.0175, 1 - Math.exp(-1.2 * dt));
     (this.scene.background as THREE.Color).copy(this.fog.color);
     this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, 0.72, dt * 1.6);
     this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, 0.85, dt * 1.6);
@@ -2679,10 +2685,10 @@ export class VioletTestWorld {
         }
       }
 
-      // STAGE 2: Giant drops OFF overpass onto the west flank + dirty car ruptures -> Husk & Seep cut across the street!
+      // STAGE 2: Giant drops OFF overpass onto the west flank + Husk lunges out of the brown-filled car (no redundant ankle-seep clutter!)
       if (this.climaxStage === 1 && (this.climaxElapsed > 5.4 || playerPos.z > -7.5)) {
         this.climaxStage = 2;
-        this.climaxSeep.group.visible = true;
+        this.climaxSeep.group.visible = false;
         this.climaxHusk.group.visible = true;
         this.climaxHusk.active = true;
         this.climaxHusk.phase = 0.9;

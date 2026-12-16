@@ -30,10 +30,22 @@ export class BlueHall {
   private t = 0;
   private stepIn = 0;
   private stride = 0;
+  private timers: number[] = [];
 
   constructor(private kit: SetPieceKit) {}
 
+  private later(ms: number, fn: () => void): void {
+    const id = window.setTimeout(() => {
+      const idx = this.timers.indexOf(id);
+      if (idx >= 0) this.timers.splice(idx, 1);
+      fn();
+    }, ms);
+    this.timers.push(id);
+  }
+
   public reset(): void {
+    for (const id of this.timers) window.clearTimeout(id);
+    this.timers.length = 0;
     this.answers = [];
     this.answered.clear();
     this.figure.group.removeFromParent();
@@ -63,14 +75,16 @@ export class BlueHall {
       if (a.door === 'R1') {
         const at = new THREE.Vector3(1.6, pos.y + 1.1, -142);
         for (let i = 0; i < 5; i++) {
-          window.setTimeout(() => k.audio.playOneShot('sfx_clasp', { volume: 0.75, rate: 0.7 + (i % 2) * 0.14, maxDuration: 0.3, position: at }), i * 170 + (i > 2 ? 420 : 0));
+          this.later(i * 170 + (i > 2 ? 420 : 0), () =>
+            k.audio.playOneShot('sfx_clasp', { volume: 0.75, rate: 0.7 + (i % 2) * 0.14, maxDuration: 0.3, position: at })
+          );
         }
         k.shake(0.006);
-        window.setTimeout(() => k.voice.line('blue_r1_handle'), 1500);
+        this.later(1500, () => k.voice.line('blue_r1_handle'));
       } else if (a.door === 'L2') {
         k.horror.breath(-0.6, 1);
-        window.setTimeout(() => k.horror.breath(-0.6, 0.9, true), 1900);
-        window.setTimeout(() => k.voice.line('blue_l2_air'), 900);
+        this.later(1900, () => k.horror.breath(-0.6, 0.9, true));
+        this.later(900, () => k.voice.line('blue_l2_air'));
       } else {
         k.horror.childHum(new THREE.Vector3(2.4, pos.y + 0.9, -162), 1.5);
       }
@@ -108,7 +122,7 @@ export class BlueHall {
         break;
       case 'lamp': {
         const z = this.figure.group.position.z + 0.3;
-        const d = z - pos.z;
+        const d = Math.abs(z - pos.z);
         const stutter = this.t < 0.5 ? (Math.sin(this.t * 60) > 0 ? 1 : 0.1) : Math.sin(elapsed * 31) * Math.sin(elapsed * 7) > 0.6 ? 0.3 : 1;
         w.relight(z, stutter);
         if (d < 4.6 || this.t > 16) {

@@ -3,11 +3,19 @@ import { AudioEngine } from './audio';
 import { settingsManager } from './settings';
 
 interface ActiveLine {
+  nonce: number;
   id: string;
   speaker: string;
   text: string;
   ghost: boolean;
   remaining: number;
+  loading: boolean;
+}
+
+export interface RadioCaption {
+  speaker: string;
+  text: string;
+  ghost: boolean;
 }
 
 /**
@@ -19,6 +27,8 @@ export class RadioVoiceEngine {
   private queue: string[] = [];
   private active: ActiveLine | null = null;
   private clipIndex = 0;
+  private nextNonce = 1;
+  private readonly captionOut: RadioCaption = { speaker: '', text: '', ghost: false };
 
   private readonly radioSlices: Array<{ id: 'voice_nasa_1' | 'voice_nasa_2'; offset: number }> = [
     { id: 'voice_nasa_1', offset: 1.4 },
@@ -40,7 +50,6 @@ export class RadioVoiceEngine {
     const list = Array.isArray(id) ? id : [id];
     for (let i = 0; i < list.length; i++) {
       let next: string | undefined = list[i];
-      // Follow ANSWERS chaining on single calls OR on the final item of an array call (fixes green_tunnel_figure_gone!)
       const chain = !Array.isArray(id) || i === list.length - 1;
       while (next) {
         this.queue.push(next);
@@ -62,6 +71,7 @@ export class RadioVoiceEngine {
   public clear(): void {
     this.queue = [];
     this.active = null;
+    this.nextNonce++;
     this.audio.stopActiveRadio();
   }
 
@@ -78,27 +88,38 @@ export class RadioVoiceEngine {
       return;
     }
     const words = entry.text.split(/\s+/).length;
-    const est = Math.max(1.9, Math.min(9, words * 0.34 + 1.0));
-    this.active = { id, speaker: entry.who, text: entry.text, ghost: !!entry.ghost, remaining: est };
-    if (settingsManager.get().radioVoice) void this.playLine(id, est);
+    const est = Math.max(1.9, Math.min(9.5, words * 0.34 + 1.0));
+    const nonce = this.nextNonce++;
+    const voiceEnabled = settingsManager.get().radioVoice;
+    this.active = {
+      nonce,
+      id,
+      speaker: entry.who,
+      text: entry.text,
+      ghost: !!entry.ghost,
+      remaining: est,
+      loading: voiceEnabled,
+    };
+    if (voiceEnabled) void this.playLine(nonce, id, est);
   }
 
-  private async playLine(id: string, est: number): Promise<void> {
+  private async playLine(nonce: number, id: string, est: number): Promise<void> {
     const entry = SCRIPT[id];
     const isControl = entry.who === 'CONTROL' && !entry.ghost;
-    const still = (): boolean => this.active?.id === id;
+    const still = (): boolean => this.active?.nonce === nonce;
     const dur = await this.audio.playUrlRadioVoice(`./audio/voice/lines/${id}.mp3`, {
-      volume: entry.ghost ? 0.82 : isControl ? 0.72 : 0.76,
+      volume: entry.ghost ? 0.84 : isControl ? 0.74 : 0.78,
       urgent: entry.urgent,
       isControl,
       ghost: entry.ghost,
       stillWanted: still,
     });
+    if (!still() || !this.active) return;
+    this.active.loading = false;
     if (dur !== null) {
-      if (this.active && still()) this.active.remaining = dur + (entry.ghost ? 1.1 : 0.45);
+      this.active.remaining = dur + (entry.ghost ? 1.1 : 0.45);
       return;
     }
-    if (!still()) return;
     const slice = this.radioSlices[this.clipIndex % this.radioSlices.length];
     this.clipIndex++;
     await this.audio.playRadioFallback(slice.id, {
@@ -108,10 +129,17 @@ export class RadioVoiceEngine {
     });
   }
 
-  public update(dt: number): { speaker: string; text: string; ghost: boolean } | null {
+  public update(dt: number): RadioCaption | null {
     if (!this.active) return null;
-    this.active.remaining -= dt;
-    if (this.active.remaining <= 0) this.startNext();
-    return this.active ? { speaker: this.active.speaker, text: this.active.text, ghost: this.active.ghost } : null;
+    // Pause countdown while the audio clip is still fetching/decoding (cap safety at 5s in case offline)
+    if (!this.active.loading) {
+      this.active.remaining -= dt;
+      if (this.active.remaining <= 0) this.startNext();
+    }
+    if (!this.active) return null;
+    this.captionOut.speaker = this.active.speaker;
+    this.captionOut.text = this.active.text;
+    this.captionOut.ghost = this.active.ghost;
+    return this.captionOut;
   }
 }

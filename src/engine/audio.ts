@@ -138,14 +138,20 @@ export class AudioEngine {
       return;
     }
     const now = this.ctx.currentTime;
-    this.masterGain.gain.setTargetAtTime(settings.masterVolume, now, 0.04);
-    this.sfxGain.gain.setTargetAtTime(settings.sfxVolume, now, 0.04);
+    const clampVol = (v: number, fallback: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback);
+    const master = clampVol(settings.masterVolume, 0.85);
+    const sfx = clampVol(settings.sfxVolume, 0.9);
+    const amb = clampVol(settings.ambienceVolume, 0.8);
+    const mus = clampVol(settings.musicVolume, 0.7);
+    const vox = clampVol(settings.voiceVolume, 0.9);
+    this.masterGain.gain.setTargetAtTime(master, now, 0.04);
+    this.sfxGain.gain.setTargetAtTime(sfx, now, 0.04);
     // A radio in your ear, not a narrator: it has to sit under the things that want to hurt you
-    this.radioGain?.gain.setTargetAtTime(settings.sfxVolume * 0.62, now, 0.04);
-    this.ambienceGain.gain.setTargetAtTime(settings.ambienceVolume, now, 0.04);
-    this.musicGain.gain.setTargetAtTime(settings.musicVolume, now, 0.04);
+    this.radioGain?.gain.setTargetAtTime(sfx * 0.62, now, 0.04);
+    this.ambienceGain.gain.setTargetAtTime(amb, now, 0.04);
+    this.musicGain.gain.setTargetAtTime(mus, now, 0.04);
     if (this.voiceGain) {
-      this.voiceGain.gain.setTargetAtTime(settings.voiceVolume, now, 0.04);
+      this.voiceGain.gain.setTargetAtTime(vox, now, 0.04);
     }
   }
 
@@ -203,15 +209,20 @@ export class AudioEngine {
       .then((buf) => ctx.decodeAudioData(buf))
       .then((decoded) => {
         this.buffers.set(id, decoded);
+        this.loading.delete(id);
         return decoded;
       })
-      .catch(() => null);
+      .catch(() => {
+        this.loading.delete(id);
+        return null;
+      });
     this.loading.set(id, p);
     return p;
   }
 
-  private radioUrlCache: Map<string, AudioBuffer | null> = new Map();
+  private radioUrlCache: Map<string, AudioBuffer> = new Map();
   private radioUrlLoading: Map<string, Promise<AudioBuffer | null>> = new Map();
+  private loopGen: Map<string, number> = new Map();
   private radioCurve: Float32Array | null = null;
   private sharedNoiseBuf: AudioBuffer | null = null;
   private sharedBrownBuf: AudioBuffer | null = null;
@@ -220,6 +231,8 @@ export class AudioEngine {
   private readonly _lFwd = new THREE.Vector3();
   private readonly _lUp = new THREE.Vector3();
   private readonly _lQuat = new THREE.Quaternion();
+  private readonly _prevLPos = new THREE.Vector3(NaN, NaN, NaN);
+  private readonly _prevLFwd = new THREE.Vector3(NaN, NaN, NaN);
 
   private getSharedNoiseBuffer(): AudioBuffer | null {
     if (!this.ctx) return null;
@@ -279,7 +292,7 @@ export class AudioEngine {
     opts?: { volume?: number; urgent?: boolean; isControl?: boolean; ghost?: boolean; stillWanted?: () => boolean }
   ): Promise<number | null> {
     if (!this.ctx || !this.radioGain) return null;
-    let buffer = this.radioUrlCache.get(url);
+    let buffer: AudioBuffer | null | undefined = this.radioUrlCache.get(url);
     if (buffer === undefined) {
       let pending = this.radioUrlLoading.get(url);
       if (!pending) {
@@ -292,10 +305,11 @@ export class AudioEngine {
           .then((arr) => ctx.decodeAudioData(arr))
           .then((decoded) => {
             this.radioUrlCache.set(url, decoded);
+            this.radioUrlLoading.delete(url);
             return decoded;
           })
           .catch(() => {
-            this.radioUrlCache.set(url, null);
+            this.radioUrlLoading.delete(url);
             return null;
           });
         this.radioUrlLoading.set(url, pending);
@@ -303,7 +317,6 @@ export class AudioEngine {
       buffer = await pending;
     }
     if (!buffer) return null;
-    // The line may have been cut off while its recording was still loading
     if (opts?.stillWanted && !opts.stillWanted()) return null;
     this.playAnalogMissionControlVoice(buffer, opts);
     return opts?.ghost ? buffer.duration / 0.94 : buffer.duration;
@@ -325,9 +338,9 @@ export class AudioEngine {
 
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const dur = buffer.duration;
-    const isControl = opts?.isControl !== false;
     const ghost = !!opts?.ghost;
+    const dur = ghost ? buffer.duration / 0.94 : buffer.duration;
+    const isControl = opts?.isControl !== false;
     const vol = (opts?.volume ?? 0.75) * (opts?.urgent ? 1.1 : 1.0);
 
     // Master radio bus for this transmission
@@ -335,11 +348,47 @@ export class AudioEngine {
     outGain.gain.setValueAtTime(vol, now);
     outGain.connect(this.radioGain);
 
-    // 1. Voice source -> Subtle 1974 Tape Wow/Flutter LFO -> HP -> Mid Peak -> LP -> Carbon-Mic Saturation -> Room Slapback -> outGain
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    // The imitation is the same voice, a little slow, with no radio between you and it
-    if (ghost) src.playbackRate.value = 0.94;
+    if (ghost) {
+      // Uncanny bone-dry mimic: slightly slow, NO carrier tone, NO radio bandpass — right behind your ear!
+      src.playbackRate.value = 0.94;
+      const gHp = ctx.createBiquadFilter();
+      gHp.type = 'highpass';
+      gHp.frequency.value = 90;
+      const gLp = ctx.createBiquadFilter();
+      gLp.type = 'lowpass';
+      gLp.frequency.value = 5600;
+      const gPresence = ctx.createBiquadFilter();
+      gPresence.type = 'peaking';
+      gPresence.frequency.value = 2800;
+      gPresence.gain.value = 3.5;
+      const ghostDrift = ctx.createOscillator();
+      ghostDrift.type = 'sine';
+      ghostDrift.frequency.value = 0.45;
+      const driftAmt = ctx.createGain();
+      driftAmt.gain.value = 14;
+      ghostDrift.connect(driftAmt);
+      driftAmt.connect(src.detune);
+      // Subtle hollow whisper double slightly offset for skin-crawling intimacy
+      const whisperDelay = ctx.createDelay(0.1);
+      whisperDelay.delayTime.value = 0.021;
+      const whisperGain = ctx.createGain();
+      whisperGain.gain.value = 0.22;
+      src.connect(gHp);
+      gHp.connect(gPresence);
+      gPresence.connect(gLp);
+      gLp.connect(outGain);
+      gLp.connect(whisperDelay);
+      whisperDelay.connect(whisperGain);
+      whisperGain.connect(outGain);
+      const t0 = now + 0.03;
+      ghostDrift.start(t0);
+      ghostDrift.stop(t0 + dur + 0.15);
+      src.start(t0);
+      this.activeRadioNodes.push(src, ghostDrift, outGain);
+      return;
+    }
 
     // Subtle analog magnetic tape wow/flutter (breaks clean digital TTS sheen!)
     const wowLfo = ctx.createOscillator();
@@ -352,18 +401,18 @@ export class AudioEngine {
 
     const hp = ctx.createBiquadFilter();
     hp.type = 'highpass';
-    hp.frequency.value = ghost ? 120 : isControl ? 420 : 300;
+    hp.frequency.value = isControl ? 420 : 300;
     hp.Q.value = 1.25;
 
     const peak = ctx.createBiquadFilter();
     peak.type = 'peaking';
     peak.frequency.value = isControl ? 1320 : 1080;
     peak.Q.value = 1.4;
-    peak.gain.value = ghost ? 0 : isControl ? 6.0 : 3.2;
+    peak.gain.value = isControl ? 6.0 : 3.2;
 
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = ghost ? 5200 : isControl ? 2100 : 2650;
+    lp.frequency.value = isControl ? 2100 : 2650;
     lp.Q.value = 1.05;
 
     const shaper = ctx.createWaveShaper();
@@ -424,7 +473,6 @@ export class AudioEngine {
 
     // 3. Subtle recorded static bed under the keyed transmission ONLY
     const staticBuf = this.buffers.get('amb_static');
-    if (ghost) return;
     if (staticBuf) {
       const stSrc = ctx.createBufferSource();
       stSrc.buffer = staticBuf;
@@ -442,10 +490,10 @@ export class AudioEngine {
       stSrc.connect(stBp);
       stBp.connect(stGain);
       stGain.connect(outGain);
-      stSrc.start(now, Math.random() * 5, totalDur + 0.02);
+      const maxStart = Math.max(0, staticBuf.duration - 0.5);
+      stSrc.start(now, Math.random() * Math.min(5, maxStart), totalDur + 0.02);
       this.activeRadioNodes.push(stSrc);
     } else {
-      // Preload static buffer for subsequent calls
       void this.loadBuffer('amb_static');
     }
   }
@@ -455,8 +503,9 @@ export class AudioEngine {
     opts?: { volume?: number; offset?: number; maxDuration?: number; muffled?: boolean }
   ): Promise<void> {
     if (!this.ctx || !this.radioGain) return;
+    this.stopActiveRadio();
     const buffer = await this.loadBuffer(id);
-    if (!buffer) return;
+    if (!buffer || !this.ctx || !this.radioGain) return;
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     const hp = this.ctx.createBiquadFilter();
@@ -467,18 +516,18 @@ export class AudioEngine {
     lp.frequency.value = 1450;
     const gain = this.ctx.createGain();
     const now = this.ctx.currentTime;
-    const dur = opts?.maxDuration ?? 2.2;
+    const dur = Math.max(0.25, opts?.maxDuration ?? 2.2);
     const vol = opts?.volume ?? 0.3;
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(vol, now + 0.08);
-    gain.gain.setValueAtTime(vol, now + dur - 0.14);
+    gain.gain.setValueAtTime(vol, now + Math.max(0.09, dur - 0.14));
     gain.gain.linearRampToValueAtTime(0.0001, now + dur);
     src.connect(hp);
     hp.connect(lp);
     lp.connect(gain);
     gain.connect(this.radioGain);
-    src.start(now, opts?.offset ?? 1.4, dur);
-    this.activeRadioNodes.push(src);
+    src.start(now, Math.min(opts?.offset ?? 1.4, Math.max(0, buffer.duration - dur)), dur);
+    this.activeRadioNodes.push(src, gain);
   }
 
   public async playOneShot(
@@ -526,15 +575,17 @@ export class AudioEngine {
     gain.gain.linearRampToValueAtTime(Math.max(0.0001, vol), now + 0.015);
 
     const dur = opts?.maxDuration ?? Math.max(0.05, buffer.duration / (opts?.rate ?? 1.0));
-    if (opts?.maxDuration !== undefined && dur > 0.12) {
-      gain.gain.setValueAtTime(vol, now + dur - 0.08);
+    if (opts?.maxDuration !== undefined) {
+      const fadeOut = Math.min(0.08, dur * 0.35);
+      gain.gain.setValueAtTime(vol, now + Math.max(0.016, dur - fadeOut));
       gain.gain.linearRampToValueAtTime(0.0001, now + dur);
     }
 
     node.connect(gain);
 
+    let panner: PannerNode | null = null;
     if (opts?.position) {
-      const panner = this.ctx.createPanner();
+      panner = this.ctx.createPanner();
       panner.panningModel = 'equalpower';
       panner.distanceModel = 'inverse';
       panner.refDistance = opts.refDistance ?? 2.4;
@@ -549,6 +600,16 @@ export class AudioEngine {
       gain.connect(this.sfxGain);
     }
 
+    src.onended = () => {
+      try {
+        src.disconnect();
+        gain.disconnect();
+        panner?.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+
     const offset = opts?.offset ?? 0;
     if (opts?.maxDuration !== undefined) {
       src.start(now, offset, opts.maxDuration);
@@ -559,17 +620,15 @@ export class AudioEngine {
 
   private seamlessBeds = new Map<SoundId, AudioBuffer>();
 
-  /**
-   * The long drones are recordings with a slow fade at both ends, so looping them whole drops the room to silence.
-   * Keep the body and fold its last seconds over its first.
-   */
   private seamless(id: SoundId, src: AudioBuffer): AudioBuffer {
     const done = this.seamlessBeds.get(id);
     if (done) return done;
     const sr = src.sampleRate;
-    const from = 14 * sr;
-    const fold = 8 * sr;
-    const len = src.length - 44 * sr - from - fold;
+    const from = Math.floor(Math.min(14, src.duration * 0.1) * sr);
+    const tailTrim = Math.floor(Math.min(44, src.duration * 0.22) * sr);
+    const fold = Math.floor(Math.min(8, src.duration * 0.08) * sr);
+    const len = src.length - tailTrim - from - fold;
+    if (len <= fold) return src;
     const out = this.ctx!.createBuffer(src.numberOfChannels, len, sr);
     for (let c = 0; c < src.numberOfChannels; c++) {
       const a = src.getChannelData(c);
@@ -603,14 +662,16 @@ export class AudioEngine {
       this.setLoopVolume(key, opts.volume, opts.fadeInSec ?? 0.6);
       return;
     }
+    const gen = (this.loopGen.get(key) ?? 0) + 1;
+    this.loopGen.set(key, gen);
     let buffer = await this.loadBuffer(id);
-    if (!buffer || !this.ctx || this.loops.has(key)) return;
+    // Abort if stopLoop/stopAllLoops or a newer startLoop superseded this async load
+    if (!buffer || !this.ctx || this.loops.has(key) || this.loopGen.get(key) !== gen) return;
     if (buffer.duration > 120) buffer = this.seamless(id, buffer);
 
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = true;
-    // Trim tiny silence/seam at very start/end of ogg files to avoid loop pops
     if (buffer.duration > 3.0 && buffer.duration < 120) {
       src.loopStart = 0.2;
       src.loopEnd = buffer.duration - 0.25;
@@ -662,15 +723,41 @@ export class AudioEngine {
     loop.gain.gain.setTargetAtTime(Math.max(0.0001, volume), this.ctx.currentTime, Math.max(0.03, rampSec / 3));
   }
 
+  public setLoopPosition(key: string, pos: THREE.Vector3): void {
+    const loop = this.loops.get(key);
+    if (!loop?.panner || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    loop.panner.positionX.setValueAtTime(pos.x, t);
+    loop.panner.positionY.setValueAtTime(pos.y, t);
+    loop.panner.positionZ.setValueAtTime(pos.z, t);
+  }
+
   public stopLoop(key: string, fadeOutSec = 0.45): void {
+    // Bump generation so any in-flight startLoop for this key aborts cleanly
+    this.loopGen.set(key, (this.loopGen.get(key) ?? 0) + 1);
     const loop = this.loops.get(key);
     if (!loop || !this.ctx) return;
     this.loops.delete(key);
     const now = this.ctx.currentTime;
     try {
-      loop.gain.gain.cancelScheduledValues(now);
-      loop.gain.gain.setValueAtTime(Math.max(0.0001, loop.gain.gain.value), now);
-      loop.gain.gain.linearRampToValueAtTime(0.0001, now + fadeOutSec);
+      const gParam = loop.gain.gain as AudioParam & { cancelAndHoldAtTime?: (t: number) => void };
+      if (typeof gParam.cancelAndHoldAtTime === 'function') {
+        gParam.cancelAndHoldAtTime(now);
+      } else {
+        gParam.cancelScheduledValues(now);
+        gParam.setValueAtTime(Math.max(0.0001, gParam.value), now);
+      }
+      gParam.linearRampToValueAtTime(0.0001, now + fadeOutSec);
+      loop.source.onended = () => {
+        try {
+          loop.source.disconnect();
+          loop.filter?.disconnect();
+          loop.gain.disconnect();
+          loop.panner?.disconnect();
+        } catch {
+          // ignore
+        }
+      };
       loop.source.stop(now + fadeOutSec + 0.05);
     } catch {
       // ignore
@@ -678,6 +765,9 @@ export class AudioEngine {
   }
 
   public stopAllLoops(fadeOutSec = 0.4): void {
+    for (const key of Array.from(this.loopGen.keys())) {
+      this.loopGen.set(key, (this.loopGen.get(key) ?? 0) + 1);
+    }
     for (const key of Array.from(this.loops.keys())) {
       this.stopLoop(key, fadeOutSec);
     }
@@ -761,11 +851,29 @@ export class AudioEngine {
     osc.stop(now + 0.045);
   }
 
+  /** Helper: route a node to sfxGain either directly or via a 3D PannerNode with air-absorption lowpass. */
+  private spatializeSfx(position?: THREE.Vector3, refDist = 5.0, maxDist = 90.0): AudioNode {
+    if (!this.ctx || !this.sfxGain) throw new Error('Audio not initialized');
+    if (!position) return this.sfxGain;
+    const p = this.ctx.createPanner();
+    p.panningModel = 'equalpower';
+    p.distanceModel = 'inverse';
+    p.refDistance = refDist;
+    p.maxDistance = maxDist;
+    p.rolloffFactor = 1.05;
+    p.positionX.value = position.x;
+    p.positionY.value = position.y;
+    p.positionZ.value = position.z;
+    p.connect(this.sfxGain);
+    return p;
+  }
+
   /** Deep analog horror sub-bass impact drop (Door 7, hand yank, Unclean lurch) */
-  public playSubDrop(intensity = 0.8, durationSec = 1.35): void {
+  public playSubDrop(intensity = 0.8, durationSec = 1.35, position?: THREE.Vector3): void {
     if (!this.ctx || !this.sfxGain) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
+    const dest = this.spatializeSfx(position, 6, 80);
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(86, now);
@@ -782,29 +890,31 @@ export class AudioEngine {
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(Math.min(0.95, intensity * 0.72), now + 0.03);
+    g.gain.linearRampToValueAtTime(Math.min(0.85, intensity * 0.66), now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
 
     osc.connect(lp);
     osc2.connect(lp);
     lp.connect(g);
-    g.connect(this.sfxGain);
+    g.connect(dest);
     osc.start(now);
     osc2.start(now);
     osc.stop(now + durationSec + 0.05);
     osc2.stop(now + durationSec + 0.05);
   }
 
-  /** Heavy, sickening scraping/dragging sound (reuses shared brown noise buffer — zero allocation!). */
-  public playWetDrag(volume = 0.55, durationSec = 1.1): void {
+  /** Heavy, sickening scraping/dragging sound (loops shared brown noise so 2.4s cues never truncate!). */
+  public playWetDrag(volume = 0.55, durationSec = 1.1, position?: THREE.Vector3): void {
     if (!this.ctx || !this.sfxGain) return;
     const buf = this.getSharedBrownBuffer();
     if (!buf) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const dur = Math.min(durationSec, 1.35);
+    const dur = Math.max(0.2, durationSec);
+    const dest = this.spatializeSfx(position, 4, 70);
     const src = ctx.createBufferSource();
     src.buffer = buf;
+    src.loop = true;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.setValueAtTime(240, now);
@@ -816,8 +926,9 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(bp);
     bp.connect(g);
-    g.connect(this.sfxGain);
-    src.start(now, Math.random() * 0.04, dur);
+    g.connect(dest);
+    src.start(now, Math.random() * 0.2);
+    src.stop(now + dur + 0.04);
   }
 
   /** Eerie 1950s 'Faithful OS' retro two-tone standby bell chime */
@@ -950,56 +1061,55 @@ export class AudioEngine {
     osc.stop(now + 1.55);
   }
 
-  /** C4 breaching charge detonation on Floor 74's key-coded security door */
-  public playC4Detonation(): void {
+  /** C4 breaching charge detonation on Floor 74's key-coded security door (zero buffer allocation!). */
+  public playC4Detonation(position?: THREE.Vector3): void {
     if (!this.ctx || !this.sfxGain) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
+    const dest = this.spatializeSfx(position, 6, 80);
 
-    const len = Math.floor(ctx.sampleRate * 1.65);
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const t = i / ctx.sampleRate;
-      const env = Math.exp(-t * 6.5) + 0.35 * Math.exp(-t * 2.1);
-      ch[i] = (Math.random() * 2 - 1) * env;
+    const buf = this.getSharedNoiseBuffer();
+    if (buf) {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(2200, now);
+      lp.frequency.exponentialRampToValueAtTime(160, now + 1.45);
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.getRadioDistortionCurve() as Float32Array<ArrayBuffer>;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.92, now);
+      g.gain.exponentialRampToValueAtTime(0.24, now + 0.25);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
+      src.connect(lp);
+      lp.connect(shaper);
+      shaper.connect(g);
+      g.connect(dest);
+      src.start(now, Math.random() * 0.3);
+      src.stop(now + 1.65);
     }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(2200, now);
-    lp.frequency.exponentialRampToValueAtTime(180, now + 1.4);
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = this.getRadioDistortionCurve() as Float32Array<ArrayBuffer>;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.95, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
-    src.connect(lp);
-    lp.connect(shaper);
-    shaper.connect(g);
-    g.connect(this.sfxGain);
-    src.start(now);
 
-    // Chest-rattling shockwave boom
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(128, now);
     osc.frequency.exponentialRampToValueAtTime(24, now + 0.65);
     const og = ctx.createGain();
-    og.gain.setValueAtTime(0.92, now);
+    og.gain.setValueAtTime(0.88, now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
     osc.connect(og);
-    og.connect(this.sfxGain);
+    og.connect(dest);
     osc.start(now);
     osc.stop(now + 0.75);
   }
 
-  /** Terrifying skyward resonant bellow emitted by the colossal expressway Torso Unclean */
-  public playUncleanBellow(durationSec = 3.8): void {
+  /** Terrifying skyward resonant bellow emitted by the colossal Unclean (supports 3D position!). */
+  public playUncleanBellow(durationSec = 3.8, position?: THREE.Vector3): void {
     if (!this.ctx || !this.sfxGain) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
+    const dest = this.spatializeSfx(position, 14, 180);
 
     const osc1 = ctx.createOscillator();
     osc1.type = 'sawtooth';
@@ -1026,15 +1136,15 @@ export class AudioEngine {
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.76, now + 0.35);
-    g.gain.setValueAtTime(0.68, now + durationSec * 0.62);
+    g.gain.linearRampToValueAtTime(0.66, now + 0.35);
+    g.gain.setValueAtTime(0.60, now + durationSec * 0.62);
     g.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
 
     osc1.connect(formant);
     osc2.connect(formant);
     formant.connect(shaper);
     shaper.connect(g);
-    g.connect(this.sfxGain);
+    g.connect(dest);
     osc1.start(now);
     osc2.start(now);
     osc1.stop(now + durationSec + 0.1);
@@ -1043,15 +1153,19 @@ export class AudioEngine {
 
   public updateListener(camera: THREE.Camera): void {
     if (!this.ctx) return;
-    camera.updateMatrixWorld();
-    const listener = this.ctx.listener;
     const pos = this._lPos;
     const fwd = this._lFwd;
     const up = this._lUp;
     camera.getWorldPosition(pos);
     camera.getWorldDirection(fwd);
+    if (pos.distanceToSquared(this._prevLPos) < 1e-6 && fwd.distanceToSquared(this._prevLFwd) < 1e-6) {
+      return;
+    }
+    this._prevLPos.copy(pos);
+    this._prevLFwd.copy(fwd);
     camera.getWorldQuaternion(this._lQuat);
     up.set(0, 1, 0).applyQuaternion(this._lQuat);
+    const listener = this.ctx.listener;
     const t = this.ctx.currentTime;
     if (listener.positionX) {
       listener.positionX.setValueAtTime(pos.x, t);

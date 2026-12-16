@@ -13,6 +13,8 @@ export class Figure {
   /** Lifts the right arm, 0..1: a hand on the glass, or a rifle coming up. */
   public reach = 0;
   public frozen = false;
+  private headRest = new THREE.Euler();
+  private armRRestX = 0;
   private mixer: THREE.AnimationMixer | null = null;
   private clips = new Map<string, THREE.AnimationAction>();
   private playing = '';
@@ -20,8 +22,14 @@ export class Figure {
   constructor(path: './models/player.glb' | './models/violet_escort.glb', opts: { hide?: string[]; glow?: number } = {}) {
     void loadGLBWithAnimations(path, true).then(({ scene, animations }) => {
       scene.traverse((o) => {
-        if (o.name === 'Head') this.head = o;
-        if (o.name === 'UpperArmR') this.armR = o;
+        if (o.name === 'Head') {
+          this.head = o;
+          this.headRest.copy(o.rotation);
+        }
+        if (o.name === 'UpperArmR') {
+          this.armR = o;
+          this.armRRestX = o.rotation.x;
+        }
         if (o.name === 'UpperArmL') this.armL = o;
         if (o.name === 'ForeArmR') this.foreR = o;
         const m = o as THREE.Mesh;
@@ -69,7 +77,13 @@ export class Figure {
   }
 
   public update(dt: number): void {
-    if (!this.frozen) this.mixer?.update(dt);
+    if (!this.frozen) {
+      this.mixer?.update(dt);
+    } else {
+      // Reset to captured rest pose before applying additive overrides so frozen figures never spin like propellers!
+      if (this.head) this.head.rotation.copy(this.headRest);
+      if (this.armR) this.armR.rotation.x = this.armRRestX;
+    }
     if (this.head) {
       this.head.rotation.x += this.headTurn.x;
       this.head.rotation.y += this.headTurn.y;

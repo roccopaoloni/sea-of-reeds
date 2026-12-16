@@ -344,17 +344,17 @@ def build_strange_revolver(col, mats):
     root = bpy.data.objects.new("StrangeRevolver_Root", None)
     col.objects.link(root)
 
-    # Frame & elongated ribbed barrel (pointing along -Y in Blender -> -Z in glTF)
+    # Frame & elongated ribbed barrel (pointing along +Y in Blender -> -Z forward in glTF!)
     frame = add_box("SR_Frame", (0.032, 0.11, 0.055), loc=(0, 0.0, 0.02), mat=mats["gunmetal"], col=col)
-    barrel = add_box("SR_Barrel", (0.024, 0.20, 0.034), loc=(0, -0.14, 0.034), mat=mats["gunmetal"], col=col)
-    underlug = add_box("SR_Underlug", (0.018, 0.17, 0.016), loc=(0, -0.125, 0.012), mat=mats["gunmetal"], col=col)
-    sight = add_box("SR_Sight", (0.008, 0.022, 0.014), loc=(0, -0.225, 0.055), mat=mats["amber_rune"], col=col)
-    hammer = add_box("SR_Hammer", (0.012, 0.026, 0.024), loc=(0, 0.055, 0.052), rot=(0.42, 0, 0), mat=mats["brass_grip"], col=col)
-    guard = add_torus_ring("SR_TriggerGuard", major_r=0.022, minor_r=0.004, major_segs=10, minor_segs=6, loc=(0, 0.018, -0.018), rot=(0, math.pi / 2, 0), mat=mats["gunmetal"], col=col)
-    grip = add_box("SR_Grip", (0.030, 0.044, 0.105), loc=(0, 0.068, -0.036), rot=(-0.36, 0, 0), mat=mats["brass_grip"], col=col)
+    barrel = add_box("SR_Barrel", (0.024, 0.21, 0.034), loc=(0, 0.145, 0.034), mat=mats["gunmetal"], col=col)
+    underlug = add_box("SR_Underlug", (0.018, 0.175, 0.016), loc=(0, 0.125, 0.012), mat=mats["gunmetal"], col=col)
+    sight = add_box("SR_Sight", (0.008, 0.022, 0.014), loc=(0, 0.235, 0.055), mat=mats["amber_rune"], col=col)
+    hammer = add_box("SR_Hammer", (0.012, 0.026, 0.024), loc=(0, -0.055, 0.052), rot=(-0.42, 0, 0), mat=mats["brass_grip"], col=col)
+    guard = add_torus_ring("SR_TriggerGuard", major_r=0.022, minor_r=0.004, major_segs=10, minor_segs=6, loc=(0, -0.018, -0.018), rot=(0, math.pi / 2, 0), mat=mats["gunmetal"], col=col)
+    grip = add_box("SR_Grip", (0.030, 0.044, 0.105), loc=(0, -0.068, -0.036), rot=(0.36, 0, 0), mat=mats["brass_grip"], col=col)
 
-    # Heavy fluted 6-chamber cylinder
-    cyl = add_cyl("SR_Cylinder", 0.025, 0.025, 0.062, segs=12, loc=(0, -0.008, 0.024), rot=(math.pi / 2, 0, 0), mat=mats["gunmetal"], col=col)
+    # Heavy fluted 6-chamber cylinder (magnetic rail revolver from Yellow Safe -54)
+    cyl = add_cyl("SR_Cylinder", 0.025, 0.025, 0.062, segs=12, loc=(0, 0.008, 0.024), rot=(math.pi / 2, 0, 0), mat=mats["gunmetal"], col=col)
     parts = [frame, barrel, underlug, sight, hammer, guard, grip, cyl]
 
     # 6 recessed glowing amber-salt chamber runes around cylinder
@@ -362,7 +362,7 @@ def build_strange_revolver(col, mats):
         a = (i / 6.0) * math.tau
         rx = math.cos(a) * 0.0255
         rz = 0.024 + math.sin(a) * 0.0255
-        rune = add_box(f"SR_Rune_{i}", (0.005, 0.032, 0.005), loc=(rx, -0.008, rz), mat=mats["amber_rune"], col=col)
+        rune = add_box(f"SR_Rune_{i}", (0.005, 0.032, 0.005), loc=(rx, 0.008, rz), mat=mats["amber_rune"], col=col)
         parts.append(rune)
 
     for p in parts:

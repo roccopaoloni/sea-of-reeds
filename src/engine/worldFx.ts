@@ -8,7 +8,7 @@ export const worldFx = {
   uLampPos: { value: new THREE.Vector3(0, -9999, 0) },
   uLampDir: { value: new THREE.Vector3(0, 0, -1) },
   uLamp: { value: 0 },
-  /** x, z, radius, strength. Slot 0 is the player. Slot 1 is not. */
+  /** x, z, radius, strength. Slot 0 is the player. Slots 1..3 are entities. */
   uPushers: {
     value: [
       new THREE.Vector4(0, 0, 0.9, 1),
@@ -35,4 +35,11 @@ export function updateWorldFx(camera: THREE.Camera, lamp: number): void {
 
 export function setPusher(slot: 1 | 2 | 3, x: number, z: number, radius: number, strength: number): void {
   worldFx.uPushers.value[slot].set(x, z, radius, strength);
+}
+
+/** Clear entity reed pushers on world transitions so invisible phantoms never bend reeds across worlds. */
+export function resetPushers(): void {
+  worldFx.uPushers.value[1].set(0, 0, 0, 0);
+  worldFx.uPushers.value[2].set(0, 0, 0, 0);
+  worldFx.uPushers.value[3].set(0, 0, 0, 0);
 }

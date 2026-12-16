@@ -30,7 +30,7 @@ export class WatcherCrowd {
   public readonly material: THREE.ShaderMaterial;
   /** How fast bodies turn to face the target. 0 pins them. */
   public turnRate = 0.065;
-  /** How far heads run ahead of bodies toward the target. 0 keeps them on their work. */
+  /** How far heads run ahead of bodies toward the target. >1 allows 180deg owl-neck turns (Hub Stage 4!). */
   public headLead = 1;
   private sets: Array<{ kind: WatcherKind; index: number[]; meshes: Record<Part, THREE.InstancedMesh>; off: Record<Part, THREE.Vector3> }> = [];
   private dummy = new THREE.Object3D();
@@ -70,7 +70,7 @@ export class WatcherCrowd {
     });
   }
 
-  /** Turn every head (and, slower, every body) toward `target`. */
+  /** Turn every head (and, slower, every body) toward `target` with subtle uncanny sway. */
   public update(target: THREE.Vector3, elapsed: number, snap = false): void {
     this.material.uniforms.uTime.value = elapsed;
     const d = this.dummy;
@@ -94,10 +94,13 @@ export class WatcherCrowd {
         };
         const dist = Math.max(1.2, Math.hypot(target.x - f.x, target.z - f.z));
         const pitch = THREE.MathUtils.clamp(Math.atan2(target.y - (f.y + s.off.head.y * f.scale), dist), -0.5, 0.75);
-        const lead = THREE.MathUtils.clamp(diff * 0.7, -0.8, 0.8) * this.headLead;
-        place('body', 0, 0, 0);
-        place('armL', 0, 0, 0);
-        place('armR', 0, 0, 0);
+        // When headLead > 1 (e.g. Hub Stage 4 owl-neck turn), allow full 180deg head twist!
+        const maxTwist = this.headLead > 1.0 ? Math.PI : 0.9;
+        const lead = THREE.MathUtils.clamp(diff * (this.headLead > 1.0 ? 1.0 : 0.75) * Math.min(1.0, this.headLead), -maxTwist, maxTwist);
+        const breathSway = Math.sin(elapsed * 0.9 + i * 1.7) * 0.025;
+        place('body', breathSway * 0.4, 0, 0);
+        place('armL', breathSway, 0, -0.02 - breathSway * 0.5);
+        place('armR', -breathSway, 0, 0.02 + breathSway * 0.5);
         place('head', -pitch, lead, f.roll + computeUncannyTwitch(elapsed, i + 3));
       }
       for (const p of PARTS) s.meshes[p].instanceMatrix.needsUpdate = true;
@@ -110,6 +113,7 @@ export class SoloWatcher {
   public readonly group = new THREE.Group();
   public rig: WatcherRig | null = null;
   public readonly material: THREE.ShaderMaterial;
+  private baseTilt = 0.12;
 
   constructor(public readonly kind: WatcherKind = 'man', exposure = 0.42) {
     this.material = createNightmareWatcherMaterial({ farFadeStart: 60, farFadeEnd: 160 });
@@ -122,17 +126,20 @@ export class SoloWatcher {
 
   /** Face `target` at once; the head leans in a little further than it should. */
   public face(target: THREE.Vector3, tilt = 0.12): void {
+    this.baseTilt = tilt;
     const p = this.group.position;
     this.group.rotation.y = Math.atan2(target.x - p.x, target.z - p.z);
     if (this.rig) {
       const headY = p.y + 1.7 * this.group.scale.y;
       const dist = Math.max(0.6, Math.hypot(target.x - p.x, target.z - p.z));
-      // The GLB is wrapped by a half turn, so looking up is a negative local pitch there
       this.rig.head.rotation.set(THREE.MathUtils.clamp(Math.atan2(target.y - headY, dist), -0.6, 0.6), 0, tilt);
     }
   }
 
   public update(elapsed: number): void {
     this.material.uniforms.uTime.value = elapsed;
+    if (this.rig) {
+      this.rig.head.rotation.z = this.baseTilt + computeUncannyTwitch(elapsed, 7);
+    }
   }
 }

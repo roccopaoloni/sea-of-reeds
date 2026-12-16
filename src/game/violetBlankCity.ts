@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BoxCollider, makeBoxFromCenter } from './collision';
+import { BoxCollider, makeBoxFromCenter, moveWithHorizontalCollisions } from './collision';
 import { HollowMilitia, OverwatcherEye, SeepMass, TearsHusk } from './canonMonsters';
 import { Interactable } from './interactable';
 import { slab, speckle, surface, swatch } from './level';
@@ -727,13 +727,19 @@ export class VioletBlankCity {
       if (this.flatHusk.stagger <= 0 && !opts.climaxActive) {
         // Husk stalks aggressively down the blank hallway, stopping once player escapes back to main avenue (X > -17.0)
         if (playerPos.x < -17.0 && playerPos.z > -2.0 && playerPos.z < 5.0) {
-          // Canon Herval Diary "molecules detach and reattach" quantum blink-lunge!
-          if (this.flatHusk.tryQuantumBlink(playerPos, { minX: -39.0, maxX: -17.5, minZ: -0.35, maxZ: 3.35 })) {
+          // Canon Herval Diary "molecules detach and reattach" quantum blink-lunge (collider-safe!)
+          if (this.flatHusk.tryQuantumBlink(playerPos, { minX: -39.0, maxX: -17.5, minZ: -0.35, maxZ: 3.35 }, this.colliders)) {
             this.cb.onHuskBlink?.(hp.clone());
           }
           const speed = dist < 4.8 ? 3.65 : 2.95;
-          hp.x += (dx / Math.max(0.1, dist)) * speed * dt;
-          hp.z += (dz / Math.max(0.1, dist)) * speed * dt;
+          moveWithHorizontalCollisions(
+            hp,
+            (dx / Math.max(0.1, dist)) * speed * dt,
+            (dz / Math.max(0.1, dist)) * speed * dt,
+            0.35,
+            1.85,
+            this.colliders
+          );
           hp.z = THREE.MathUtils.clamp(hp.z, -0.35, 3.35);
           this.flatHusk.stride += dt * speed * 2.8;
           this.flatHusk.group.rotation.y = Math.atan2(dx, dz);
@@ -769,6 +775,7 @@ export class VioletBlankCity {
         camera,
         eyeAlert: inEastAlley ? eyeAlert : 0,
         maxChaseDist: inEastAlley ? 22.0 : 0,
+        colliders: this.colliders,
       });
       // Clamp Militia inside the East Civic Alley so it never clips into street buildings
       this.alleyMilitia.group.position.x = THREE.MathUtils.clamp(this.alleyMilitia.group.position.x, 17.5, 37.8);

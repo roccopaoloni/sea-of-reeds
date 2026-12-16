@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AudioEngine, SoundId } from './audio';
+import { settingsManager } from './settings';
 
 export type AcousticSpace = 'plains' | 'shaft' | 'concrete' | 'house' | 'tower' | 'chamber' | 'throat' | 'annex' | 'dead';
 
@@ -47,9 +48,16 @@ export class HorrorAudio {
   private bedLow!: GainNode;
   private bedHigh!: GainNode;
   private bedAir!: GainNode;
+  private bedStatic!: GainNode;
+  private staticFilter!: BiquadFilterNode;
   private airFilter!: BiquadFilterNode;
   private duckUntil = 0;
   private noise!: AudioBuffer;
+  private stingerCurve: Float32Array | null = null;
+  private lastBedLow = -1;
+  private lastBedHigh = -1;
+  private lastBedAir = -1;
+  private lastBedStatic = -1;
 
   constructor(private audio: AudioEngine) {}
 
@@ -148,6 +156,29 @@ export class HorrorAudio {
     ns.start();
     bl.start();
 
+    // Bed 4: Silent Hill / Signalis diegetic 1974 tether-radio proximity static!
+    this.bedStatic = ctx.createGain();
+    this.bedStatic.gain.value = 0;
+    const stSrc = ctx.createBufferSource();
+    stSrc.buffer = this.noise;
+    stSrc.loop = true;
+    this.staticFilter = ctx.createBiquadFilter();
+    this.staticFilter.type = 'bandpass';
+    this.staticFilter.frequency.value = 1850;
+    this.staticFilter.Q.value = 2.8;
+    const stTone = ctx.createOscillator();
+    stTone.type = 'sine';
+    stTone.frequency.value = 1085;
+    const stToneGain = ctx.createGain();
+    stToneGain.gain.value = 0.09;
+    stSrc.connect(this.staticFilter);
+    this.staticFilter.connect(this.bedStatic);
+    stTone.connect(stToneGain);
+    stToneGain.connect(this.bedStatic);
+    this.bedStatic.connect(master);
+    stSrc.start();
+    stTone.start();
+
     this.applySpace(this.pendingSpace);
     return true;
   }
@@ -190,13 +221,32 @@ export class HorrorAudio {
     const ctx = this.audio.getContext()!;
     const sfx = this.audio.getSfxBus()!;
     const now = ctx.currentTime;
+
+    // In Potato Mode or 'dead' space, disconnect heavy stereo FFT convolvers completely!
+    if (settingsManager.get().potatoMode || id === 'dead') {
+      this.wetA.gain.setTargetAtTime(0, now, 0.2);
+      this.wetB.gain.setTargetAtTime(0, now, 0.2);
+      try {
+        if (this.convAConnected) {
+          sfx.disconnect(this.convA);
+          this.convAConnected = false;
+        }
+        if (this.convBConnected) {
+          sfx.disconnect(this.convB);
+          this.convBConnected = false;
+        }
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     this.useA = !this.useA;
     const inc = this.useA ? this.convA : this.convB;
     const out = this.useA ? this.convB : this.convA;
     const incW = this.useA ? this.wetA : this.wetB;
     const outW = this.useA ? this.wetB : this.wetA;
 
-    // Connect ONLY the incoming convolver (and disconnect the inactive one after fadeout to cut FFT CPU in half!)
     if (this.useA && !this.convAConnected) {
       sfx.connect(this.convA);
       this.convAConnected = true;
@@ -234,27 +284,47 @@ export class HorrorAudio {
     this.audio.duckAmbience(sec);
   }
 
-  public update(dread: number, breathing: number): void {
+  public update(dread: number, breathing: number, proximityStatic = 0): void {
     if (!this.init()) return;
     const ctx = this.audio.getContext()!;
     const now = ctx.currentTime;
     const ducked = now < this.duckUntil ? 0 : 1;
     const d = THREE.MathUtils.clamp(dread, 0, 1);
-    this.bedLow.gain.setTargetAtTime(ducked * (0.02 + d * d * 0.5), now, 0.5);
-    this.bedHigh.gain.setTargetAtTime(ducked * Math.max(0, d - 0.3) * 0.16, now, 1.2);
-    this.bedAir.gain.setTargetAtTime(ducked * breathing * 0.5, now, 0.5);
+    const prox = THREE.MathUtils.clamp(proximityStatic, 0, 1);
+    const lowTarget = ducked * (0.015 + d * d * 0.5);
+    const highTarget = ducked * Math.max(0, d - 0.3) * 0.16;
+    const airTarget = ducked * breathing * 0.5;
+    // Diegetic radio static cracks and swells as anomalies/entities draw close — snaps silent during holdBreath!
+    const staticTarget = ducked * (prox * prox * 0.15 + Math.max(0, d - 0.55) * 0.045);
+
+    if (Math.abs(lowTarget - this.lastBedLow) > 0.002) {
+      this.lastBedLow = lowTarget;
+      this.bedLow.gain.setTargetAtTime(lowTarget, now, 0.5);
+    }
+    if (Math.abs(highTarget - this.lastBedHigh) > 0.002) {
+      this.lastBedHigh = highTarget;
+      this.bedHigh.gain.setTargetAtTime(highTarget, now, 1.2);
+    }
+    if (Math.abs(airTarget - this.lastBedAir) > 0.002) {
+      this.lastBedAir = airTarget;
+      this.bedAir.gain.setTargetAtTime(airTarget, now, 0.5);
+    }
+    if (Math.abs(staticTarget - this.lastBedStatic) > 0.0015) {
+      this.lastBedStatic = staticTarget;
+      this.bedStatic.gain.setTargetAtTime(staticTarget, now, 0.12);
+      this.staticFilter.frequency.setTargetAtTime(1400 + prox * 1700, now, 0.15);
+    }
   }
 
-  private out(gain: number, pos?: THREE.Vector3, pan = 0, intimate = false): GainNode | null {
+  private out(gain: number, pos?: THREE.Vector3, pan = 0, intimate = false, dry = false): GainNode | null {
     if (!this.init()) return null;
     const ctx = this.audio.getContext()!;
-    const sfx = this.audio.getSfxBus()!;
+    const bus = dry ? this.audio.getMasterBus()! : this.audio.getSfxBus()!;
     const g = ctx.createGain();
     g.gain.value = gain;
     if (pos) {
       const p = ctx.createPanner();
-      // Reserve heavy HRTF binaural processing for intimate close-range scares; use equalpower for distant cues
-      p.panningModel = intimate ? 'HRTF' : 'equalpower';
+      p.panningModel = intimate && !settingsManager.get().potatoMode ? 'HRTF' : 'equalpower';
       p.distanceModel = 'inverse';
       p.refDistance = 2;
       p.rolloffFactor = 1.1;
@@ -262,22 +332,31 @@ export class HorrorAudio {
       p.positionY.value = pos.y;
       p.positionZ.value = pos.z;
       g.connect(p);
-      p.connect(sfx);
+      p.connect(bus);
     } else if (pan !== 0) {
       const p = ctx.createStereoPanner();
       p.pan.value = pan;
       g.connect(p);
-      p.connect(sfx);
+      p.connect(bus);
     } else {
-      g.connect(sfx);
+      g.connect(bus);
     }
     return g;
+  }
+
+  private getStingerCurve(): Float32Array {
+    if (this.stingerCurve) return this.stingerCurve;
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) curve[i] = Math.tanh(((i / 128) - 1) * 4);
+    this.stingerCurve = curve;
+    return curve;
   }
 
   private noiseBurst(dest: AudioNode, t: number, dur: number, amp: number, type: BiquadFilterType, f0: number, f1: number, q = 0.8): void {
     const ctx = this.audio.getContext()!;
     const s = ctx.createBufferSource();
     s.buffer = this.noise;
+    s.loop = true; // Prevents EOF hard-cutoff clicks on >1s bursts!
     const f = ctx.createBiquadFilter();
     f.type = type;
     f.Q.value = q;
@@ -290,6 +369,15 @@ export class HorrorAudio {
     s.connect(f);
     f.connect(g);
     g.connect(dest);
+    s.onended = () => {
+      try {
+        s.disconnect();
+        f.disconnect();
+        g.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     s.start(t, Math.random() * 3);
     s.stop(t + dur + 0.05);
   }
@@ -301,9 +389,7 @@ export class HorrorAudio {
     const ctx = this.audio.getContext()!;
     const now = ctx.currentTime;
     const sh = ctx.createWaveShaper();
-    const curve = new Float32Array(256);
-    for (let i = 0; i < 256; i++) curve[i] = Math.tanh(((i / 128) - 1) * 4);
-    sh.curve = curve;
+    sh.curve = this.getStingerCurve() as Float32Array<ArrayBuffer>;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.setValueAtTime(2600, now);
@@ -350,16 +436,16 @@ export class HorrorAudio {
     }
   }
 
-  /** One breath, at your ear. pan -1..1. */
+  /** One breath, bone-dry at your ear (bypasses room reverb for claustrophobic intimacy!). pan -1..1. */
   public breath(pan: number, power = 1, inhale = false): void {
-    const o = this.out(0.9 * power, undefined, pan);
+    const o = this.out(0.82 * power, undefined, pan, false, true);
     if (!o) return;
     const t = this.audio.getContext()!.currentTime;
     if (inhale) {
-      this.noiseBurst(o, t, 0.95, 0.22, 'bandpass', 700, 1900, 1.8);
+      this.noiseBurst(o, t, 0.95, 0.24, 'bandpass', 700, 1900, 1.8);
     } else {
-      this.noiseBurst(o, t, 1.35, 0.34, 'bandpass', 1250, 380, 1.6);
-      this.noiseBurst(o, t + 0.05, 1.1, 0.12, 'bandpass', 2900, 1400, 2.4);
+      this.noiseBurst(o, t, 1.35, 0.36, 'bandpass', 1250, 380, 1.6);
+      this.noiseBurst(o, t + 0.05, 1.1, 0.14, 'bandpass', 2900, 1400, 2.4);
     }
   }
 
@@ -393,7 +479,7 @@ export class HorrorAudio {
     let t = ctx.currentTime + 0.05;
     notes.forEach((n, i) => {
       const f = 392 * Math.pow(2, n / 12) * (0.985 + Math.random() * 0.02);
-      for (const [mul, amp] of [[1, 0.5], [2, 0.1], [3, 0.05]] as const) {
+      for (const [mul, amp] of [[1, 0.5], [2, 0.11]] as const) {
         const osc = ctx.createOscillator();
         osc.type = mul === 1 ? 'triangle' : 'sine';
         osc.frequency.setValueAtTime(f * mul * 0.97, t);
@@ -690,9 +776,7 @@ export class HorrorAudio {
     const ctx = this.audio.getContext()!;
     const t = ctx.currentTime;
     const sh = ctx.createWaveShaper();
-    const curve = new Float32Array(256);
-    for (let i = 0; i < 256; i++) curve[i] = Math.tanh(((i / 128) - 1) * 5.2);
-    sh.curve = curve;
+    sh.curve = this.getStingerCurve() as Float32Array<ArrayBuffer>;
     sh.connect(o);
 
     for (const [f0, f1, f2] of [
@@ -992,9 +1076,9 @@ export class HorrorAudio {
     sub.stop(t + sec + 0.4);
   }
 
-  /** Brief traumatic high-frequency ear-ringing tinnitus (indoor gunshots / extreme dread). */
+  /** Brief traumatic high-frequency ear-ringing tinnitus (bone-dry inside your skull!). */
   public earRing(intensity = 0.65, dur = 2.6): void {
-    const o = this.out(0.075 * intensity);
+    const o = this.out(0.068 * intensity, undefined, 0, false, true);
     if (!o) return;
     const ctx = this.audio.getContext()!;
     const t = ctx.currentTime;
@@ -1091,21 +1175,21 @@ export class HorrorAudio {
     this.noiseBurst(o, t, dur * 0.85, 0.55, 'bandpass', 1200, 380, 1.5);
   }
 
-  /** Yellow Test Elevator: 8 invisible spatial HRTF breaths shifting around the player in pitch darkness. */
+  /** Yellow Test Elevator: spatial unseen breaths shifting around you in pitch darkness (4 balanced panners). */
   public elevatorCrowdBreath(center: THREE.Vector3, duration = 9.0): void {
     const ctx = this.audio.getContext();
     if (!ctx || !this.init()) return;
-    const count = 7;
+    const count = 4;
     for (let i = 0; i < count; i++) {
-      const ang = (i / count) * Math.PI * 2 + 0.3;
-      const p = new THREE.Vector3(center.x + Math.cos(ang) * 1.05, center.y + 0.1 + (i % 3) * 0.12, center.z + Math.sin(ang) * 1.05);
-      const o = this.out(0.22 + (i % 2) * 0.1, p, 0, true);
+      const ang = (i / count) * Math.PI * 2 + 0.35;
+      const p = new THREE.Vector3(center.x + Math.cos(ang) * 0.95, center.y + 0.1 + (i % 2) * 0.12, center.z + Math.sin(ang) * 0.95);
+      const o = this.out(0.28 + (i % 2) * 0.09, p, 0, false, true);
       if (!o) continue;
-      const t0 = ctx.currentTime + 0.4 + i * 0.65;
-      for (let b = 0; b < 2; b++) {
-        const bt = t0 + b * (2.6 + (i % 3) * 0.55);
+      const t0 = ctx.currentTime + 0.35 + i * 0.85;
+      for (let b = 0; b < 3; b++) {
+        const bt = t0 + b * (2.4 + (i % 2) * 0.55);
         if (bt > ctx.currentTime + duration) break;
-        this.noiseBurst(o, bt, 1.05, 0.65, 'bandpass', 620 + i * 45, 340, 2.6);
+        this.noiseBurst(o, bt, 1.05, 0.68, 'bandpass', 620 + i * 75, 340, 2.6);
       }
     }
   }
@@ -1171,5 +1255,37 @@ export class HorrorAudio {
     squeal.stop(t + 0.78);
     // Pressurized steam burst
     this.noiseBurst(o, t + 0.18, 0.85, 0.58, 'bandpass', 2200, 780, 1.1);
+  }
+
+  /** High-pressure purification steam vent blast (Red Act 3 tactical valve stagger + hiss). */
+  public steamBlast(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.76 * power, pos);
+    if (!o) return;
+    const t = this.audio.getContext()!.currentTime;
+    this.noiseBurst(o, t, 1.65, 0.82, 'bandpass', 2800, 620, 0.85);
+    this.noiseBurst(o, t + 0.05, 1.2, 0.45, 'highpass', 3600, 1800, 1.0);
+  }
+
+  /** Reinforcing glass groaning and spiderweb-cracking under colossal pressure (Yellow 115F / Red Observation). */
+  public glassStress(pos?: THREE.Vector3, power = 1): void {
+    const o = this.out(0.7 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    for (let i = 0; i < 4; i++) {
+      const tt = t + i * 0.14 + Math.random() * 0.08;
+      this.noiseBurst(o, tt, 0.06, 0.72, 'highpass', 3400 + i * 500, 1400, 2.4);
+      const ping = ctx.createOscillator();
+      ping.type = 'sine';
+      ping.frequency.setValueAtTime(1950 + i * 410, tt);
+      ping.frequency.exponentialRampToValueAtTime(920, tt + 0.16);
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(0.24, tt);
+      pg.gain.exponentialRampToValueAtTime(0.0001, tt + 0.18);
+      ping.connect(pg);
+      pg.connect(o);
+      ping.start(tt);
+      ping.stop(tt + 0.2);
+    }
   }
 }

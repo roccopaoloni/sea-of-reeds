@@ -227,7 +227,7 @@ export function createHorrorUncleanMistMaterial(
   bodyTint = new THREE.Color(0.016, 0.014, 0.015)
 ): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
-    transparent: true,
+    transparent: false,
     depthWrite: true,
     uniforms: {
       uTime: { value: 0 },
@@ -439,7 +439,7 @@ export function createHorrorUncleanMistMaterial(
  */
 export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
-    transparent: true,
+    transparent: false,
     depthWrite: true,
     uniforms: {
       uTime: skinMat.uniforms.uTime,

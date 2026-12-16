@@ -1,17 +1,18 @@
 import * as THREE from 'three';
 import { loadGLBModel } from '../engine/assetLoader';
-import { LevelHost, LevelWorld } from './level';
+import { LevelHost, LevelWorld, speckle, surface, swatch } from './level';
 
 const RING = 3.9;
 const WHISPERS = ['inside_1', 'inside_2', 'inside_3', 'inside_4'];
 
 /**
- * Being absorbed. You are not dead: you are in there with everyone else. Crawl for the light, and hold on when
+ * Being absorbed. You are not dead: you are in there with everyone else. Crawl for the light, and brace when
  * it swallows, or lose what you gained.
  */
 export class InsideWorld extends LevelWorld {
   public readonly spawnPos = new THREE.Vector3(0, 0, -2);
   private rings: THREE.Object3D[] = [];
+  private fallbackGroup = new THREE.Group();
   private length: number;
   private cycle = 1.2;
   private squeeze = 0;
@@ -19,18 +20,19 @@ export class InsideWorld extends LevelWorld {
   private glow: THREE.PointLight;
   private near: THREE.PointLight;
   private exit: THREE.Mesh;
-  private whisper = 2.2;
+  private whisper = 2.0;
   private said = 0;
   private done = false;
-  private age = 0;
+  private disposed = false;
 
   constructor(host: LevelHost, times: number) {
     super(host);
-    this.length = times === 0 ? 27 : 17;
+    this.length = times === 0 ? 22 : 14;
     this.space = 'throat';
     this.eyeHeight = 0.62;
     this.speedScale = 0.5;
     this.dread = 0.85;
+    this.proximity = 0.72;
     this.label = 'NO SIGNAL';
     this.stamp = 'NO TAPE';
     this.readout = 'TETHER SEVERED';
@@ -49,8 +51,38 @@ export class InsideWorld extends LevelWorld {
     );
     this.exit.position.set(0, 0.7, -this.length - 2.2);
     this.scene.add(this.exit);
+
+    // Immediate procedural organic fleshy rib-tunnel so the player NEVER crawls in pitch-black void while GLB loads!
+    const fleshMat = surface(
+      swatch(64, 64, 91, (c, w, h, r) => {
+        speckle('#4b1512', ['#320b09', '#661e18', '#250706'], 1.2)(c, w, h, r);
+        c.fillStyle = 'rgba(130,36,26,0.45)';
+        for (let y = 0; y < h; y += 8) c.fillRect(0, y, w, 2);
+      }),
+      { side: THREE.BackSide, roughness: 0.78 }
+    );
+    const ribMat = new THREE.MeshStandardMaterial({ color: 0x3b0f0c, roughness: 0.65 });
+    const n = Math.ceil((this.length + 8) / RING);
+    const cylGeo = new THREE.CylinderGeometry(1.08, 1.08, RING + 0.15, 10, 1, true);
+    cylGeo.rotateX(Math.PI / 2);
+    const ribGeo = new THREE.TorusGeometry(0.96, 0.085, 5, 10);
+    for (let i = 0; i < n; i++) {
+      const seg = new THREE.Group();
+      seg.add(new THREE.Mesh(cylGeo, fleshMat));
+      const rib = new THREE.Mesh(ribGeo, ribMat);
+      rib.position.z = 0;
+      seg.add(rib);
+      seg.position.set(0, 0.72, 2.5 - i * RING);
+      seg.rotation.z = i * 1.1;
+      this.fallbackGroup.add(seg);
+      this.rings.push(seg);
+    }
+    this.scene.add(this.fallbackGroup);
+
     void loadGLBModel('./models/flesh_throat.glb').then((src) => {
-      const n = Math.ceil((this.length + 8) / RING);
+      if (this.disposed) return;
+      this.scene.remove(this.fallbackGroup);
+      this.rings.length = 0;
       for (let i = 0; i < n; i++) {
         const r = src.clone(true);
         r.position.set(0, 0.72, 2.5 - i * RING);
@@ -78,10 +110,9 @@ export class InsideWorld extends LevelWorld {
 
   public update(dt: number, elapsed: number): void {
     const p = this.host.player;
-    this.age += dt;
     this.cycle -= dt;
     const holding = this.host.isDown('Space');
-    this.speedScale = holding ? 0 : 0.5;
+    this.speedScale = holding ? 0 : 0.52;
 
     if (this.cycle < 0.55 && !this.swallowed) {
       this.swallowed = true;
@@ -89,6 +120,7 @@ export class InsideWorld extends LevelWorld {
     }
     const target = this.cycle < 0 && this.cycle > -1.15 ? 1 : 0;
     this.squeeze = THREE.MathUtils.lerp(this.squeeze, target, Math.min(1, dt * 7));
+    this.proximity = 0.55 + this.squeeze * 0.45;
     if (target === 1) {
       this.host.shake(0.02);
       if (!holding) {
@@ -100,7 +132,7 @@ export class InsideWorld extends LevelWorld {
       this.cycle = 2.1 + Math.random() * 1.1;
       this.swallowed = false;
     }
-    this.objective = this.cycle < 0.75 && target === 0 ? 'HOLD [SPACE]' : target === 1 ? 'HOLD [SPACE]' : 'CRAWL';
+    this.objective = this.cycle < 0.75 || target === 1 ? 'BRACE · HOLD [SPACE]' : 'DRAG TOWARD THE LIGHT';
 
     this.rings.forEach((r, i) => {
       const wave = Math.max(0, Math.sin(elapsed * 1.7 + i * 0.9)) * 0.05;
@@ -127,5 +159,10 @@ export class InsideWorld extends LevelWorld {
       this.host.flash(1);
       this.host.leave('out');
     }
+  }
+
+  public override dispose(): void {
+    this.disposed = true;
+    super.dispose();
   }
 }

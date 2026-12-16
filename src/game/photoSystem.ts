@@ -24,8 +24,8 @@ const SIZE = 160;
 const FILM_PER_TEST = 8;
 
 /**
- * The land camera. Hold it up, look through it, take a picture. The film sees things the player does not:
- * a figure in a harness, in every other frame or so, and never any further away than last time.
+ * The 1974 Land Camera. Hold RMB to raise, LMB to expose.
+ * The film sees things the player does not: a figure in a harness, creeping closer frame by frame.
  */
 export class PhotoSystem {
   public film = FILM_PER_TEST;
@@ -33,18 +33,24 @@ export class PhotoSystem {
   public photos: Photograph[] = [];
   private cooldown = 0;
   private rt = new THREE.WebGLRenderTarget(SIZE, SIZE, { type: THREE.UnsignedByteType });
-  private shotCam = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
+  // Match FOV 34 to the 62vmin square viewfinder framing at camera zoom FOV 44!
+  private shotCam = new THREE.PerspectiveCamera(34, 1, 0.1, 500);
   private figure = new SoloWatcher('man', 0.5);
   private bulb = new THREE.PointLight(0xdfe9ff, 0, 34, 1.4);
   private sinceFigure = 1;
   private finderEl: HTMLDivElement;
+  private finderFilmEl: HTMLDivElement;
   private printEl: HTMLDivElement;
   private printTimer = 0;
+  private remarkTimer = 0;
   private spoke = new Set<string>();
   private pixelBuf = new Uint8Array(SIZE * SIZE * 4);
   private devCanvas = document.createElement('canvas');
   private devCtx: CanvasRenderingContext2D;
   private devImg: ImageData;
+  private lastFinderUp = false;
+  private lastFinderReady = false;
+  private lastFinderText = '';
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -57,14 +63,24 @@ export class PhotoSystem {
     this.devImg = this.devCtx.createImageData(SIZE, SIZE);
     this.finderEl = document.createElement('div');
     this.finderEl.className = 'finder hidden';
-    this.finderEl.innerHTML = '<div class="finder-frame"><i></i><i></i><i></i><i></i><b></b></div><div class="finder-film"></div>';
+    this.finderEl.innerHTML =
+      '<div class="finder-frame"><i></i><i></i><i></i><i></i><b></b></div><div class="finder-film"></div>';
+    this.finderFilmEl = this.finderEl.querySelector('.finder-film')!;
     this.printEl = document.createElement('div');
     this.printEl.className = 'polaroid hidden';
     this.printEl.innerHTML = '<div class="polaroid-img"><img alt="" /></div><span></span>';
     uiRoot.append(this.finderEl, this.printEl);
     try {
       const raw = localStorage.getItem(SAVE_KEY);
-      if (raw) this.photos = JSON.parse(raw) as Photograph[];
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.photos = parsed.filter(
+            (p): p is Photograph =>
+              p && typeof p.area === 'string' && Array.isArray(p.prints) && p.prints.length > 0 && typeof p.figure === 'boolean'
+          );
+        }
+      }
     } catch {
       this.photos = [];
     }
@@ -94,31 +110,57 @@ export class PhotoSystem {
   }
 
   /** Returns true while the camera is up, so the caller can keep the hands out of frame. */
-  public update(dt: number, want: boolean, camera: THREE.PerspectiveCamera, baseFov: number): boolean {
+  public update(dt: number, want: boolean, camera: THREE.PerspectiveCamera, baseFov: number, online = false): boolean {
     this.cooldown = Math.max(0, this.cooldown - dt);
-    this.raised = THREE.MathUtils.clamp(this.raised + (want ? dt * 5 : -dt * 6), 0, 1);
+    this.raised = THREE.MathUtils.clamp(this.raised + (want ? dt * 5.2 : -dt * 6.4), 0, 1);
     const e = this.raised * this.raised * (3 - 2 * this.raised);
     const fov = THREE.MathUtils.lerp(baseFov, 44, e);
     if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov;
       camera.updateProjectionMatrix();
     }
-    const up = this.raised > 0.6;
-    this.finderEl.classList.toggle('hidden', !up);
-    this.finderEl.classList.toggle('ready', this.cooldown <= 0 && this.film > 0);
-    if (up) this.finderEl.lastElementChild!.textContent = this.film > 0 ? `${this.film}` : 'EMPTY';
+    const up = this.raised >= 0.55;
+    const ready = up && this.cooldown <= 0 && this.film > 0;
+    if (up !== this.lastFinderUp) {
+      this.lastFinderUp = up;
+      this.finderEl.classList.toggle('hidden', !up);
+    }
+    if (ready !== this.lastFinderReady) {
+      this.lastFinderReady = ready;
+      this.finderEl.classList.toggle('ready', ready);
+    }
+    if (up) {
+      const txt =
+        this.film > 0
+          ? ready
+            ? `FILM ${String(this.film).padStart(2, '0')} · [LMB] EXPOSE`
+            : `FILM ${String(this.film).padStart(2, '0')} · CHARGING`
+          : 'FILM EMPTY';
+      if (txt !== this.lastFinderText) {
+        this.lastFinderText = txt;
+        this.finderFilmEl.textContent = txt;
+      }
+    }
+    this.printEl.classList.toggle('mp-shift', online);
     if (this.printTimer > 0) {
       this.printTimer -= dt;
       if (this.printTimer <= 0) this.printEl.classList.add('hidden');
     }
-    return this.raised > 0.35;
+    return this.raised > 0.32;
   }
 
   public hide(camera?: THREE.PerspectiveCamera, baseFov?: number): void {
     this.raised = 0;
+    this.lastFinderUp = false;
+    this.lastFinderReady = false;
     this.finderEl.classList.add('hidden');
+    this.finderEl.classList.remove('ready');
     this.printEl.classList.add('hidden');
     this.printTimer = 0;
+    if (this.remarkTimer) {
+      window.clearTimeout(this.remarkTimer);
+      this.remarkTimer = 0;
+    }
     if (camera && baseFov !== undefined && Math.abs(camera.fov - baseFov) > 0.01) {
       camera.fov = baseFov;
       camera.updateProjectionMatrix();
@@ -127,15 +169,15 @@ export class PhotoSystem {
 
   /** Take the picture. Returns false when the shutter is not cocked. */
   public shoot(scene: THREE.Scene, camera: THREE.PerspectiveCamera, area: string, subject: PhotoSubject): boolean {
-    if (this.raised < 0.8 || this.cooldown > 0) return false;
+    if (this.raised < 0.55 || this.cooldown > 0) return false;
     if (this.film <= 0) return false;
     this.film--;
-    this.cooldown = 2.4;
+    this.cooldown = 2.2;
     this.horror.cameraShot();
 
     const n = this.evidence;
-    const dist = [16, 10.5, 6.5, 3.8, 2.3][Math.min(4, n)];
-    const due = this.sinceFigure >= 1 || Math.random() < 0.45;
+    const dist = [15.5, 10.0, 6.2, 3.6, 2.2][Math.min(4, n)];
+    const due = this.sinceFigure >= 1 || Math.random() < 0.48;
     const spot = due ? subject.standAt(camera, dist) : null;
     this.sinceFigure = spot ? 0 : this.sinceFigure + 1;
 
@@ -144,11 +186,10 @@ export class PhotoSystem {
     const rig = camera.children.filter((c) => c.visible);
     rig.forEach((c) => (c.visible = false));
     this.bulb.position.copy(this.shotCam.position);
-    this.bulb.intensity = 60;
+    this.bulb.intensity = 52;
     scene.add(this.bulb);
 
     const prints: string[] = [];
-    // Capture at most 2 prints (far + closer) to avoid a 4x GPU readPixels stall on potato GPUs
     const steps = spot ? [1, 0.36] : [1];
     if (spot) scene.add(this.figure.group);
     for (const s of steps) {
@@ -180,12 +221,15 @@ export class PhotoSystem {
 
     const img = this.printEl.querySelector('img')!;
     img.src = prints[0];
-    this.printEl.querySelector('span')!.textContent = `${area.toUpperCase()} ${FILM_PER_TEST - this.film}`;
+    this.printEl.querySelector('span')!.textContent = `${area.toUpperCase()} · #${String(FILM_PER_TEST - this.film).padStart(2, '0')}`;
     this.printEl.classList.remove('hidden');
+    // Re-trigger BOTH eject and develop animations cleanly on consecutive shots
+    this.printEl.style.animation = 'none';
     img.style.animation = 'none';
-    void img.offsetWidth;
+    void this.printEl.offsetWidth;
+    this.printEl.style.animation = '';
     img.style.animation = '';
-    this.printTimer = 7;
+    this.printTimer = 6.5;
 
     this.remark(photo, subject.comment?.(camera) ?? null);
     return true;
@@ -201,9 +245,11 @@ export class PhotoSystem {
     if (!id || this.spoke.has(id)) return;
     this.spoke.add(id);
     const say = id;
-    window.setTimeout(() => {
+    if (this.remarkTimer) window.clearTimeout(this.remarkTimer);
+    this.remarkTimer = window.setTimeout(() => {
+      this.remarkTimer = 0;
       if (!this.voice.busy) this.voice.line(say);
-    }, 3200);
+    }, 3100);
   }
 
   private expose(scene: THREE.Scene): string {

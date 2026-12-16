@@ -468,10 +468,13 @@ export class HubScene {
     if (!isTitle && camera) {
       this.haunt.update(dt, elapsed, camera);
       // Every time back, a little less light, and the tubes a little less sure of themselves
-      const keep = 1 - this.stage * 0.17;
+      const keep = Math.max(0.22, 1 - this.stage * 0.17);
       this.hemi.intensity = 0.36 * keep;
       const flicker = this.stage > 0 && Math.sin(elapsed * 27) * Math.sin(elapsed * 5.3 + this.stage) > 0.72 ? 0.35 : 1;
-      this.roomLights.slice(0, 3).forEach(({ light, base }, i) => (light.intensity = base * keep * (i === 0 ? flicker : 1)));
+      for (let i = 0; i < Math.min(3, this.roomLights.length); i++) {
+        const entry = this.roomLights[i];
+        entry.light.intensity = entry.base * keep * (i === 0 ? flicker : 1);
+      }
     }
     if (isTitle && camera) {
       const a = 0.48 + Math.sin(elapsed * 0.11) * 0.25;

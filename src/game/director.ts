@@ -12,14 +12,10 @@ export interface DirectorFrame {
   moving: boolean;
   sprinting: boolean;
   lanternOn: boolean;
-  /** Open ground with reeds or fields: things can walk out there. */
   outdoors: boolean;
   reeds: boolean;
-  /** The area and everything in it, for rules that run once per place. */
   area: string;
-  /** Something scripted has the stage. Say nothing, do nothing. */
   hush: boolean;
-  /** Where feet go at (x, z), or null when nobody could stand there. */
   ground: (x: number, z: number) => number | null;
 }
 
@@ -33,10 +29,12 @@ export interface DirectorFx {
 type Beat =
   | 'rustle'
   | 'far_figure'
+  | 'peripheral_peek'
   | 'late_step'
   | 'breath'
   | 'knock'
   | 'hum'
+  | 'radio_hijack'
   | 'silence'
   | 'vacuum'
   | 'lantern'
@@ -47,7 +45,6 @@ type Beat =
 
 interface BeatRule {
   beat: Beat;
-  /** Tension needed before this can happen, and what it costs. */
   at: number;
   cost: number;
   every: number;
@@ -55,50 +52,52 @@ interface BeatRule {
 }
 
 const RULES: BeatRule[] = [
-  { beat: 'rustle', at: 0.18, cost: 0.14, every: 24, when: (f) => f.reeds },
-  { beat: 'late_step', at: 0.22, cost: 0.10, every: 36, when: (f) => f.moving },
-  { beat: 'far_figure', at: 0.34, cost: 0.22, every: 52, when: (f) => f.outdoors },
-  { beat: 'knock', at: 0.28, cost: 0.18, every: 54, when: (f) => !f.outdoors },
-  { beat: 'hum', at: 0.38, cost: 0.18, every: 95, when: () => true },
-  { beat: 'whisper', at: 0.32, cost: 0.14, every: 62, when: () => true },
-  { beat: 'silence', at: 0.42, cost: 0.18, every: 70, when: () => true },
-  { beat: 'vacuum', at: 0.50, cost: 0.22, every: 88, when: () => true },
-  { beat: 'ghost_hint', at: 0.44, cost: 0.26, every: 105, when: (f) => !f.area.startsWith('blue') },
-  { beat: 'lantern', at: 0.48, cost: 0.24, every: 82, when: (f) => f.lanternOn },
-  { beat: 'breath', at: 0.52, cost: 0.26, every: 58, when: (f) => !f.moving },
-  { beat: 'order', at: 0.55, cost: 0.38, every: 92, when: (f) => !f.sprinting },
-  { beat: 'behind', at: 0.78, cost: 0.85, every: 165, when: (f) => f.moving },
+  { beat: 'rustle', at: 0.16, cost: 0.08, every: 34, when: (f) => f.reeds },
+  { beat: 'late_step', at: 0.22, cost: 0.08, every: 44, when: (f) => f.moving },
+  { beat: 'knock', at: 0.26, cost: 0.12, every: 58, when: (f) => !f.outdoors },
+  { beat: 'whisper', at: 0.30, cost: 0.10, every: 68, when: () => true },
+  { beat: 'far_figure', at: 0.36, cost: 0.16, every: 56, when: (f) => f.outdoors },
+  { beat: 'radio_hijack', at: 0.40, cost: 0.14, every: 92, when: () => true },
+  { beat: 'hum', at: 0.42, cost: 0.14, every: 105, when: () => true },
+  { beat: 'silence', at: 0.44, cost: 0.12, every: 78, when: () => true },
+  { beat: 'ghost_hint', at: 0.46, cost: 0.18, every: 110, when: (f) => !f.area.startsWith('blue') },
+  { beat: 'vacuum', at: 0.50, cost: 0.18, every: 92, when: () => true },
+  { beat: 'breath', at: 0.52, cost: 0.20, every: 66, when: (f) => !f.moving },
+  { beat: 'lantern', at: 0.54, cost: 0.22, every: 88, when: (f) => f.lanternOn },
+  { beat: 'peripheral_peek', at: 0.58, cost: 0.26, every: 76, when: (f) => f.moving },
+  { beat: 'order', at: 0.60, cost: 0.34, every: 96, when: (f) => !f.sprinting },
+  { beat: 'behind', at: 0.72, cost: 0.72, every: 145, when: (f) => f.moving },
 ];
 
 type Order = 'ghost_lantern' | 'ghost_stop' | 'ghost_behind' | 'ghost_slow';
 
-/** Extract level root ('blue-below' -> 'blue') so walking indoors/outdoors does NOT wipe accumulated tension! */
 function areaRoot(area: string): string {
   const dash = area.indexOf('-');
   return dash >= 0 ? area.slice(0, dash) : area;
 }
 
 /**
- * Decides when nothing should happen, which is most of the time, and what should happen when it does.
- * Preserves tension across sub-zones within a level, cancels all scheduled timers on reset, and varies
- * psychological dread (occluded knocks, vacuum pressure drops, eerie mimic lore hints) instead of
- * repeating the same face-stinger beat.
+ * Psychological Horror Director:
+ * - Authentic build -> silence -> peak -> relief wave pacing (tension actually crests to high-tier scares!)
+ * - Anchors 'behind' manifestations where you stood so turning slowly genuinely reveals them
+ * - Adds peripheral-vision corner peekers, radio hymn hijacks, and real mimic-order consequences
+ * - Never leaves the player's lantern stuck OFF across sub-zone transitions
  */
 export class HorrorDirector {
   public tension = 0;
-  /** Extra dread this frame, for the picture and the drone. */
   public dread = 0;
   public breathing = 0;
   private last = new Map<Beat, number>();
   private clock = 0;
   private gap = 14;
-  private figure = new SoloWatcher('man', 0.36);
-  private figureMode: 'none' | 'far' | 'behind' | 'caught' = 'none';
+  private figure = new SoloWatcher('man', 0.38);
+  private figureMode: 'none' | 'far' | 'peek' | 'behind' | 'caught' = 'none';
   private figureAge = 0;
   private figureSeen = 0;
   private mover: { x: number; z: number; tx: number; tz: number; t: number } | null = null;
   private lampTimer = 0;
   private lateStep = 0;
+  private lateStepCount = 0;
   private orders: Order[] = ['ghost_stop', 'ghost_lantern', 'ghost_behind', 'ghost_slow'];
   private order: { id: Order; age: number; yaw: number; lantern: boolean } | null = null;
   private obeyed = 0;
@@ -129,20 +128,25 @@ export class HorrorDirector {
 
   public reset(area: string, preserveTension = false): void {
     this.clearTimers();
+    // Never leave the player's lantern stuck off if a sub-zone transition interrupts a lantern blackout!
+    if (this.lampTimer > 0) {
+      this.lampTimer = 0;
+      this.fx.setLantern(true);
+    }
     this.area = area;
     this.root = areaRoot(area);
     if (!preserveTension) {
-      this.tension = this.root === 'blue' ? 0.04 : 0.24;
-      this.gap = this.root === 'blue' ? 24 : 14;
+      this.tension = this.root === 'blue' ? 0.08 : 0.28;
+      this.gap = this.root === 'blue' ? 20 : 12;
     } else {
-      this.gap = Math.max(this.gap, 6);
+      this.gap = Math.max(this.gap, 5);
     }
     this.clearFigure();
     this.mover = null;
     this.order = null;
-    this.lampTimer = 0;
     this.lateStep = 0;
-    this.dread = preserveTension ? this.dread * 0.5 : 0;
+    this.lateStepCount = 0;
+    this.dread = preserveTension ? this.dread * 0.55 : 0;
     this.breathing = 0;
     setPusher(1, 0, 0, 0, 0);
   }
@@ -169,33 +173,44 @@ export class HorrorDirector {
       this.lampTimer -= dt;
       if (this.lampTimer <= 0) {
         this.fx.setLantern(true);
-        this.audio.playOneShot('sfx_switch', { volume: 0.3, rate: 1.3 });
-        if (this.figureMode === 'behind') this.reveal();
+        this.audio.playOneShot('sfx_switch', { volume: 0.32, rate: 1.3 });
+        if (this.figureMode === 'behind') {
+          const d = Math.hypot(this.figure.group.position.x - this.camPos.x, this.figure.group.position.z - this.camPos.z);
+          if (d < 4.5 && this.inView(this.figure.group.position, 0.35)) this.reveal();
+          else this.clearFigure();
+        }
       }
     }
+
     if (this.lateStep > 0) {
       this.lateStep -= dt;
       if (this.lateStep <= 0 && !f.moving) {
+        const distBack = Math.max(1.1, 2.9 - this.lateStepCount * 0.65);
         this.audio.playOneShot(f.outdoors ? 'sfx_step_gravel' : 'sfx_step_thud', {
-          volume: 0.44,
-          rate: 0.72,
+          volume: 0.46 + this.lateStepCount * 0.08,
+          rate: 0.7 + Math.random() * 0.08,
           lowpassHz: 1100,
-          position: this.offset(-2.4, 0.4),
+          position: this.offset(-distBack, 0.35),
         });
-        this.breathing = 0.38;
+        this.lateStepCount++;
+        this.breathing = 0.42;
+        if (this.lateStepCount < 2) {
+          this.lateStep = 0.55;
+        }
       } else if (this.lateStep <= 0) {
         this.lateStep = 0.16;
       }
     }
 
     this.breathing = Math.max(0, this.breathing - dt * 0.12);
-    this.dread = Math.max(0, this.dread - dt * 0.09);
+    this.dread = Math.max(0, this.dread - dt * 0.085);
 
     if (f.hush) {
-      this.gap = Math.max(this.gap, 7);
+      this.gap = Math.max(this.gap, 6);
       return;
     }
-    this.tension = Math.min(1, this.tension + dt * (f.moving ? 0.013 : 0.0085));
+    // Faster tension build so the director reliably reaches high-tier psychological peaks
+    this.tension = Math.min(1, this.tension + dt * (f.moving ? 0.022 : 0.014));
     this.gap -= dt;
     if (this.gap > 0 || this.voice.busy || this.order) return;
 
@@ -203,22 +218,25 @@ export class HorrorDirector {
       (r) => this.tension >= r.at && this.clock - (this.last.get(r.beat) ?? -999) > r.every && r.when(f)
     );
     if (open.length === 0) {
-      this.gap = 2;
+      this.gap = 2.5;
       return;
     }
     open.sort((a, b) => this.weight(b) - this.weight(a));
-    const pick = open[Math.random() < 0.7 ? 0 : Math.floor(Math.random() * open.length)];
+    const pick = open[Math.random() < 0.65 ? 0 : Math.floor(Math.random() * open.length)];
     if (this.play(pick.beat, f)) {
       this.last.set(pick.beat, this.clock);
       this.tension = Math.max(0, this.tension - pick.cost);
-      this.gap = 9 + Math.random() * 14;
+      // True relief valley after peak beats vs shorter build gaps
+      this.gap = pick.cost >= 0.3 ? 18 + Math.random() * 14 : 11 + Math.random() * 13;
     } else {
-      this.gap = 1.5;
+      this.gap = 1.8;
     }
   }
 
   private weight(r: BeatRule): number {
-    return Math.min(300, this.clock - (this.last.get(r.beat) ?? -200)) / r.every + r.cost;
+    const waitFactor = Math.min(2.2, (this.clock - (this.last.get(r.beat) ?? -120)) / r.every);
+    // Bias strongly toward high-tier beats once tension is high!
+    return waitFactor + r.at * 1.45 + r.cost * 0.9;
   }
 
   private offset(ahead: number, side: number): THREE.Vector3 {
@@ -229,7 +247,7 @@ export class HorrorDirector {
   }
 
   private inView(p: THREE.Vector3, margin = 0.62): boolean {
-    this.ray.set(p.x - this.camPos.x, p.y + 1.4 - this.camPos.y, p.z - this.camPos.z).normalize();
+    this.ray.set(p.x - this.camPos.x, p.y + 1.35 - this.camPos.y, p.z - this.camPos.z).normalize();
     return this.ray.dot(this.camDir) > margin;
   }
 
@@ -237,21 +255,22 @@ export class HorrorDirector {
     const side = Math.random() < 0.5 ? -1 : 1;
     switch (beat) {
       case 'rustle': {
-        const a = this.offset(-3, side * 13);
-        const b = this.offset(15, side * 5.5);
+        const a = this.offset(-3, side * 12);
+        const b = this.offset(14, side * 5);
         this.mover = { x: a.x, z: a.z, tx: b.x, tz: b.z, t: 0 };
-        this.horror.rustle(a, 0.85);
-        this.dread = Math.max(this.dread, 0.28);
+        this.horror.rustle(a, 0.9);
+        this.dread = Math.max(this.dread, 0.3);
         return true;
       }
       case 'far_figure': {
-        for (const [ahead, s] of [[34, 15], [40, -17], [27, 19], [30, -21]]) {
+        // Stay inside outdoor fog visibility range (16-24m) so the player actually spots the silhouette!
+        for (const [ahead, s] of [[18, 8], [22, -9], [16, 11], [24, -12]]) {
           const p = this.offset(ahead, s * side);
           const y = f.ground(p.x, p.z);
           if (y === null) continue;
           p.y = y;
           this.figure.group.position.copy(p);
-          this.figure.face(this.camPos, 0.18);
+          this.figure.face(this.camPos, 0.22);
           f.scene.add(this.figure.group);
           this.figureMode = 'far';
           this.figureAge = 0;
@@ -260,37 +279,59 @@ export class HorrorDirector {
         }
         return false;
       }
+      case 'peripheral_peek': {
+        // Uncanny silhouette watching from the edge of peripheral vision — snaps away the instant you look!
+        for (const [ahead, s] of [[6.8, 4.4], [8.2, -5.0], [5.6, 3.6]]) {
+          const p = this.offset(ahead, s * side);
+          const y = f.ground(p.x, p.z);
+          if (y === null) continue;
+          p.y = y;
+          this.figure.group.position.copy(p);
+          this.figure.face(this.camPos, side * 0.36);
+          f.scene.add(this.figure.group);
+          this.figureMode = 'peek';
+          this.figureAge = 0;
+          this.dread = Math.max(this.dread, 0.38);
+          return true;
+        }
+        return false;
+      }
       case 'late_step':
-        this.lateStep = 0.28;
+        this.lateStep = 0.32;
+        this.lateStepCount = 0;
         return true;
       case 'breath':
-        this.horror.breath(side * 0.85, 1);
-        this.schedule(1700, () => this.horror.breath(side * 0.85, 0.72, true));
-        this.breathing = 0.9;
-        this.dread = Math.max(this.dread, 0.48);
+        this.horror.breath(side * 0.88, 1.05);
+        this.schedule(1650, () => this.horror.breath(side * 0.88, 0.78, true));
+        this.breathing = 0.92;
+        this.dread = Math.max(this.dread, 0.52);
         return true;
       case 'knock':
-        // Realistic muffled wall-occluded knocking behind you
-        this.horror.occludedKnock(this.offset(-5.5, side * 2.8), 3, Math.random() < 0.35);
-        this.dread = Math.max(this.dread, 0.32);
+        this.horror.occludedKnock(this.offset(-5.0, side * 2.5), 3, Math.random() < 0.4);
+        this.dread = Math.max(this.dread, 0.36);
         return true;
+      case 'radio_hijack': {
+        this.horror.hymn({ pos: this.offset(-7, side * 4.5), power: 0.42, slow: 1.38, detune: -34 });
+        this.fx.glitch(0.24);
+        this.dread = Math.max(this.dread, 0.42);
+        return true;
+      }
       case 'hum':
-        this.horror.childHum(this.offset(-11, side * 7), 1);
-        this.dread = Math.max(this.dread, 0.32);
+        this.horror.childHum(this.offset(-9, side * 5.5), 1);
+        this.dread = Math.max(this.dread, 0.36);
         return true;
       case 'whisper':
-        void this.horror.reversed('sfx_whisper', { volume: 0.52, rate: 0.78, pos: this.offset(-1.4, side * 0.9) });
+        void this.horror.reversed('sfx_whisper', { volume: 0.56, rate: 0.76, pos: this.offset(-1.4, side * 0.9) });
         return true;
       case 'silence':
         this.horror.holdBreath(5.5);
-        this.dread = Math.max(this.dread, 0.45);
+        this.dread = Math.max(this.dread, 0.48);
         return true;
       case 'vacuum':
         this.horror.vacuumDrop(0.85);
-        this.dread = Math.max(this.dread, 0.55);
+        this.dread = Math.max(this.dread, 0.58);
         return true;
       case 'ghost_hint': {
-        // Stage-escalating mimic whispers (wires previously unused voiced lines ghost_unclip, ghost_count, ghost_key, ghost_name!)
         const pool =
           this.root === 'green'
             ? ['ghost_unclip', 'ghost_name']
@@ -302,28 +343,31 @@ export class HorrorDirector {
         this.ghostHintsSpoken.add(pick);
         this.horror.holdBreath(3.5);
         this.voice.line(pick);
-        this.dread = Math.max(this.dread, 0.42);
+        this.dread = Math.max(this.dread, 0.46);
         return true;
       }
       case 'lantern':
         this.fx.setLantern(false);
-        this.audio.playOneShot('sfx_switch', { volume: 0.3, rate: 0.8 });
-        this.lampTimer = 1.4 + Math.random() * 1.2;
-        this.dread = Math.max(this.dread, 0.52);
-        // Only spawn a figure in darkness rarely (tension > 0.88) so lantern flickers stay eerie without overuse
-        if (this.tension > 0.88) this.placeAhead(f, 2.5, 'behind');
+        this.audio.playOneShot('sfx_switch', { volume: 0.34, rate: 0.78 });
+        this.lampTimer = 1.35 + Math.random() * 1.1;
+        this.dread = Math.max(this.dread, 0.56);
+        if (this.tension > 0.76) this.placeAhead(f, 3.2, 'behind');
         return true;
       case 'behind': {
-        const p = this.offset(-2.3, side * 0.5);
+        // Anchor the figure physically behind you — NO orbiting away when you turn to look!
+        const p = this.offset(-2.5, side * 0.35);
         const y = f.ground(p.x, p.z);
         if (y === null) return false;
         p.y = y;
         this.figure.group.position.copy(p);
+        this.figure.face(this.camPos, 0.28);
         f.scene.add(this.figure.group);
         this.figureMode = 'behind';
         this.figureAge = 0;
-        this.horror.holdBreath(6.5);
-        this.schedule(1400, () => this.horror.breath(0, 0.82));
+        this.horror.holdBreath(5.8);
+        this.schedule(1100, () => {
+          if (this.figureMode === 'behind') this.horror.breath(side * 0.4, 0.9);
+        });
         return true;
       }
       case 'order': {
@@ -334,7 +378,7 @@ export class HorrorDirector {
         }
         this.voice.line(id);
         this.order = { id, age: 0, yaw: Math.atan2(this.camDir.x, this.camDir.z), lantern: f.lanternOn };
-        this.dread = Math.max(this.dread, 0.32);
+        this.dread = Math.max(this.dread, 0.36);
         return true;
       }
     }
@@ -353,47 +397,56 @@ export class HorrorDirector {
     return true;
   }
 
-  private updateFigure(dt: number, elapsed: number, f: DirectorFrame): void {
+  private updateFigure(dt: number, elapsed: number, _f: DirectorFrame): void {
     if (this.figureMode === 'none') return;
     this.figure.update(elapsed);
     this.figureAge += dt;
     const g = this.figure.group;
     const d = Math.hypot(g.position.x - this.camPos.x, g.position.z - this.camPos.z);
+
     if (this.figureMode === 'far') {
-      this.figure.face(this.camPos, 0.18);
-      if (this.inView(g.position, 0.9)) this.figureSeen += dt;
-      const noticed = this.figureSeen > 0.5;
-      if ((noticed && this.figureSeen > 1.5) || d < 15 || this.figureAge > 24) {
+      this.figure.face(this.camPos, 0.2);
+      if (this.inView(g.position, 0.78)) this.figureSeen += dt;
+      const noticed = this.figureSeen > 0.35;
+      if ((noticed && this.figureSeen > 1.35) || d < 10 || this.figureAge > 20) {
         if (noticed) {
           this.fx.blackout(0.08);
           this.fx.glitch(0.28);
-          this.dread = Math.max(this.dread, 0.4);
+          this.dread = Math.max(this.dread, 0.42);
+        }
+        this.clearFigure();
+      }
+    } else if (this.figureMode === 'peek') {
+      this.figure.face(this.camPos, 0.35);
+      // The instant your crosshair swings near it, it snaps away silently — pure paranoia!
+      if (this.inView(g.position, 0.90) || d < 2.6 || this.figureAge > 6.5) {
+        if (this.inView(g.position, 0.90)) {
+          this.fx.glitch(0.22);
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.24, lowpassHz: 1800, maxDuration: 0.14 });
         }
         this.clearFigure();
       }
     } else if (this.figureMode === 'behind') {
-      if (this.inView(g.position, 0.5) && this.lampTimer <= 0) {
+      this.figure.face(this.camPos, 0.3);
+      if (this.inView(g.position, 0.56) && this.lampTimer <= 0) {
         this.reveal();
-      } else if (this.lampTimer <= 0) {
-        const p = this.offset(-2.1, 0.15);
-        const y = f.ground(p.x, p.z);
-        if (y !== null) g.position.set(p.x, y, p.z);
-        this.figure.face(this.camPos, 0.3);
-        if (this.figureAge > 16) this.clearFigure();
+      } else if (d > 14 || this.figureAge > 14) {
+        this.clearFigure();
       }
-    } else if (this.figureAge > 0.85) {
+    } else if (this.figureAge > 0.82) {
       this.fx.blackout(0.14);
       this.clearFigure();
     }
   }
 
   private reveal(): void {
-    this.figure.face(this.camPos, 0.4);
+    this.figure.face(this.camPos, 0.42);
     this.figureMode = 'caught';
     this.figureAge = 0;
     this.horror.stinger(0.95, 1.7);
-    this.fx.glitch(0.75);
-    this.fx.shake(0.028);
+    this.horror.earRing(0.45, 2.2);
+    this.fx.glitch(0.78);
+    this.fx.shake(0.032);
     this.dread = 1;
   }
 
@@ -413,7 +466,7 @@ export class HorrorDirector {
     if (Math.floor(m.t * 3) !== before) this.horror.rustle(new THREE.Vector3(x, this.camPos.y, z), 0.9);
   }
 
-  /** Did they do what the voice without the tone told them to do? */
+  /** Did they obey the mimic voice that spoke without a carrier tone? */
   private updateOrder(dt: number, f: DirectorFrame): void {
     const o = this.order;
     if (!o) return;
@@ -422,10 +475,10 @@ export class HorrorDirector {
       return;
     }
     o.age += dt;
-    if (o.age < 1.6) return;
+    if (o.age < 1.5) return;
     let did = false;
     if (o.id === 'ghost_lantern') did = o.lantern && !f.lanternOn && this.lampTimer <= 0;
-    else if (o.id === 'ghost_stop' || o.id === 'ghost_slow') did = o.age > 2.4 && !f.moving;
+    else if (o.id === 'ghost_stop' || o.id === 'ghost_slow') did = o.age > 2.3 && !f.moving;
     else {
       const yaw = Math.atan2(this.camDir.x, this.camDir.z);
       did = Math.cos(yaw - o.yaw) < -0.35;
@@ -433,20 +486,25 @@ export class HorrorDirector {
     if (did) {
       this.order = null;
       this.obeyed++;
-      if (this.placeAhead(f, 1.75, 'caught')) {
-        this.figureAge = -0.5;
+      // Real consequence: plunges you into darkness briefly while the mimic presses in close
+      this.fx.setLantern(false);
+      this.lampTimer = 2.1;
+      if (this.placeAhead(f, 1.8, 'caught')) {
+        this.figureAge = -0.4;
         this.horror.stinger(1.05, 1.9);
-      } else {
-        this.horror.breath(0, 1.2);
       }
-      if (o.id === 'ghost_lantern') this.fx.setLantern(true);
-      this.fx.glitch(0.92);
-      this.fx.shake(0.042);
+      this.horror.breath(0, 1.2);
+      this.horror.earRing(0.55, 2.6);
+      this.fx.glitch(0.95);
+      this.fx.shake(0.045);
       this.dread = 1;
-      this.schedule(2600, () => this.voice.line(this.obeyed === 1 ? 'ghost_caught' : 'ghost_first'));
-    } else if (o.age > 7) {
+      this.schedule(2700, () => this.voice.line(this.obeyed === 1 ? 'ghost_caught' : 'ghost_first'));
+    } else if (o.age > 6.8) {
       this.order = null;
       this.refused++;
+      // Refusing triggers an angry distorted static snarl as the mimic breaks disguise
+      this.audio.playOneShot('sfx_static_burst', { volume: 0.34, lowpassHz: 1600, maxDuration: 0.25 });
+      this.fx.glitch(0.28);
       if (this.refused === 1) this.schedule(900, () => this.voice.line('ghost_learned'));
     }
   }
