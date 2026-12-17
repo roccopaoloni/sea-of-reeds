@@ -132,6 +132,10 @@ export class YellowTestWorld extends LevelWorld {
   private copyLampMats: THREE.MeshBasicMaterial[] = [];
   private copyWindowMat!: THREE.MeshBasicMaterial;
   private copySelf!: Figure;
+  private copyGun = new THREE.Group();
+  private copyShot = false;
+  private copyShotT = -1;
+  private copySatSfx = false;
   private cues = new Set<string>();
   private fog = new THREE.FogExp2(0x281f08, 0.056);
   private hemi = new THREE.HemisphereLight(0xcaa84c, 0x261e0c, 0.44);
@@ -728,6 +732,32 @@ export class YellowTestWorld extends LevelWorld {
     this.copySelf.group.rotation.y = Math.PI; // face the player through the glass
     this.copySelf.group.visible = false;
     this.copyStage.add(this.copySelf.group);
+
+    // The reflection's revolver: held at its side until you "remind" the copies, then raised at you.
+    const gunMetal = new THREE.MeshBasicMaterial({ color: 0x15171c });
+    const gunGrip = new THREE.MeshBasicMaterial({ color: 0x2a1a0c });
+    const gunEdge = new THREE.MeshBasicMaterial({ color: 0x9aa0a8 });
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.24, 8), gunMetal);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.062, 0.13);
+    const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.046, 0.2), gunMetal);
+    shroud.position.set(0, 0.058, 0.1);
+    const topEdge = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.008, 0.17), gunEdge);
+    topEdge.position.set(0, 0.084, 0.1);
+    const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.043, 0.043, 0.078, 10), gunMetal);
+    cylinder.rotation.x = Math.PI / 2;
+    cylinder.position.set(0, 0.058, 0.0);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.145, 0.058), gunGrip);
+    grip.position.set(0, -0.036, -0.038);
+    grip.rotation.x = -0.36;
+    const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.034, 0.03), gunMetal);
+    hammer.position.set(0, 0.094, -0.05);
+    hammer.rotation.x = -0.4;
+    this.copyGun.add(barrel, shroud, topEdge, cylinder, grip, hammer);
+    this.copyGun.position.set(-0.3, 0.84, 0.14);
+    this.copyGun.rotation.x = 0.35;
+    this.copyGun.visible = false;
+    this.copySelf.group.add(this.copyGun);
     this.deckRoot.add(this.copyStage);
   }
 
@@ -1055,24 +1085,58 @@ export class YellowTestWorld extends LevelWorld {
       if (this.auditor.active && this.facing(cam, this.auditor.group.position) > 0.84) return 'photo_auditor';
       return null;
     }
-    if (this.copySelf.group.visible && this.facing(cam, this.copySelf.group.position) > 0.82) return 'photo_self';
+    if (this.copySelf.group.visible && this.facing(cam, this.copySelf.group.position) > 0.82) {
+      return this.copyShot ? 'photo_self_armed' : 'photo_self';
+    }
     return this.facing(cam, this.floatCam.position) > 0.88 ? 'yellow_cam' : null;
   }
 
-  /** The Strange Revolver is for the thing in the vault: one round puts the Auditor reeling. */
+  /** The Strange Revolver is for the thing in the vault: one round puts the Auditor reeling. Behind the glass it reminds the copies who they were. */
   public override fire(cam: THREE.PerspectiveCamera): boolean {
-    if (this.floor !== 'safe' || !this.auditor.active) return false;
-    cam.getWorldPosition(this._vA);
-    cam.getWorldDirection(this._vB);
-    const mp = this.auditor.group.position;
-    const d = Math.hypot(mp.x - this._vA.x, mp.z - this._vA.z);
-    const aim = this.facing(cam, new THREE.Vector3(mp.x, mp.y + 1.35, mp.z));
-    if (d < 24 && aim > 0.9) {
-      this.auditor.stagger(3.4);
-      this.host.horror.auditorScrape(mp, true);
-      this.host.flash(0.42);
-      this.host.shake(0.03);
-      return true;
+    if (this.floor === 'safe' && this.auditor.active) {
+      cam.getWorldPosition(this._vA);
+      cam.getWorldDirection(this._vB);
+      const mp = this.auditor.group.position;
+      const d = Math.hypot(mp.x - this._vA.x, mp.z - this._vA.z);
+      const aim = this.facing(cam, new THREE.Vector3(mp.x, mp.y + 1.35, mp.z));
+      if (d < 24 && aim > 0.9) {
+        this.auditor.stagger(3.4);
+        this.host.horror.auditorScrape(mp, true);
+        this.host.flash(0.42);
+        this.host.shake(0.03);
+        return true;
+      }
+      return false;
+    }
+    if (
+      this.floor === 'deck' &&
+      this.deckPhase === 'reveal' &&
+      !this.copyShot &&
+      !this.exitReady &&
+      this.revealT > 2.3 &&
+      this.copySelf.group.visible
+    ) {
+      const cp = cam.getWorldPosition(new THREE.Vector3());
+      const wx = PATH[3][0];
+      const aim = this.facing(cam, new THREE.Vector3(wx, FLOORS.deck + 1.85, 62.95));
+      if (cp.z < 63.2 && Math.abs(cp.z - 62.95) < 32 && Math.abs(cp.x - wx) < 14 && aim > 0.78) {
+        this.copyShot = true;
+        this.copyShotT = this.revealT;
+        this.copyGun.visible = true;
+        this.host.horror.glassStress(this._vA.set(wx, FLOORS.deck + 2.2, 62.95), 0.95);
+        this.host.flash(0.36);
+        this.host.shake(0.038);
+        this.host.glitch(0.44);
+        void this.host.audio.playOneShot('sfx_creak', {
+          volume: 0.5,
+          rate: 0.66,
+          maxDuration: 0.9,
+          position: new THREE.Vector3(wx, FLOORS.deck + 1.3, 68),
+          refDistance: 8,
+          maxDistance: 60,
+        });
+        return true;
+      }
     }
     return false;
   }
@@ -1676,6 +1740,12 @@ export class YellowTestWorld extends LevelWorld {
     this.copySelf.group.visible = false;
     this.copySelf.reach = 0;
     this.copySelf.headTurn.set(0, 0, 0);
+    this.copyShot = false;
+    this.copyShotT = -1;
+    this.copySatSfx = false;
+    this.copyGun.visible = false;
+    this.copyGun.position.set(-0.3, 0.84, 0.14);
+    this.copyGun.rotation.set(0.35, 0, 0);
     this.copyRows.forEach((r, i) => {
       r.visible = false;
       this.copyLampMats[i]?.color.setHex(0x181308);
@@ -1683,6 +1753,10 @@ export class YellowTestWorld extends LevelWorld {
     });
     this.copyWindowMat.opacity = 0.42;
     this.copyWindowMat.color.setHex(0xffd98a);
+    // The revolver always has one round left for the glass.
+    if (!h.rig.strange) h.rig.setStrangeGun(true, 1);
+    else if (h.rig.ammo < 1) h.rig.ammo = 1;
+    h.rig.setPistolDrawn(true);
     h.horror.vacuumDrop(0.7);
     h.horror.holdBreath(5.5);
     void h.audio.playOneShot('sfx_slam', {
@@ -1702,11 +1776,15 @@ export class YellowTestWorld extends LevelWorld {
     this.revealT += dt;
     const t = this.revealT;
     const past = (at: number): boolean => t0 < at && t >= at;
+    // Normally the lamps die at 8s; if you fire at the copies, hold the scene for the reflection's answer.
+    const endAt = this.copyShot ? Math.max(8.0, this.copyShotT + 3.6) : 8.0;
+    const sitT = this.copyShot ? THREE.MathUtils.smoothstep(t, this.copyShotT + 0.12, this.copyShotT + 0.85) : 0;
+    const armT = this.copyShot ? THREE.MathUtils.smoothstep(t, this.copyShotT + 0.65, this.copyShotT + 1.75) : 0;
 
     // The glass clears; four rows of the copy office light up one after another.
     this.copyWindowMat.opacity = THREE.MathUtils.lerp(0.42, 0.13, THREE.MathUtils.smoothstep(t, 0.2, 1.6));
-    // After the reveal the glass turns opaque and dead black.
-    const soot = THREE.MathUtils.smoothstep(t, 5.0, 5.25);
+    // At the end the glass turns opaque and dead black.
+    const soot = THREE.MathUtils.smoothstep(t, endAt - 0.25, endAt);
     if (soot > 0) {
       this.copyWindowMat.opacity = THREE.MathUtils.lerp(this.copyWindowMat.opacity, 0.86, soot);
       this.copyWindowMat.color.setRGB(
@@ -1730,12 +1808,35 @@ export class YellowTestWorld extends LevelWorld {
         h.glitch(0.1);
       }
       // Every copy rises from its chair a row at a time and stands facing the glass.
-      const rise = THREE.MathUtils.smoothstep(t, 1.8 + r * 0.3, 2.7 + r * 0.3);
+      // One round "reminds" them: they all sit back down together.
+      const rise = THREE.MathUtils.smoothstep(t, 1.8 + r * 0.3, 2.7 + r * 0.3) * (1 - sitT);
       for (const st of this.copyStanders[r] ?? []) st.position.y = (st.userData.baseY as number) + rise * 0.55;
     }
 
     if (past(0.9)) this.cue('final_reveal', 'yellow_final_reveal', true);
-    if (past(2.9)) this.cue('final_turn', 'yellow_final_turn', true);
+    if (past(2.9) && !this.copyShot) this.cue('final_turn', 'yellow_final_turn', true);
+    if (this.copyShot) {
+      if (t > this.copyShotT + 0.4) this.cue('final_remind', 'yellow_final_remind', true);
+      if (t > this.copyShotT + 2.1) this.cue('final_reflect', 'yellow_final_reflect', true);
+      if (!this.copySatSfx && sitT > 0.4) {
+        this.copySatSfx = true;
+        void h.audio.playOneShot('sfx_slam', {
+          volume: 0.34,
+          rate: 0.82,
+          position: this._vA.set(PATH[3][0], y + 1.2, 68),
+          refDistance: 8,
+          maxDistance: 60,
+        });
+        void h.audio.playOneShot('sfx_creak', {
+          volume: 0.32,
+          rate: 0.7,
+          maxDuration: 0.8,
+          position: this._vA.set(PATH[3][0], y + 1.2, 70),
+          refDistance: 8,
+          maxDistance: 60,
+        });
+      }
+    }
 
     // Your own double appears at the glass.
     if (t > 1.5) {
@@ -1746,25 +1847,44 @@ export class YellowTestWorld extends LevelWorld {
         this.copySelf.play('Idle', 1);
         h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.6, zGlass), 0.75);
       }
-      this.copySelf.headTurn.y = Math.sin(elapsed * 0.8) * 0.09;
-      this.copySelf.headTurn.z = THREE.MathUtils.smoothstep(t, 2.2, 3.0) * 0.16;
-      this.copySelf.reach = THREE.MathUtils.smoothstep(t, 3.4, 4.5);
+      this.copySelf.headTurn.y = this.copyShot ? Math.sin(elapsed * 0.5) * 0.025 : Math.sin(elapsed * 0.8) * 0.09;
+      this.copySelf.headTurn.z = this.copyShot
+        ? armT * 0.05
+        : THREE.MathUtils.smoothstep(t, 2.2, 3.0) * 0.16;
+      const reachAtGlass = THREE.MathUtils.smoothstep(t, 3.4, 4.5);
+      this.copySelf.reach = this.copyShot ? Math.max(reachAtGlass, armT) : reachAtGlass;
+      // The reflection copies YOU, not the copies: it raises the revolver back at the glass.
+      if (this.copyShot) {
+        this.copyGun.visible = true;
+        this.copyGun.position.set(
+          THREE.MathUtils.lerp(-0.3, -0.2, armT),
+          THREE.MathUtils.lerp(0.84, 1.43, armT) + Math.sin(elapsed * 2.6) * 0.004 * armT,
+          THREE.MathUtils.lerp(0.14, 0.36, armT)
+        );
+        this.copyGun.rotation.x = THREE.MathUtils.lerp(0.35, 0, armT);
+      }
       this.copySelf.update(dt);
     }
 
-    this.dread = THREE.MathUtils.lerp(this.dread, t < 5 ? 0.9 : 0.5, dt * 2);
-    this.proximity = THREE.MathUtils.lerp(this.proximity, t < 5 ? 0.85 : 0, dt * 2);
+    this.dread = THREE.MathUtils.lerp(this.dread, t < endAt ? 0.9 : 0.5, dt * 2);
+    this.proximity = THREE.MathUtils.lerp(this.proximity, t < endAt ? 0.85 : 0, dt * 2);
 
     // The lamps die all at once, the glass goes black, and the way home opens on this side.
-    if (past(5.0)) {
+    if (past(endAt)) {
       this.copyRows.forEach((r) => (r.visible = false));
       this.copySelf.group.visible = false;
+      this.copyGun.visible = false;
       this.exitReady = true;
       this.exitRift.group.visible = true;
       h.blackout(0.6);
       h.glitch(0.35);
       h.shake(0.03);
       h.horror.stinger(0.85, 1.8);
+      if (this.copyShot) {
+        h.flash(0.5);
+        h.glitch(0.55);
+        h.shake(0.045);
+      }
       h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.6, zGlass), 1.0);
       void h.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.6 });
       h.voice.line('yellow_final_open', true);
@@ -1791,6 +1911,12 @@ export class YellowTestWorld extends LevelWorld {
     this.copySelf.group.visible = false;
     this.copySelf.reach = 0;
     this.copySelf.headTurn.set(0, 0, 0);
+    this.copyShot = false;
+    this.copyShotT = -1;
+    this.copySatSfx = false;
+    this.copyGun.visible = false;
+    this.copyGun.position.set(-0.3, 0.84, 0.14);
+    this.copyGun.rotation.set(0.35, 0, 0);
     this.copyRows.forEach((row, i) => {
       row.visible = false;
       this.copyLampMats[i]?.color.setHex(0x181308);
@@ -1857,7 +1983,13 @@ export class YellowTestWorld extends LevelWorld {
     }
 
     if (this.deckPhase === 'reveal') {
-      this.objective = this.exitReady ? 'GO HOME · THE WAY IS OPEN' : 'WATCH THE GLASS';
+      this.objective = this.exitReady
+        ? 'GO HOME · THE WAY IS OPEN'
+        : this.copyShot
+          ? 'LOOK AT THE GLASS'
+          : this.revealT > 3.4
+            ? 'REMIND THEM · ONE ROUND'
+            : 'WATCH THE GLASS';
       this.updateReveal(h, dt, elapsed);
     }
 

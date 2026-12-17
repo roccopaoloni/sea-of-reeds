@@ -182,7 +182,9 @@ export const SCRIPT: Record<string, ScriptLine> = {
   yellow_cam: C("That thing in the air is a camera. Isn't mine."),
   yellow_crawler_wakes: U("The gantry's shearing behind you! Run! Don't stop till the glass!"),
   yellow_final_reveal: C("That's this floor behind the glass. Every desk. Every one of them is you."),
-  yellow_final_turn: C("They're standing up. Don't wave back. Don't move."),
+  yellow_final_turn: C("They're standing up. Don't wave back. Don't move. If you're still holding that revolver—one round might remind them."),
+  yellow_final_remind: U("One round. Every one of them sits back down—like they remembered whose desk it was."),
+  yellow_final_reflect: C("It isn't copying them anymore. Look at the glass. It's copying you. It's raising the gun."),
   yellow_final_open: C("The glass is dark. The way home is at your feet. Go."),
   yellow_mimic_caught: C("It got you. You woke at the elevator with your lamp out. Start again."),
   yellow_retry: U("It took the gantry. You're back at the corner—go, before it starts again!"),
@@ -255,6 +257,7 @@ export const SCRIPT: Record<string, ScriptLine> = {
   photo_harvester: U("Look at its chest in that print—that's green-brown liquid pouring out of a bullet hole. Get away from Tube Ten."),
   photo_mimic: U("That's your harness. That's your lamp. Its head is on backwards. Get away from it."),
   photo_self: C("The picture's just glass. And you, on the far side of it."),
+  photo_self_armed: C("That's not a copy standing behind the glass. That's me, on the other side, holding the gun the way I am."),
   photo_film_out: C("That's the last of your film."),
   photo_mirror: C("You're not in that one. I can see the glass, I can see the lantern. You're not in it."),
 };
