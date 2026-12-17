@@ -226,6 +226,7 @@ export interface VioletWorldSnapshot {
 
 export type NetMessage =
   | { type: 'join_req'; peerId: string }
+  | { type: 'host_dialback' }
   | { type: 'join_reject'; reason: string }
   | {
       type: 'welcome';

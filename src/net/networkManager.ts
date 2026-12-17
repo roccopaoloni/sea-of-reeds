@@ -29,54 +29,77 @@ const PEER_PREFIX = 'seaofreeds-093-';
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 /**
- * Multi-STUN + OpenRelay TURN (UDP + TCP/TLS 443) ICE configuration so players behind
- * Symmetric NAT, CGNAT, mobile/5G, or strict firewalls can always connect to any host.
+ * STUN-only by default. Every URL below is reachable and answers in a few ms, so PeerJS's
+ * non-trickle ICE gathering completes quickly.
+ *
+ * IMPORTANT: the old "free" public relay `turn:openrelay.metered.ca` has been shut down and
+ * its hostname now resolves to 192.0.2.1 (a blackhole). Listing dead TURN servers makes ICE
+ * gathering stall for 20s+ (PeerJS only sends the offer once gathering finishes), which broke
+ * *every* join with a fake "NAT/firewall blocked" error. TURN is therefore only added when
+ * real credentials are supplied.
  */
-function buildIceServers(): RTCIceServer[] {
-  const servers: RTCIceServer[] = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:openrelay.metered.ca:80' },
-    {
-      urls: 'turn:openrelay.metered.ca:80',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-  ];
+const STUN_URLS = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478',
+  'stun:stun.nextcloud.com:443',
+];
+
+/** Lets a player drop relay credentials into the browser console without a rebuild. */
+export const RUNTIME_ICE_KEY = 'seaofreeds.iceServers';
+
+function readRuntimeIceServers(): RTCIceServer[] {
+  try {
+    const raw = window.localStorage.getItem(RUNTIME_ICE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as RTCIceServer | RTCIceServer[];
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list.filter((s) => {
+      if (!s || typeof s !== 'object') return false;
+      const urls = (s as RTCIceServer).urls;
+      return typeof urls === 'string' ? urls.length > 0 : Array.isArray(urls) && urls.length > 0;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function buildIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = STUN_URLS.map((urls) => ({ urls }));
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-  if (env?.VITE_TURN_URL) {
-    servers.unshift({
-      urls: env.VITE_TURN_URL,
+  const envUrls = (env?.VITE_TURN_URL ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (env && envUrls.length > 0) {
+    servers.push({
+      urls: envUrls.length === 1 ? envUrls[0] : envUrls,
       username: env.VITE_TURN_USER,
       credential: env.VITE_TURN_PASS,
     });
   }
+  servers.push(...readRuntimeIceServers());
   return servers;
 }
 
+export function hasTurnServer(servers: RTCIceServer[] = buildIceServers()): boolean {
+  return servers.some((s) => {
+    const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return urls.some((u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:')));
+  });
+}
+
 function buildPeerOptions(forceRelay = false): { debug: number; config: RTCConfiguration } {
+  const iceServers = buildIceServers();
+  // Never force relay-only ICE unless a relay actually exists — otherwise the connection can
+  // never succeed and the failure looks like a firewall problem.
+  const relayOnly = forceRelay && hasTurnServer(iceServers);
   return {
     debug: 1,
     config: {
-      iceServers: buildIceServers(),
-      iceCandidatePoolSize: 4,
-      ...(forceRelay ? { iceTransportPolicy: 'relay' as RTCIceTransportPolicy } : {}),
+      iceServers,
+      iceCandidatePoolSize: 0,
+      ...(relayOnly ? { iceTransportPolicy: 'relay' as RTCIceTransportPolicy } : {}),
     },
   };
 }
@@ -141,6 +164,11 @@ export class NetworkManager {
   private peer: Peer | null = null;
   private hostConn: DataConnection | null = null;
   private clientConns: Map<string, DataConnection> = new Map();
+  /** While joining: accepts the host's dial-back connection when our own offer cannot punch through. */
+  private pendingHostConnHandler: ((conn: DataConnection) => void) | null = null;
+  /** Host-side reverse connections opened for guests whose outbound offer failed. */
+  private dialbacks: Map<string, DataConnection> = new Map();
+  private dialbackTimers: Map<string, number> = new Map();
   private voiceCalls: Map<string, MediaConnection> = new Map();
   private localStream: MediaStream | null = null;
 
@@ -259,18 +287,36 @@ export class NetworkManager {
     this.disconnect();
     this.localStream = await this.acquireStreamSafely();
 
-    // First attempt: normal ICE (direct P2P + automatic TURN fallback).
-    // If NAT/firewall stalls direct ICE, retry once forcing TURN relay so Symmetric NAT / CGNAT always connects!
-    try {
-      return await this.attemptJoinLobby(code, false, 12000);
-    } catch (err) {
-      const msg = (err as Error)?.message || '';
-      const isHardReject =
-        msg.includes('not found') || msg.includes('full') || msg.includes('valid lobby code');
-      if (isHardReject) throw err;
-      this.disconnect();
-      return await this.attemptJoinLobby(code, true, 14000);
+    // PeerJS does not trickle ICE: the offer is only sent once candidate gathering finishes,
+    // which can legitimately take 15s+ on a strict/slow network. The old 12s timeout made a
+    // slow-but-working join look exactly like "NAT blocked".
+    const attempts: Array<{ forceRelay: boolean; timeoutMs: number }> = [
+      { forceRelay: false, timeoutMs: 22000 },
+    ];
+    if (hasTurnServer()) {
+      // A real relay exists: retry forcing it so Symmetric NAT / CGNAT always gets through.
+      attempts.push({ forceRelay: true, timeoutMs: 20000 });
+    } else {
+      attempts.push({ forceRelay: false, timeoutMs: 18000 });
     }
+
+    let lastError: Error | null = null;
+    for (const attempt of attempts) {
+      try {
+        return await this.attemptJoinLobby(code, attempt.forceRelay, attempt.timeoutMs);
+      } catch (err) {
+        lastError = err as Error;
+        const msg = lastError?.message ?? '';
+        const isHardReject =
+          msg.includes('not found') ||
+          msg.includes('full') ||
+          msg.includes('valid lobby code') ||
+          msg.includes('rejected');
+        if (isHardReject) throw lastError;
+        this.disconnect();
+      }
+    }
+    throw lastError ?? new Error('Could not join lobby.');
   }
 
   private attemptJoinLobby(code: string, forceRelay: boolean, timeoutMs: number): Promise<LobbySnapshot> {
@@ -279,7 +325,18 @@ export class NetworkManager {
     return new Promise((resolve, reject) => {
       let settled = false;
       let joinReqInterval: number | null = null;
-      let lastIceState = 'new';
+      let activeConn: DataConnection | null = null;
+      const diag = {
+        path: forceRelay ? 'relay' : 'direct',
+        ice: 'new',
+        gather: 'new',
+        signaling: 'new',
+        answered: false,
+        host: 0,
+        srflx: 0,
+        relay: 0,
+        open: false,
+      };
       const peer = new Peer(buildPeerOptions(forceRelay));
       this.peer = peer;
 
@@ -289,50 +346,106 @@ export class NetworkManager {
           window.clearInterval(joinReqInterval);
           joinReqInterval = null;
         }
+        this.pendingHostConnHandler = null;
+      };
+
+      const fail = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        this.disconnect();
+        reject(error);
+      };
+
+      const describeFailure = (): string => {
+        if (!diag.answered) {
+          return `No answer from the host (${diag.path}). Press JOIN again.`;
+        }
+        if (diag.ice !== 'connected' && diag.ice !== 'completed') {
+          return `NAT/firewall blocked the ${diag.path} connection (ice ${diag.ice}, ${diag.srflx} public candidates). Have this player HOST, or disable VPN/WebRTC blockers.`;
+        }
+        return `Reached the host but the lobby handshake stalled (${diag.path}). Press JOIN again.`;
       };
 
       const timeout = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          clearTimers();
-          this.disconnect();
-          const detail =
-            lastIceState === 'failed' || lastIceState === 'checking' || lastIceState === 'new'
-              ? `NAT/firewall blocked WebRTC (${lastIceState}). Try disabling VPN/WebRTC blockers.`
-              : `Could not reach lobby ${code}. Check the code and ensure the host is live.`;
-          reject(new Error(detail));
-        }
+        console.warn('[net] join diagnostics', { code, ...diag });
+        fail(new Error(describeFailure()));
       }, timeoutMs);
 
-      peer.on('open', (id) => {
-        this.myId = id;
-        this.roomCode = code;
-        this.setupPeerListeners(peer);
+      const watchPeerConnection = (pc: RTCPeerConnection | null | undefined) => {
+        if (!pc) return;
+        diag.ice = pc.iceConnectionState;
+        diag.gather = pc.iceGatheringState;
+        diag.signaling = pc.signalingState;
+        diag.answered = !!pc.remoteDescription;
+        pc.addEventListener('iceconnectionstatechange', () => {
+          diag.ice = pc.iceConnectionState;
+          if (pc.iceConnectionState === 'failed' && !settled) {
+            // Don't give up instantly: the host may still dial us back (that fires ~6s after
+            // our offer). If nothing lands, fail with a precise reason instead of waiting out
+            // the whole timeout.
+            window.setTimeout(() => {
+              if (settled || activeConn) return;
+              console.warn('[net] join diagnostics', { code, ...diag });
+              fail(new Error(describeFailure()));
+            }, 9000);
+          }
+        });
+        pc.addEventListener('icegatheringstatechange', () => {
+          diag.gather = pc.iceGatheringState;
+        });
+        pc.addEventListener('signalingstatechange', () => {
+          diag.signaling = pc.signalingState;
+          diag.answered = !!pc.remoteDescription;
+        });
+        pc.addEventListener('icecandidate', (evt) => {
+          const type = evt.candidate?.type;
+          if (type === 'host') diag.host += 1;
+          else if (type === 'srflx' || type === 'prflx') diag.srflx += 1;
+          else if (type === 'relay') diag.relay += 1;
+        });
+      };
 
-        const conn = peer.connect(hostPeerId, { reliable: true });
-        this.hostConn = conn;
-
-        // Track underlying WebRTC ICE state for fast relay fallback & accurate error diagnostics
-        const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
-        if (pc) {
-          pc.addEventListener('iceconnectionstatechange', () => {
-            lastIceState = pc.iceConnectionState;
-            if (!settled && pc.iceConnectionState === 'failed') {
-              settled = true;
-              clearTimers();
-              this.disconnect();
-              reject(new Error(`WebRTC ICE failed (${forceRelay ? 'relay' : 'direct'}).`));
-            }
-          });
+      /** Wire a connection (our own outbound one, or the host's dial-back) as the host link. */
+      const adoptHostConn = (conn: DataConnection) => {
+        if (settled) {
+          try {
+            conn.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        if (activeConn && activeConn !== conn && activeConn.open) {
+          try {
+            conn.close();
+          } catch {
+            // ignore
+          }
+          return;
         }
 
+        watchPeerConnection((conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection);
+
         conn.on('open', () => {
-          this.sendToHost({ type: 'join_req', peerId: id });
+          if (settled) return;
+          if (activeConn && activeConn !== conn && activeConn.open) {
+            try {
+              conn.close();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          activeConn = conn;
+          diag.open = true;
+          this.hostConn = conn;
+          this.sendToHost({ type: 'join_req', peerId: this.myId });
           // Retry join_req every 1.4s until welcome arrives (guards against PeerJS data-channel open race)
           if (joinReqInterval !== null) window.clearInterval(joinReqInterval);
           joinReqInterval = window.setInterval(() => {
             if (!settled && conn.open) {
-              this.sendToHost({ type: 'join_req', peerId: id });
+              this.sendToHost({ type: 'join_req', peerId: this.myId });
             }
           }, 1400);
         });
@@ -375,50 +488,80 @@ export class NetworkManager {
         });
 
         conn.on('close', () => {
-          if (!settled) {
-            settled = true;
-            clearTimers();
-            this.disconnect();
-            reject(new Error('Connection to host closed.'));
+          if (settled) {
+            if (this.role === 'client' && activeConn === conn) {
+              this.disconnect();
+              this.cb.onHostDisconnected('Host closed the lobby or lost connection.');
+            }
             return;
           }
-          if (this.role === 'client') {
-            this.disconnect();
-            this.cb.onHostDisconnected('Host closed the lobby or lost connection.');
-          }
+          // Ignore a dead parallel attempt (e.g. our outbound offer) while another link is
+          // still being established; the timeout owns the failure in that case.
+          if (activeConn !== conn) return;
+          settled = true;
+          clearTimers();
+          this.disconnect();
+          reject(new Error(`Connection to lobby ${code} closed before joining.`));
         });
 
         conn.on('error', () => {
-          if (!settled) {
+          if (!settled && activeConn === conn) {
             settled = true;
             clearTimers();
             this.disconnect();
             reject(new Error(`Failed to connect to lobby ${code}.`));
           }
         });
+      };
+
+      // Strict-NAT rescue: the host may dial us back when our own offer cannot punch through.
+      this.pendingHostConnHandler = (conn) => {
+        if (conn.peer !== hostPeerId) {
+          try {
+            conn.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        adoptHostConn(conn);
+      };
+
+      peer.on('open', (id) => {
+        this.myId = id;
+        this.roomCode = code;
+        this.setupPeerListeners(peer);
+
+        const conn = peer.connect(hostPeerId, { reliable: true });
+        this.hostConn = conn;
+        adoptHostConn(conn);
       });
 
       peer.on('error', (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimers();
-          this.disconnect();
-          const kind = (err as { type?: string }).type;
-          if (kind === 'peer-unavailable') {
-            reject(new Error(`Lobby "${code}" not found.`));
-          } else {
-            reject(new Error(err.message || 'Network error joining lobby.'));
-          }
+        const kind = (err as { type?: string }).type;
+        if (kind === 'peer-unavailable') {
+          fail(new Error(`Lobby "${code}" not found.`));
+          return;
         }
+        fail(new Error(err.message || 'Network error joining lobby.'));
       });
     });
   }
 
   private setupPeerListeners(peer: Peer): void {
-    // Incoming WebRTC data connection (Host only)
+    // Incoming WebRTC data connection (host: a joining player / client: the host dialling back)
     peer.on('connection', (conn) => {
       if (this.role !== 'host') {
-        conn.close();
+        const handler = this.pendingHostConnHandler;
+        if (handler) {
+          handler(conn);
+        } else {
+          try {
+            conn.close();
+          } catch {
+            // ignore
+          }
+        }
         return;
       }
 
@@ -435,6 +578,9 @@ export class NetworkManager {
       conn.on('error', () => {
         this.handleClientDisconnect(conn.peer);
       });
+
+      // If this guest's own outbound offer cannot punch through their NAT, we call them back.
+      this.scheduleDialBack(conn);
     });
 
     // Incoming WebRTC voice media call (Host & Clients)
@@ -465,6 +611,56 @@ export class NetworkManager {
         this.voice.removeRemoteStream(call.peer);
       });
     });
+  }
+
+  /**
+   * Strict-NAT rescue: when a guest's inbound connection never opens (their outbound
+   * hole-punch failed), the host dials *them* instead. This mirrors the direction that
+   * already works for players who can only host, and costs nothing when the normal
+   * connection opens on its own.
+   */
+  private scheduleDialBack(conn: DataConnection): void {
+    const peerId = conn.peer;
+    if (this.dialbacks.has(peerId) || this.dialbackTimers.has(peerId)) return;
+
+    const timer = window.setTimeout(() => {
+      this.dialbackTimers.delete(peerId);
+      if (conn.open || !this.peer || this.role !== 'host' || this.dialbacks.has(peerId)) return;
+
+      let back: DataConnection;
+      try {
+        back = this.peer.connect(peerId, { reliable: true });
+      } catch {
+        return;
+      }
+      this.dialbacks.set(peerId, back);
+
+      back.on('open', () => {
+        try {
+          back.send({ type: 'host_dialback' } satisfies NetMessage);
+        } catch {
+          // ignore
+        }
+        this.clientConns.set(peerId, back);
+      });
+
+      back.on('data', (raw) => {
+        const msg = raw as NetMessage;
+        if (!msg || typeof msg !== 'object') return;
+        this.handleHostMessage(back, msg);
+      });
+
+      back.on('close', () => {
+        if (this.dialbacks.get(peerId) === back) this.dialbacks.delete(peerId);
+        if (this.clientConns.get(peerId) === back) this.handleClientDisconnect(peerId);
+      });
+
+      back.on('error', () => {
+        if (this.dialbacks.get(peerId) === back) this.dialbacks.delete(peerId);
+      });
+    }, 6000);
+
+    this.dialbackTimers.set(peerId, timer);
   }
 
   private syncVoiceMesh(): void {
@@ -1171,6 +1367,18 @@ export class NetworkManager {
       }
     }
     this.clientConns.clear();
+
+    this.pendingHostConnHandler = null;
+    for (const timer of this.dialbackTimers.values()) window.clearTimeout(timer);
+    this.dialbackTimers.clear();
+    for (const conn of this.dialbacks.values()) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.dialbacks.clear();
 
     if (this.hostConn) {
       try {
