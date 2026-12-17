@@ -100,7 +100,7 @@ const HOMECOMING: Record<DiscColor, string> = {
   blue: 'Subject returned. Thirty-seven handprints on the glass. All of them on the far side.',
   green: 'Subject returned. Cable paid out: 53 m. Cable recovered: 61 m.',
   violet: 'Four escorts sent. Three returned. All three remember five.',
-  yellow: 'Subject returned humming. Asked to stop. Did not appear to know.',
+  yellow: 'Subject returned. Behind the glass: this floor, fully staffed. Every copy was the subject.',
   red: '',
 };
 

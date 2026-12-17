@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { loadGLBModel } from '../engine/assetLoader';
 import { createContactShadow } from '../engine/ps1Materials';
 import { BoxCollider, hasLineOfSight, moveWithHorizontalCollisions } from './collision';
+import { Figure } from './figure';
 
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
@@ -41,6 +42,8 @@ export class TheAuditor {
   private lastKnownPos = new THREE.Vector3();
   private hasLastKnown = false;
   public active = false;
+  /** While > 0 the Auditor reels from a revolver hit: cannot walk or grab. */
+  public staggerT = 0;
 
   constructor(waypoints: THREE.Vector3[]) {
     this.waypoints = waypoints;
@@ -92,6 +95,8 @@ export class TheAuditor {
     this.active = on;
     this.group.visible = on;
     this.hasLastKnown = false;
+    this.staggerT = 0;
+    this.group.rotation.z = 0;
     if (on && nearPos && this.waypoints.length > 0) {
       let best = 0;
       let bestScore = Infinity;
@@ -112,6 +117,26 @@ export class TheAuditor {
       this.alert = 0;
       this.rushTime = 0;
     }
+  }
+
+  /** Put the Auditor on a specific waypoint index (vault armory lock-in). */
+  public place(pos: THREE.Vector3, wpIdx = 0): void {
+    this.group.position.copy(pos);
+    const n = this.waypoints.length;
+    if (n > 0) this.wpIdx = ((wpIdx % n) + n) % n;
+    this.alert = 0;
+    this.hasLastKnown = false;
+    this.rushTime = 0;
+    this.staggerT = 0;
+    this.group.rotation.z = 0;
+  }
+
+  /** Knocked reeling by a Strange Revolver round. */
+  public stagger(dur = 3.2): void {
+    this.staggerT = Math.max(this.staggerT, dur);
+    this.alert = 0;
+    this.hasLastKnown = false;
+    this.rushTime = 0;
   }
 
   public update(
@@ -172,9 +197,20 @@ export class TheAuditor {
       }
     }
 
+    const reeling = this.staggerT > 0;
+    if (reeling) {
+      this.staggerT = Math.max(0, this.staggerT - dt);
+      this.alert = 0;
+      this.hasLastKnown = false;
+      this.rushTime = 0;
+      this.group.rotation.z = Math.sin(elapsed * 36) * 0.10 * Math.min(1, this.staggerT * 1.8);
+    } else if (this.group.rotation.z !== 0) {
+      this.group.rotation.z = 0;
+    }
+
     _vB.set(target.x - this.group.position.x, 0, target.z - this.group.position.z);
     const stepD = _vB.length();
-    if (stepD > 0.05) {
+    if (!reeling && stepD > 0.05) {
       _vB.divideScalar(stepD);
       const moveAmt = Math.min(stepD, speed * dt);
       if (colliders.length > 0) {
@@ -213,17 +249,17 @@ export class TheAuditor {
       this.armR.rotation.z = res.alerted ? 0.4 : 0.18;
     }
 
-    this.lamp.intensity = (res.alerted ? 5.2 : 1.1) + Math.sin(elapsed * 19) * (res.alerted ? 1.2 : 0.2);
+    this.lamp.intensity = reeling ? 7.2 * (Math.sin(elapsed * 44) > 0 ? 1 : 0.2) : (res.alerted ? 5.2 : 1.1) + Math.sin(elapsed * 19) * (res.alerted ? 1.2 : 0.2);
 
     this.scrapeTimer -= dt;
-    if (this.scrapeTimer <= 0 && dist < 17) {
+    if (!reeling && this.scrapeTimer <= 0 && dist < 17) {
       this.scrapeTimer = res.alerted ? 1.15 : 2.8 + Math.random() * 1.6;
       res.scrapeTick = true;
     }
 
     res.dread = THREE.MathUtils.clamp((1 - dist / 16) * (res.alerted ? 1.0 : 0.62), 0, 1);
-    // Physical contact ALWAYS catches you (no crouch-invincibility cheese!)
-    if (hasLOS && dist < (res.alerted ? 1.42 : 0.85)) {
+    // Physical contact ALWAYS catches you (no crouch-invincibility cheese!) — unless it is reeling from a shot.
+    if (!reeling && hasLOS && dist < (res.alerted ? 1.42 : 0.85)) {
       res.caught = true;
     }
     return res;
@@ -232,6 +268,154 @@ export class TheAuditor {
   public dispose(): void {
     this.fallback.geometry.dispose();
     (this.fallback.material as THREE.Material).dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1b. THE DOUBLE / MIMIC (Yellow Floor +115 silence stalker — player.glb)
+// ---------------------------------------------------------------------------
+export interface MimicUpdateResult {
+  dist: number;
+  caught: boolean;
+  frozen: boolean;
+  dread: number;
+}
+
+/**
+ * The tape dies and something wearing your harness is standing behind you.
+ * - It only moves while the hymn is silent AND you are not looking at it (it freezes in your view cone).
+ * - It is set down behind you and never comes from the front: it walks BACKWARDS toward you, face-on.
+ * - Wrong feature, obvious up close: its head sits on backwards, 180° round on the neck.
+ * - Getting caught is a static blackout (world resets you), never an "eaten and respawn" loop.
+ */
+export class TheMimic {
+  public readonly group = new THREE.Group();
+  private figure: Figure;
+  public active = false;
+
+  constructor() {
+    // Same model as the player; the carried disc is the only thing it doesn't have.
+    this.figure = new Figure('./models/player.glb', { hide: ['HeldDisc'], glow: 0.5 });
+    // Slight, obvious wrongness: the head is on backwards and the neck is crooked.
+    this.figure.headTurn.set(0.1, Math.PI - 0.22, 0.07);
+    this.figure.frozen = false;
+    this.group.add(this.figure.group);
+    this.group.visible = false;
+  }
+
+  public setActive(on: boolean): void {
+    this.active = on;
+    this.group.visible = on;
+  }
+
+  /** Put the double on the ground behind the player, outside the view cone. */
+  public placeBehind(
+    playerPos: THREE.Vector3,
+    camPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    valid: (x: number, z: number) => boolean
+  ): boolean {
+    // Ground direction from player toward camera = "behind".
+    let bx = camPos.x - playerPos.x;
+    let bz = camPos.z - playerPos.z;
+    const bl = Math.hypot(bx, bz);
+    if (bl < 0.05) {
+      bx = -camDir.x;
+      bz = -camDir.z;
+    } else {
+      bx /= bl;
+      bz /= bl;
+    }
+    const baseAng = Math.atan2(bx, bz);
+    let best: { x: number; z: number; score: number } | null = null;
+    for (let ring = 0; ring < 3 && !best; ring++) {
+      const radius = ring === 0 ? 9.2 : ring === 1 ? 11.8 : 7.4;
+      for (let k = 0; k < 20; k++) {
+        const step = Math.ceil(k / 2) * 0.21;
+        const off = (k % 2 === 0 ? 1 : -1) * step;
+        const a = baseAng + off;
+        const x = playerPos.x + Math.sin(a) * radius;
+        const z = playerPos.z + Math.cos(a) * radius;
+        if (!valid(x, z)) continue;
+        const dx = x - camPos.x;
+        const dz = z - camPos.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const view = (dx / d) * camDir.x + (dz / d) * camDir.z;
+        if (view > 0.1) continue; // never sets down in front of you
+        const score = d - Math.abs(off) * 2.2;
+        if (!best || score > best.score) best = { x, z, score };
+      }
+    }
+    if (!best) return false;
+    this.group.position.set(best.x, playerPos.y, best.z);
+    const yaw = Math.atan2(playerPos.x - best.x, playerPos.z - best.z);
+    this.group.rotation.y = yaw;
+    return true;
+  }
+
+  public update(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    camPos: THREE.Vector3,
+    camDir: THREE.Vector3,
+    silenceActive: boolean,
+    valid: (x: number, z: number) => boolean
+  ): MimicUpdateResult {
+    const res: MimicUpdateResult = { dist: 999, caught: false, frozen: true, dread: 0 };
+    if (!this.active) return res;
+    const g = this.group.position;
+    const dx = playerPos.x - g.x;
+    const dz = playerPos.z - g.z;
+    const dist = Math.hypot(dx, dz);
+    res.dist = dist;
+
+    // View cone test against the actual camera (not just player yaw, so turning your head matters).
+    const tx = g.x - camPos.x;
+    const tz = g.z - camPos.z;
+    const tl = Math.hypot(tx, tz) || 1;
+    const viewDot = (tx / tl) * camDir.x + (tz / tl) * camDir.z;
+    const watched = viewDot > 0.56; // roughly the middle 110° of the screen
+    const canMove = silenceActive && !watched;
+    res.frozen = !canMove;
+
+    // Always face the player (it sees you; you see the back of its head).
+    const yaw = Math.atan2(dx, dz);
+    let dy = yaw - this.group.rotation.y;
+    while (dy > Math.PI) dy -= Math.PI * 2;
+    while (dy < -Math.PI) dy += Math.PI * 2;
+    this.group.rotation.y += dy * Math.min(1, dt * 5.5);
+
+    let moved = false;
+    if (canMove && dist > 1.02) {
+      const speed = dist > 17 ? 2.65 : dist < 5 ? 1.72 : 2.02;
+      const step = Math.min(dist - 0.95, speed * dt);
+      const ux = dx / dist;
+      const uz = dz / dist;
+      const nx = g.x + ux * step;
+      const nz = g.z + uz * step;
+      if (valid(nx, nz)) {
+        g.x = nx;
+        g.z = nz;
+        moved = true;
+      } else if (valid(nx, g.z)) {
+        g.x = nx;
+        moved = true;
+      } else if (valid(g.x, nz)) {
+        g.z = nz;
+        moved = true;
+      }
+    }
+
+    // Wrong feature #2: it moonwalks backwards toward you, face-on.
+    this.figure.play(moved ? 'Walk' : 'Idle', moved ? -1.15 : 1);
+    this.figure.update(dt);
+    // Tiny nervous twitch on top of the backwards head.
+    this.figure.headTurn.x = 0.1 + Math.sin(elapsed * 9.5) * Math.min(0.08, dist < 6 ? 0.06 : 0.015);
+
+    res.caught = canMove && dist < 1.12;
+    res.dread = THREE.MathUtils.clamp(1 - dist / 18, 0, 1) * (watched ? 0.9 : 1);
+    return res;
   }
 }
 
