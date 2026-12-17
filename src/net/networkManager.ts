@@ -28,6 +28,59 @@ import { VoiceAudioManager } from './voiceAudio';
 const PEER_PREFIX = 'seaofreeds-093-';
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
+/**
+ * Multi-STUN + OpenRelay TURN (UDP + TCP/TLS 443) ICE configuration so players behind
+ * Symmetric NAT, CGNAT, mobile/5G, or strict firewalls can always connect to any host.
+ */
+function buildIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:openrelay.metered.ca:80' },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+  ];
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  if (env?.VITE_TURN_URL) {
+    servers.unshift({
+      urls: env.VITE_TURN_URL,
+      username: env.VITE_TURN_USER,
+      credential: env.VITE_TURN_PASS,
+    });
+  }
+  return servers;
+}
+
+function buildPeerOptions(forceRelay = false): { debug: number; config: RTCConfiguration } {
+  return {
+    debug: 1,
+    config: {
+      iceServers: buildIceServers(),
+      iceCandidatePoolSize: 4,
+      ...(forceRelay ? { iceTransportPolicy: 'relay' as RTCIceTransportPolicy } : {}),
+    },
+  };
+}
+
 export type NetRole = 'offline' | 'host' | 'client';
 
 export interface NetworkCallbacks {
@@ -122,16 +175,24 @@ export class NetworkManager {
     return this.lobby.players.find((p) => p.id === peerId) ?? null;
   }
 
+  private async acquireStreamSafely(): Promise<MediaStream | null> {
+    // Never let a stalled mic permission prompt or audio device hang block hosting/joining!
+    return Promise.race([
+      this.voice.ensureLocalStream().catch(() => null),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+    ]);
+  }
+
   public async hostLobby(preferredCode?: string): Promise<LobbySnapshot> {
     this.disconnect();
     const code = sanitizeRoomCode(preferredCode || generateRoomCode()) || generateRoomCode();
     const peerId = `${PEER_PREFIX}${code}`;
 
-    this.localStream = await this.voice.ensureLocalStream();
+    this.localStream = await this.acquireStreamSafely();
 
     return new Promise((resolve, reject) => {
       let settled = false;
-      const peer = new Peer(peerId, { debug: 1 });
+      const peer = new Peer(peerId, buildPeerOptions(false));
       this.peer = peer;
 
       const timeout = window.setTimeout(() => {
@@ -140,7 +201,7 @@ export class NetworkManager {
           this.disconnect();
           reject(new Error('Signaling server timed out. Check your connection and try again.'));
         }
-      }, 12000);
+      }, 15000);
 
       peer.on('open', (id) => {
         if (settled) return;
@@ -196,21 +257,52 @@ export class NetworkManager {
     }
 
     this.disconnect();
+    this.localStream = await this.acquireStreamSafely();
+
+    // First attempt: normal ICE (direct P2P + automatic TURN fallback).
+    // If NAT/firewall stalls direct ICE, retry once forcing TURN relay so Symmetric NAT / CGNAT always connects!
+    try {
+      return await this.attemptJoinLobby(code, false, 12000);
+    } catch (err) {
+      const msg = (err as Error)?.message || '';
+      const isHardReject =
+        msg.includes('not found') || msg.includes('full') || msg.includes('valid lobby code');
+      if (isHardReject) throw err;
+      this.disconnect();
+      return await this.attemptJoinLobby(code, true, 14000);
+    }
+  }
+
+  private attemptJoinLobby(code: string, forceRelay: boolean, timeoutMs: number): Promise<LobbySnapshot> {
     const hostPeerId = `${PEER_PREFIX}${code}`;
-    this.localStream = await this.voice.ensureLocalStream();
 
     return new Promise((resolve, reject) => {
       let settled = false;
-      const peer = new Peer({ debug: 1 });
+      let joinReqInterval: number | null = null;
+      let lastIceState = 'new';
+      const peer = new Peer(buildPeerOptions(forceRelay));
       this.peer = peer;
+
+      const clearTimers = () => {
+        window.clearTimeout(timeout);
+        if (joinReqInterval !== null) {
+          window.clearInterval(joinReqInterval);
+          joinReqInterval = null;
+        }
+      };
 
       const timeout = window.setTimeout(() => {
         if (!settled) {
           settled = true;
+          clearTimers();
           this.disconnect();
-          reject(new Error(`Could not reach lobby ${code}. Check the code and ensure the host is live.`));
+          const detail =
+            lastIceState === 'failed' || lastIceState === 'checking' || lastIceState === 'new'
+              ? `NAT/firewall blocked WebRTC (${lastIceState}). Try disabling VPN/WebRTC blockers.`
+              : `Could not reach lobby ${code}. Check the code and ensure the host is live.`;
+          reject(new Error(detail));
         }
-      }, 12000);
+      }, timeoutMs);
 
       peer.on('open', (id) => {
         this.myId = id;
@@ -220,8 +312,29 @@ export class NetworkManager {
         const conn = peer.connect(hostPeerId, { reliable: true });
         this.hostConn = conn;
 
+        // Track underlying WebRTC ICE state for fast relay fallback & accurate error diagnostics
+        const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+        if (pc) {
+          pc.addEventListener('iceconnectionstatechange', () => {
+            lastIceState = pc.iceConnectionState;
+            if (!settled && pc.iceConnectionState === 'failed') {
+              settled = true;
+              clearTimers();
+              this.disconnect();
+              reject(new Error(`WebRTC ICE failed (${forceRelay ? 'relay' : 'direct'}).`));
+            }
+          });
+        }
+
         conn.on('open', () => {
           this.sendToHost({ type: 'join_req', peerId: id });
+          // Retry join_req every 1.4s until welcome arrives (guards against PeerJS data-channel open race)
+          if (joinReqInterval !== null) window.clearInterval(joinReqInterval);
+          joinReqInterval = window.setInterval(() => {
+            if (!settled && conn.open) {
+              this.sendToHost({ type: 'join_req', peerId: id });
+            }
+          }, 1400);
         });
 
         conn.on('data', (raw) => {
@@ -230,7 +343,7 @@ export class NetworkManager {
 
           if (!settled && msg.type === 'join_reject') {
             settled = true;
-            window.clearTimeout(timeout);
+            clearTimers();
             this.disconnect();
             reject(new Error(msg.reason));
             return;
@@ -238,7 +351,7 @@ export class NetworkManager {
 
           if (!settled && msg.type === 'welcome') {
             settled = true;
-            window.clearTimeout(timeout);
+            clearTimers();
             this.role = 'client';
             this.myId = msg.yourId;
             this.lobby = msg.lobby;
@@ -264,7 +377,7 @@ export class NetworkManager {
         conn.on('close', () => {
           if (!settled) {
             settled = true;
-            window.clearTimeout(timeout);
+            clearTimers();
             this.disconnect();
             reject(new Error('Connection to host closed.'));
             return;
@@ -278,7 +391,7 @@ export class NetworkManager {
         conn.on('error', () => {
           if (!settled) {
             settled = true;
-            window.clearTimeout(timeout);
+            clearTimers();
             this.disconnect();
             reject(new Error(`Failed to connect to lobby ${code}.`));
           }
@@ -288,7 +401,7 @@ export class NetworkManager {
       peer.on('error', (err) => {
         if (!settled) {
           settled = true;
-          window.clearTimeout(timeout);
+          clearTimers();
           this.disconnect();
           const kind = (err as { type?: string }).type;
           if (kind === 'peer-unavailable') {
@@ -424,7 +537,9 @@ export class NetworkManager {
 
     switch (msg.type) {
       case 'join_req': {
-        if (this.lobby.players.length >= MAX_LOBBY_PLAYERS) {
+        const peerId = conn.peer;
+        const alreadyInLobby = this.lobby.players.some((p) => p.id === peerId);
+        if (!alreadyInLobby && this.lobby.players.length >= MAX_LOBBY_PLAYERS) {
           conn.send({
             type: 'join_reject',
             reason: `Lobby is full (${MAX_LOBBY_PLAYERS}/${MAX_LOBBY_PLAYERS} SCP-093 colors in use).`,
@@ -433,23 +548,24 @@ export class NetworkManager {
           return;
         }
 
-        const peerId = conn.peer;
         this.clientConns.set(peerId, conn);
 
-        const reqColor = getRequiredCanonColor(this.lobby.canonStageIndex);
-        const taken = this.lobby.players.map((p) => p.color);
-        const assignedColor = pickUniqueLobbyColor(taken, reqColor);
+        if (!alreadyInLobby) {
+          const reqColor = getRequiredCanonColor(this.lobby.canonStageIndex);
+          const taken = this.lobby.players.map((p) => p.color);
+          const assignedColor = pickUniqueLobbyColor(taken, reqColor);
 
-        const newPlayer: LobbyPlayerInfo = {
-          id: peerId,
-          slot: this.allocateSlot(this.lobby.players),
-          color: assignedColor,
-          hasDisc: this.lobby.activeArea !== 'hub',
-          alive: true,
-          extracted: false,
-          isHost: false,
-        };
-        this.lobby.players.push(newPlayer);
+          const newPlayer: LobbyPlayerInfo = {
+            id: peerId,
+            slot: this.allocateSlot(this.lobby.players),
+            color: assignedColor,
+            hasDisc: this.lobby.activeArea !== 'hub',
+            alive: true,
+            extracted: false,
+            isHost: false,
+          };
+          this.lobby.players.push(newPlayer);
+        }
 
         const blueState = this.lobby.activeArea === 'blue' ? this.cb.getBlueSnapshotForJoiner() : undefined;
         const greenState = this.lobby.activeArea === 'green' ? this.cb.getGreenSnapshotForJoiner() : undefined;
