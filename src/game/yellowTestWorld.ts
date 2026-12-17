@@ -76,7 +76,7 @@ export class YellowTestWorld extends LevelWorld {
   private cab = new THREE.Group();
   private cabDoors: THREE.Mesh[] = [];
   private cabLight = new THREE.PointLight(0xffe2a0, 7, 8, 1.5);
-  private cabOpen = 1;
+  private cabOpen = 0;
   private ride: { to: Floor; t: number; dur: number } | null = null;
   private marks = new THREE.Group();
   private face: 'none' | 'down' | 'gone' = 'none';
@@ -390,7 +390,23 @@ export class YellowTestWorld extends LevelWorld {
     this.cabLight.position.set(0, 2.2, 0);
     const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.03, 0.7), new THREE.MeshBasicMaterial({ color: 0xffe9a8 }));
     bulb.position.y = 2.5;
-    this.cab.add(this.cabLight, bulb);
+    // Interior elevator keypad panel (inside the cab, right-hand wall near the doors)
+    const padFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.62, 0.05),
+      new THREE.MeshStandardMaterial({ color: 0x3a3224, emissive: 0x120e06, roughness: 0.6 })
+    );
+    padFrame.position.set(k - 0.08, 1.32, 0.25);
+    const padGlow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.16, 0.06),
+      new THREE.MeshBasicMaterial({ color: 0xffd98a })
+    );
+    padGlow.position.set(k - 0.09, 1.5, 0.25);
+    const padBtn = new THREE.Mesh(
+      new THREE.BoxGeometry(0.07, 0.07, 0.07),
+      new THREE.MeshBasicMaterial({ color: 0xf2b24e })
+    );
+    padBtn.position.set(k - 0.1, 1.24, 0.25);
+    this.cab.add(this.cabLight, bulb, padFrame, padGlow, padBtn);
     this.cab.position.set(CAB.x, 0, CAB.z);
     this.scene.add(this.cab);
 
@@ -586,9 +602,8 @@ export class YellowTestWorld extends LevelWorld {
         if ((cx + cz * 2) % 4 === 0) cabs.push({ x: x + 1.2, y: 0, z: z + flip * 1.1, yaw: yaw + Math.PI });
         if ((cx * 5 + cz * 3) % 3 !== 0) {
           chairs.push({ x: x + 0.1, y: 0, z: z - flip * 0.35, yaw });
-          const work = flip > 0 ? Math.PI : 0;
-          this.sitters.add(x + 0.05, -0.36, z - flip * 0.32, work, 0.97, 0);
-          this.deskYaws.push(work);
+          // Desks are all empty now (no seated Watchers). The dread comes from the vacancy.
+          this.deskYaws.push(flip > 0 ? Math.PI : 0);
         } else {
           chairs.push({ x: x + 0.6, y: 0, z: z + flip * 0.5, yaw: cx * 1.3 });
         }
@@ -1114,7 +1129,13 @@ export class YellowTestWorld extends LevelWorld {
     if (this.militiaSlow > 0) this.speedScale = Math.min(this.speedScale, 0.52);
 
     if (this.ride) this.updateRide(dt);
-    else this.cabOpen = THREE.MathUtils.lerp(this.cabOpen, 1, dt * 3);
+    else {
+      const p = this.host.player.pos;
+      const nearDoor =
+        Math.abs(p.x - CAB.x) < 2.1 && Math.abs(p.z - (CAB.z + CAB.half + 0.4)) < 2.6 && Math.abs(p.y - FLOORS[this.floor]) < 1.4;
+      const wantOpen = this.inCab() || nearDoor ? 1 : 0;
+      this.cabOpen = THREE.MathUtils.lerp(this.cabOpen, wantOpen, Math.min(1, dt * 4.5));
+    }
     this.cabDoors.forEach((d, i) => (d.position.x = (i ? 1 : -1) * (CAB.half / 2 + this.cabOpen * CAB.half * 0.94)));
     this.shutter.position.y = THREE.MathUtils.clamp(
       this.shutter.position.y + (this.terminalRead && this.faceTimer > 8 ? dt * 0.8 : 0),
@@ -1377,6 +1398,8 @@ export class YellowTestWorld extends LevelWorld {
         this.dread = 0.85;
         const occ = r.t < 8.5 ? 4 : r.t < 10.5 ? 9 : 15;
         this.stamp = `OCCUPANCY ${occ} · OVERLOAD`;
+        // Their smeared silhouettes seep onto the steel one by one while the light struggles.
+        this.marks.visible = r.t > 10.5;
       }
       if (past(9.2)) h.voice.line('yellow_ride_2', true);
       if (past(12.2)) h.horror.hymn({ power: 1.55, slow: 0.92, detune: -700 });

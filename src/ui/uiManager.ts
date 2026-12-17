@@ -91,6 +91,8 @@ export class UIManager {
   private toastEl: HTMLDivElement;
   private ammoEl: HTMLDivElement;
   private kitEl: HTMLDivElement;
+  private staminaEl: HTMLDivElement;
+  private staminaFillEl: HTMLDivElement;
   private captionEl: HTMLDivElement;
   private lockBannerEl: HTMLDivElement;
   private modalEl: HTMLDivElement;
@@ -107,6 +109,7 @@ export class UIManager {
   private lastSpectatorKey = '';
   private lastAmmoKey = '';
   private lastKitKey = '';
+  private lastStaminaKey = '';
   private lastMpLobbyHtml = '';
   private lastMpVoiceHtml = '';
   private lastInHub = false;
@@ -140,6 +143,10 @@ export class UIManager {
       <div class="reticle" id="u-reticle"><i></i><i></i><i></i><i></i></div>
       <div class="prompt-whisper hidden" id="u-prompt"></div>
       <div class="mp-voice-strip hidden" id="u-mp-voice"></div>
+      <div class="stamina-wrap hidden" id="u-stamina">
+        <div class="stamina-lbl">BREATH</div>
+        <div class="stamina-track"><div class="stamina-fill" id="u-stamina-fill"></div></div>
+      </div>
       <div class="hud-bottom-right">
         <div class="ammo-strip hidden" id="u-ammo"></div>
         <div class="kit-strip hidden" id="u-kit"></div>
@@ -187,6 +194,8 @@ export class UIManager {
     this.spectatorEl = this.hudEl.querySelector('#u-spectator')!;
     this.ammoEl = this.hudEl.querySelector('#u-ammo')!;
     this.kitEl = this.hudEl.querySelector('#u-kit')!;
+    this.staminaEl = this.hudEl.querySelector('#u-stamina')!;
+    this.staminaFillEl = this.hudEl.querySelector('#u-stamina-fill')!;
 
     // Live-sync Settings mute checkbox if user presses [M] while Settings is open
     settingsManager.subscribe((s) => {
@@ -462,6 +471,24 @@ export class UIManager {
     const label = strange ? 'RECOVERED RAIL · LMB' : '.38 SERVICE · LMB';
     this.ammoEl.innerHTML = `<span class="ammo-lbl">${label}</span><div class="ammo-pips">${pips}</div>`;
     this.ammoEl.classList.remove('hidden');
+  }
+
+  /** Sprint stamina meter. Hidden in the hub/inside sequences where sprinting is unavailable. */
+  public setStamina(ratio: number | null, exhausted = false): void {
+    if (ratio === null) {
+      if (this.lastStaminaKey !== '') {
+        this.lastStaminaKey = '';
+        this.staminaEl.classList.add('hidden');
+      }
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+    const key = `${pct}|${exhausted ? 1 : 0}`;
+    if (key === this.lastStaminaKey) return;
+    this.lastStaminaKey = key;
+    this.staminaEl.classList.remove('hidden');
+    this.staminaEl.classList.toggle('exhausted', exhausted || pct <= 2);
+    this.staminaFillEl.style.width = `${pct}%`;
   }
 
   /** Control's transmissions carry a tone, and the caption carries a mark for it. Anything else has neither. */

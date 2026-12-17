@@ -663,6 +663,12 @@ export class NetworkManager {
     this.dialbackTimers.set(peerId, timer);
   }
 
+  /** Periodic retry hook: rebuilds voice calls that failed (e.g. NAT hole-punch dropped). */
+  public maintainVoiceMesh(): void {
+    if (!this.peer || !this.lobby || !this.isOnline()) return;
+    this.syncVoiceMesh();
+  }
+
   private syncVoiceMesh(): void {
     if (!this.peer || !this.lobby) return;
     const activeIds = new Set(this.lobby.players.map((p) => p.id));

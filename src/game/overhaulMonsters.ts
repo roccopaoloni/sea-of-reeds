@@ -192,21 +192,25 @@ export class TheAuditor {
 
     // Stepped 10fps uncanny animation preserving Blender bind-pose Y!
     const qTime = Math.floor(elapsed * 10) / 10;
+    const stride = res.alerted ? 2.1 : 1.0;
     if (this.torso) {
-      this.torso.position.y = this.torsoBaseY + Math.sin(qTime * 2.4) * 0.05;
-      this.torso.rotation.z = Math.sin(qTime * 1.9) * 0.04;
+      this.torso.position.y = this.torsoBaseY + Math.abs(Math.sin(qTime * 4.2 * stride)) * (res.alerted ? 0.14 : 0.06);
+      this.torso.rotation.z = Math.sin(qTime * 2.1 * stride) * (res.alerted ? 0.11 : 0.05);
+      this.torso.rotation.x = res.alerted ? 0.16 + Math.sin(qTime * 4.2) * 0.06 : 0.04;
     }
     if (this.head) {
-      const twitch = res.alerted ? Math.sin(elapsed * 28) * 0.12 : Math.sin(qTime * 1.3) * 0.07;
-      this.head.rotation.z = (res.alerted ? 0.32 : 0.12) + twitch;
-      this.head.rotation.x = res.alerted ? -0.18 : 0.06;
+      const twitch = res.alerted ? Math.sin(elapsed * 28) * 0.16 : Math.sin(qTime * 1.3) * 0.09;
+      this.head.rotation.z = (res.alerted ? 0.38 : 0.14) + twitch;
+      this.head.rotation.x = res.alerted ? -0.26 : 0.05;
+      this.head.rotation.y = Math.sin(qTime * 2.6) * 0.34;
     }
     if (this.armL && this.armR) {
-      const reach = res.alerted ? -0.88 : -0.22;
-      this.armL.rotation.x = reach + Math.sin(qTime * 4.5) * 0.16;
-      this.armR.rotation.x = reach - Math.sin(qTime * 4.5) * 0.16;
-      this.armL.rotation.z = res.alerted ? -0.28 : -0.14;
-      this.armR.rotation.z = res.alerted ? 0.28 : 0.14;
+      const swing = Math.sin(qTime * 4.2 * stride) * (res.alerted ? 0.55 : 0.22);
+      const reach = res.alerted ? -1.15 : -0.28;
+      this.armL.rotation.x = reach + swing;
+      this.armR.rotation.x = reach - swing;
+      this.armL.rotation.z = res.alerted ? -0.4 : -0.18;
+      this.armR.rotation.z = res.alerted ? 0.4 : 0.18;
     }
 
     this.lamp.intensity = (res.alerted ? 5.2 : 1.1) + Math.sin(elapsed * 19) * (res.alerted ? 1.2 : 0.2);

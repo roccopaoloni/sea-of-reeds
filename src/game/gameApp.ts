@@ -210,6 +210,12 @@ export class GameApp {
   private store = new GameStateStore();
   private violetHuskHits = 0;
 
+  // Sprint stamina (breath): sprinting is limited, walking is the default pace.
+  private stamina = 1;
+  private staminaRegenDelay = 0;
+  private staminaExhausted = false;
+  private voiceMeshAccum = 0;
+
   private camera: THREE.PerspectiveCamera;
   private fpRig: FirstPersonRig;
   private hubScene: HubScene;
@@ -4086,7 +4092,7 @@ export class GameApp {
     const curH = 1.65 - this.crouchBlend * 0.5;
     const canStand = wantCrouch || hasOverheadClearance(this.playerPos, rad, curH, 1.65, activeColliders);
     const crouch = wantCrouch || !canStand;
-    const sprint = this.input.isDown('ShiftLeft') && !crouch;
+    const wantSprint = this.input.isDown('ShiftLeft') && !crouch;
     this.crouchBlend = THREE.MathUtils.lerp(this.crouchBlend, crouch ? 1 : 0, 1 - Math.exp(-10 * dt));
 
     let fwd = 0;
@@ -4095,6 +4101,39 @@ export class GameApp {
     if (this.input.isDown('KeyS') || this.input.isDown('ArrowDown')) fwd -= 1;
     if (this.input.isDown('KeyD') || this.input.isDown('ArrowRight')) right += 1;
     if (this.input.isDown('KeyA') || this.input.isDown('ArrowLeft')) right -= 1;
+
+    // Sprint costs breath. Once winded you must slow down until you have recovered a little.
+    if (this.staminaExhausted && this.stamina >= 0.28) this.staminaExhausted = false;
+    const movingInput = fwd !== 0 || right !== 0;
+    let sprint =
+      wantSprint &&
+      movingInput &&
+      !crouch &&
+      this.activeArea !== 'inside' &&
+      !this.staminaExhausted &&
+      this.stamina > 0.01;
+    if (sprint) {
+      this.stamina = Math.max(0, this.stamina - dt * 0.155);
+      this.staminaRegenDelay = 1.1;
+      if (this.stamina <= 0.001) {
+        this.stamina = 0;
+        this.staminaExhausted = true;
+        sprint = false;
+      }
+    } else {
+      this.staminaRegenDelay = Math.max(0, this.staminaRegenDelay - dt);
+      if (this.staminaRegenDelay <= 0) {
+        this.stamina = Math.min(1, this.stamina + dt * 0.085);
+      }
+    }
+    if (this.activeArea === 'hub' || this.activeArea === 'inside' || this.activeArea === 'ending') {
+      this.stamina = 1;
+      this.staminaExhausted = false;
+    }
+    this.ui.setStamina(
+      this.activeArea === 'hub' || this.activeArea === 'inside' || this.activeArea === 'ending' ? null : this.stamina,
+      this.staminaExhausted
+    );
 
     const moveDir = new THREE.Vector3();
     if (fwd !== 0 || right !== 0) {
@@ -4111,8 +4150,11 @@ export class GameApp {
           : this.activeArea === 'green'
             ? this.greenWorld.playerSlowFactor
             : 1;
-    const climaxBoost = this.activeArea === 'violet' && this.violetWorld.climaxActive ? 5.95 : 5.15;
-    const speed = (crouch ? 1.45 : sprint && this.activeArea !== 'inside' ? climaxBoost : 3.05) * (this.level?.speedScale ?? 1) * worldSlow;
+    // Deliberately slow, heavy walking pace: the levels are meant to be walked, not rushed.
+    const WALK_SPEED = 2.35;
+    const SPRINT_SPEED = 4.1;
+    const climaxBoost = this.activeArea === 'violet' && this.violetWorld.climaxActive ? 5.2 : SPRINT_SPEED;
+    const speed = (crouch ? 1.3 : sprint ? climaxBoost : WALK_SPEED) * (this.level?.speedScale ?? 1) * worldSlow;
     const before = this.playerPos.clone();
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
@@ -4223,7 +4265,7 @@ export class GameApp {
     }
 
     const dist = Math.hypot(this.playerPos.x - px, this.playerPos.z - pz);
-    const speedRatio = dist / Math.max(dt, 0.001) / 5.15;
+    const speedRatio = dist / Math.max(dt, 0.001) / 4.1;
     this.lastSpeedRatio = speedRatio;
     if (this.isGrounded && dist > 0.0005) {
       this.stepDistAccum += dist;
@@ -4310,6 +4352,17 @@ export class GameApp {
 
     const mode = this.ui.getMode();
     const isOnline = this.net.isOnline();
+    // Radio narration is streamlined in multiplayer so it doesn't drown out voice chat.
+    this.voice.setMultiplayerMode(isOnline && (this.net.lobby?.players.length ?? 0) > 1);
+    if (isOnline) {
+      this.voiceMeshAccum += dt;
+      if (this.voiceMeshAccum >= 2.5) {
+        this.voiceMeshAccum = 0;
+        this.net.maintainVoiceMesh();
+      }
+    } else {
+      this.voiceMeshAccum = 0;
+    }
     const simLive = mode === 'playing' || isOnline;
 
     if (simLive) {
@@ -4516,7 +4569,7 @@ export class GameApp {
       const viewPos = specAv ? specAv.currentPos : this.spectating ? this.camera.position : this.playerPos;
       const effCrouch = specAv ? specAv.currentCrouch : this.crouchBlend;
       const effLantern = specAv ? specAv.lanternOn : this.fpRig.lanternOn;
-      const effSpeed = specAv ? Math.min(1, specAv.moveSpeed / 5.15) : this.lastSpeedRatio;
+      const effSpeed = specAv ? Math.min(1, specAv.moveSpeed / 4.1) : this.lastSpeedRatio;
       if (simActive) {
         const { dreadBoost } = this.greenWorld.update(
           dt,
@@ -4834,7 +4887,7 @@ export class GameApp {
           app.pitch = v;
         },
         get speed() {
-          return app.lastSpeedRatio * 5.15;
+          return app.lastSpeedRatio * 4.1;
         },
         get crouch() {
           return app.crouchBlend;
@@ -4845,6 +4898,15 @@ export class GameApp {
       },
       get leads() {
         return !app.net.isOnline() || app.net.isHost();
+      },
+      get online() {
+        return app.net.isOnline();
+      },
+      get myId() {
+        return app.net.myId;
+      },
+      get playerCount() {
+        return app.net.isOnline() ? Math.max(1, app.net.lobby?.players.filter((p) => p.alive !== false && !p.extracted).length ?? 1) : 1;
       },
       isDown: (code) => this.input.isDown(code),
       glitch: (n) => (this.glitchLevel = Math.max(this.glitchLevel, n)),
@@ -4879,6 +4941,9 @@ export class GameApp {
   }
 
   private leaveLevel(resetTaken = true): void {
+    this.stamina = 1;
+    this.staminaExhausted = false;
+    this.staminaRegenDelay = 0;
     if (this.level) {
       if (this.camera.parent === this.level.scene) this.level.scene.remove(this.camera);
       for (const av of this.remoteAvatars.values()) {

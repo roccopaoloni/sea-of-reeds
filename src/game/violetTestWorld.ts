@@ -258,10 +258,8 @@ export class VioletTestWorld {
   private gelSpawnAccum = 0;
   private brownSprayParticles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
 
-  // Expanded Outer Blank-City Exploration + Floor 74 SeepMass Ambush + Climax FX
+  // Expanded Outer Blank-City Exploration + Climax FX
   private blankCity: VioletBlankCity;
-  private chamberSeep: SeepMass;
-  private chamberSeepAwake = false;
   private climaxHusk: TearsHusk;
   private climaxSeep: SeepMass;
   public playerSlowFactor = 1.0;
@@ -380,11 +378,6 @@ export class VioletTestWorld {
     });
     this.streetRoot.add(this.blankCity.root);
 
-    // Floor 74 broken capsule 002-1 writhing SeepMass oozing into the left aisle (ambushes players passing by!)
-    this.chamberSeep = new SeepMass(this.chamberFogColor, { radius: 1.12, armCount: 5, fogDensity: 0.024 });
-    this.chamberSeep.group.position.set(-2.55, 0.03, -50.6);
-    this.chamberSeep.group.scale.set(1.05, 0.72, 1.05);
-    this.floor74Root.add(this.chamberSeep.group);
 
     // Street Climax monsters & visceral slam telegraph ring + guard wreckage container
     this.climaxHusk = new TearsHusk(this.streetFogColor, { fogDensity: 0.014, scale: 1.12 });
@@ -1947,6 +1940,8 @@ export class VioletTestWorld {
         if (this.panicPhase !== 'idle' && this.panicPhase !== 'pending') return;
         this.panicPhase = 'surrounded';
         this.panicTimer = 0;
+        // Materialize already parted into side ranks instead of bunched in the aisle.
+        for (const w of this.chamberWatchers) w.currentPart = 1;
         this.chamberWatchersGroup.visible = true;
         // Stage Escort-1 dramatically silhouetted at the bright white hallway threshold so you see them
         // walk straight down the parting aisle of 18 Watchers to recover you!
@@ -2204,17 +2199,7 @@ export class VioletTestWorld {
     camera.getWorldPosition(camPos);
     camera.getWorldDirection(camDir);
 
-    // 1. Floor 74 Containment Chamber SeepMass — shootable to break ankle-snare & make it recoil in dark ichor!
-    if (this.currentFloor === 74) {
-      const seepPos = this.chamberSeep.group.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.5, 0));
-      const toSeep = seepPos.clone().sub(camPos);
-      if (toSeep.length() < 18 && toSeep.normalize().dot(camDir) > 0.85) {
-        this.chamberSeep.hitRecoil(3.4);
-        this.spawnIchorBurst(seepPos, 7, 0x3b1f0b);
-        this.cb.onSeepShotHit?.(seepPos);
-        return true;
-      }
-    }
+    // 1. (Floor 74 seep removed — it went nowhere and just sat in the aisle.)
 
     // 2. Check Colossal Unclean Giant (face, torso, or slamming hand) during Street Climax
     if (!this.climaxActive || !this.southUnclean || !this.southUnclean.root.visible) return false;
@@ -2725,18 +2710,26 @@ export class VioletTestWorld {
       }
     }
 
-    // Fire Watchers Panic cleanly the moment player closes the 2nd chart modal and is back in live first-person view!
-    if (this.panicPhase === 'pending' && isPlaying) {
+    // Fire Watchers Panic only once the chart is closed AND every living player has reached the chamber.
+    const inP74Chamber = (pos: THREE.Vector3): boolean =>
+      Math.abs(pos.y - VIOLET_F74_Y) < 2.4 && Math.abs(pos.x) < 11.2 && pos.z < -44.0 && pos.z > -63.0;
+    const watcherGroup = allPlayers && allPlayers.length > 0 ? allPlayers : null;
+    const allInChamber = watcherGroup
+      ? watcherGroup.every((p) => inP74Chamber(p.pos))
+      : inP74Chamber(playerPos);
+    if (this.panicPhase === 'pending' && isPlaying && allInChamber) {
       this.panicTimer += dt;
       if (this.panicTimer >= 0.45) {
         this.emitOrRun('watchers_panic_start', () => this.applyAction('watchers_panic_start'));
       }
+    } else if (this.panicPhase === 'pending' && !allInChamber) {
+      this.panicTimer = 0;
     }
 
     // Floor 74 Panic & Parting Watchers Choreography (Blue D-047 Always-Tracking + Canon Parting Ranks!)
-    if (this.panicPhase !== 'idle' && this.panicPhase !== 'pending' && this.panicPhase !== 'done') {
-      if (isPlaying) this.panicTimer += dt;
-      this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, 0.88, dt * 2.5);
+    if (this.panicPhase !== 'idle' && this.panicPhase !== 'pending') {
+      if (isPlaying && this.panicPhase !== 'done') this.panicTimer += dt;
+      if (this.panicPhase !== 'done') this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, 0.88, dt * 2.5);
 
       if (this.panicPhase === 'surrounded' && this.panicTimer >= 3.2) {
         this.panicPhase = 'rescuing';
@@ -2754,12 +2747,21 @@ export class VioletTestWorld {
       } else if (this.panicPhase === 'parted' && this.panicTimer >= 9.6) {
         this.emitOrRun('watchers_rescued', () => this.applyAction('watchers_rescued'));
       }
+    }
 
-      // Every single Watcher continuously pivots to stay locked onto the player, and parts cleanly during rescue!
-      const partGoal = this.panicPhase === 'rescuing' ? 1.0 : 0.0;
+    if (this.chamberWatchersGroup.visible && this.panicPhase !== 'idle' && this.panicPhase !== 'pending') {
+      // Watchers materialize already parted into side ranks. Each one narrows in on whoever strays
+      // close to it, and parts back out when the player steps away.
+      const watchersPts = watcherGroup ? watcherGroup.map((p) => p.pos) : [playerPos];
       for (let wi = 0; wi < this.chamberWatchers.length; wi++) {
         const w = this.chamberWatchers[wi];
-        w.currentPart = THREE.MathUtils.lerp(w.currentPart, partGoal, dt * 2.4);
+        let nearest = 99;
+        for (const pp of watchersPts) {
+          const d = Math.hypot(pp.x - w.basePos.x, pp.z - w.basePos.z);
+          if (d < nearest) nearest = d;
+        }
+        const partGoal = nearest < 3.1 ? 0 : 1;
+        w.currentPart = THREE.MathUtils.lerp(w.currentPart, partGoal, dt * (nearest < 3.1 ? 2.6 : 1.5));
         w.group.position.copy(w.basePos).addScaledVector(w.partOffset, w.currentPart);
         const dx = playerPos.x - w.group.position.x;
         const dz = playerPos.z - w.group.position.z;
@@ -2771,21 +2773,6 @@ export class VioletTestWorld {
         w.head.rotation.z = w.baseHeadRoll + computeUncannyTwitch(elapsed, wi + 11);
         if (w.armL) w.armL.rotation.x = Math.sin(elapsed * 0.95 + wi) * 0.045;
         if (w.armR) w.armR.rotation.x = -Math.sin(elapsed * 0.88 + wi * 1.3) * 0.045;
-      }
-    } else if (this.watchersPanicDone && this.chamberWatchersGroup.visible) {
-      // Keep Watchers steadfastly staring at the player as they exit the chamber!
-      for (let wi = 0; wi < this.chamberWatchers.length; wi++) {
-        const w = this.chamberWatchers[wi];
-        w.currentPart = THREE.MathUtils.lerp(w.currentPart, 0.0, dt * 2.0);
-        w.group.position.copy(w.basePos).addScaledVector(w.partOffset, w.currentPart);
-        const dx = playerPos.x - w.group.position.x;
-        const dz = playerPos.z - w.group.position.z;
-        const targetYaw = Math.atan2(dx, dz);
-        let diff = targetYaw - w.group.rotation.y;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        w.group.rotation.y += diff * Math.min(1, dt * w.turnSpeed);
-        w.head.rotation.z = w.baseHeadRoll + computeUncannyTwitch(elapsed, wi + 11);
       }
     }
 
@@ -2803,28 +2790,7 @@ export class VioletTestWorld {
       this.ambientDread = Math.max(this.ambientDread, cityDread);
     }
 
-    // Update Floor 74 broken capsule SeepMass — dormant dark tar surge that awakens & creeps into the aisle!
-    if (zone === 'floor74') {
-      const seepWorld = this.chamberSeep.group.getWorldPosition(new THREE.Vector3());
-      const distSeep = Math.hypot(playerPos.x - seepWorld.x, playerPos.z - seepWorld.z);
-      if (!this.chamberSeepAwake && (playerPos.z < -51.2 || distSeep < 3.6)) {
-        this.chamberSeepAwake = true;
-        this.cb.onSeepWhisper?.(seepWorld);
-      }
-      const targetScaleY = this.chamberSeepAwake ? 1.14 : 0.70;
-      this.chamberSeep.group.scale.y = THREE.MathUtils.lerp(this.chamberSeep.group.scale.y, targetScaleY, dt * 2.8);
-      // After the Watchers panic, the dark tar mass slowly oozes closer to the center aisle blocking part of your escape!
-      if (this.watchersPanicDone && this.chamberSeep.group.position.x < -1.15) {
-        this.chamberSeep.group.position.x = THREE.MathUtils.lerp(this.chamberSeep.group.position.x, -1.15, dt * 0.25);
-      }
-      const cSeep = this.chamberSeep.update(dt, elapsed, playerPos);
-      if (cSeep.whisperTick) this.cb.onSeepWhisper?.(seepWorld);
-      if (cSeep.justGrabbed) this.cb.onSeepGrab?.(seepWorld);
-      if (cSeep.grabbing) {
-        this.playerSlowFactor = Math.min(this.playerSlowFactor, cSeep.slowFactor);
-        this.ambientDread = Math.max(this.ambientDread, 0.78);
-      }
-    }
+    // (Floor 74 chamber seep removed.)
 
     // Animate North Encircling Expressway Crawling Torso (huge silhouette at Z=-88; pauses to crane head UP at Floor 114!)
     if (this.northUnclean) {

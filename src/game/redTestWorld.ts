@@ -87,6 +87,7 @@ export class RedTestWorld extends LevelWorld {
   private ember = new THREE.PointLight(0xff6a1a, 0, 26, 1.2);
   private door: THREE.Mesh;
   private doorOpen = 0;
+  private doorLampMat: THREE.MeshBasicMaterial | null = null;
   private ready = false;
 
   private screens: Array<{ ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture }> = [];
@@ -137,6 +138,9 @@ export class RedTestWorld extends LevelWorld {
   private stillTime = 0;
   private offered = false;
   private chosen: Choice | null = null;
+  private votes = new Map<string, Choice>();
+  private voteTimer = -1;
+  private pendingTouches: string[] = [];
   private family = new WatcherCrowd({ farFadeStart: 40, farFadeEnd: 80 });
   private mirrorFamily = new WatcherCrowd({ farFadeStart: 40, farFadeEnd: 80 });
   private pane: THREE.Mesh;
@@ -312,12 +316,44 @@ export class RedTestWorld extends LevelWorld {
       s.add(wedge);
     }
 
-    const door = slab(wallMat.clone(), 0, 1.35, -R + 0.05, 2.9, 2.7, 0.25, 2.5);
-    (door.material as THREE.MeshStandardMaterial).side = THREE.FrontSide;
-    const dt = tile.clone();
-    dt.repeat.set(5, 5);
-    (door.material as THREE.MeshStandardMaterial).map = dt;
+    // Heavy bulkhead shutter sealing the north stairwell: riveted steel + hazard bands so it
+    // reads as a mechanical door (not just another patch of wall). It sinks into the floor when unlocked.
+    const doorTex = swatch(64, 64, 29, (c, w, h, r) => {
+      speckle('#3d4448', ['#2a3034', '#525b60'], 0.9)(c, w, h, r);
+      c.fillStyle = '#b8862a';
+      for (let y = 0; y < h; y += 16) {
+        c.fillRect(0, y, w, 5);
+        c.fillStyle = '#14110c';
+        for (let x = -8; x < w; x += 16) {
+          c.beginPath();
+          c.moveTo(x, y + 5);
+          c.lineTo(x + 8, y);
+          c.lineTo(x + 16, y);
+          c.lineTo(x + 8, y + 5);
+          c.fill();
+        }
+        c.fillStyle = '#b8862a';
+      }
+      c.fillStyle = '#1a1d20';
+      c.fillRect(w / 2 - 2, 0, 4, h);
+      c.fillStyle = '#aeb9be';
+      for (let y = 8; y < h; y += 28) {
+        c.fillRect(4, y, 3, 3);
+        c.fillRect(w - 7, y, 3, 3);
+      }
+    });
+    const door = slab(surface(doorTex), 0, 1.35, -R + 0.05, 2.9, 2.7, 0.25, 2.5);
     s.add(door);
+    // Twin warning beacons over the shutter + visible stair-pit glow beyond it.
+    this.doorLampMat = new THREE.MeshBasicMaterial({ color: 0xff2a14 });
+    for (const sx of [-1, 1]) {
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.14), this.doorLampMat);
+      lamp.position.set(sx * 1.05, 2.86, -R - 0.04);
+      s.add(lamp);
+    }
+    const pitGlow = new THREE.PointLight(0xff3a20, 4.5, 7, 1.6);
+    pitGlow.position.set(0, 1.1, -R - 1.2);
+    s.add(pitGlow);
     return door;
   }
 
@@ -526,6 +562,7 @@ export class RedTestWorld extends LevelWorld {
     const va = new THREE.Mesh(valveGeo, valveMatA);
     va.position.set(-2.52, DEEP + 1.24, -45.2);
     va.rotation.y = Math.PI / 2;
+    va.scale.setScalar(1.35);
     const sa = new THREE.Mesh(steamGeo, steamMat.clone());
     sa.rotation.z = -Math.PI / 2;
     sa.position.set(0.2, DEEP + 1.25, -45.2);
@@ -538,6 +575,7 @@ export class RedTestWorld extends LevelWorld {
     const vb = new THREE.Mesh(valveGeo, valveMatB);
     vb.position.set(2.52, DEEP + 1.24, -56.4);
     vb.rotation.y = -Math.PI / 2;
+    vb.scale.setScalar(1.35);
     const sb = new THREE.Mesh(steamGeo, steamMat.clone());
     sb.rotation.z = Math.PI / 2;
     sb.position.set(-0.2, DEEP + 1.25, -56.4);
@@ -829,11 +867,11 @@ export class RedTestWorld extends LevelWorld {
     for (const m of this.memories) {
       this.interactables.push({
         id: `r_${m.id}`,
-        label: 'E · TOUCH DARK DISC',
+        label: 'E · LIFT THE SCORCHED DISC',
         position: new THREE.Vector3(Math.sin(m.angle) * (R - 0.3), 1.48, Math.cos(m.angle) * (R - 0.3)),
         size: [0.36, 0.36, 0.36],
         radius: 1.85,
-        enabled: () => !m.done && this.recall <= 0,
+        enabled: () => !m.done && this.recall <= 0 && this.pendingTouches.length === 0 && !this.chosen,
         onInteract: () => this.host.act(m.id),
       });
     }
@@ -876,7 +914,7 @@ export class RedTestWorld extends LevelWorld {
       },
       {
         id: 'r_valve_a',
-        label: 'E · VENT WEST STEAM VALVE',
+        label: 'E · TURN RED STEAM VALVE — WEST (1 OF 2)',
         position: new THREE.Vector3(-2.35, DEEP + 1.25, -45.2),
         size: [0.55, 0.55, 0.55],
         radius: 1.95,
@@ -885,7 +923,7 @@ export class RedTestWorld extends LevelWorld {
       },
       {
         id: 'r_valve_b',
-        label: 'E · VENT EAST STEAM VALVE',
+        label: 'E · TURN RED STEAM VALVE — EAST (2 OF 2)',
         position: new THREE.Vector3(2.35, DEEP + 1.25, -56.4),
         size: [0.55, 0.55, 0.55],
         radius: 1.95,
@@ -898,8 +936,12 @@ export class RedTestWorld extends LevelWorld {
         position: new THREE.Vector3(0.3, DEEP + 1.45, Z.mirror),
         size: [1.6, 2.2, 0.5],
         radius: 2.2,
-        enabled: glass,
-        onInteract: () => this.choose('home'),
+        enabled: () => {
+          const ok = glass();
+          if (ok) this.setVoteLabel('r_home', 'E · TAKE ITS HAND');
+          return ok;
+        },
+        onInteract: () => this.vote('home'),
       },
       {
         id: 'r_photo',
@@ -907,8 +949,12 @@ export class RedTestWorld extends LevelWorld {
         position: new THREE.Vector3(-3.1, DEEP + 1.2, Z.mirror + 1.3),
         size: [0.9, 0.9, 0.9],
         radius: 2.1,
-        enabled: () => glass() && this.host.evidence >= PHOTO_EVIDENCE_NEEDED,
-        onInteract: () => this.choose('photographs'),
+        enabled: () => {
+          const ok = glass() && this.host.evidence >= PHOTO_EVIDENCE_NEEDED;
+          if (ok) this.setVoteLabel('r_photo', 'E · HOLD UP THE PHOTOGRAPHS');
+          return ok;
+        },
+        onInteract: () => this.vote('photographs'),
       },
       {
         id: 'r_photo_no',
@@ -930,10 +976,36 @@ export class RedTestWorld extends LevelWorld {
         position: new THREE.Vector3(0, DEEP + 1.5, Z.mirrorRoom - 1.6),
         size: [1.5, 2.0, 0.8],
         radius: 2.1,
-        enabled: glass,
-        onInteract: () => this.choose('stay'),
+        enabled: () => {
+          const ok = glass();
+          if (ok) this.setVoteLabel('r_stay', 'E · STAY WITH THEM');
+          return ok;
+        },
+        onInteract: () => this.vote('stay'),
       }
     );
+  }
+
+  private setVoteLabel(id: string, base: string): void {
+    const item = this.interactables.find((x) => x.id === id);
+    if (!item) return;
+    const my = this.host.myId ? this.votes.get(this.host.myId) : undefined;
+    const target: Choice | null = id === 'r_home' ? 'home' : id === 'r_photo' ? 'photographs' : 'stay';
+    if (!this.mpVote()) {
+      item.label = base;
+    } else if (my === target) {
+      item.label = `VOTED ✓ ${this.votes.size}/${this.voteTotal()}`;
+    } else {
+      item.label = `${base.replace('E · ', 'E · VOTE · ')}`;
+    }
+  }
+
+  private mpVote(): boolean {
+    return Boolean(this.host.online) && this.voteTotal() > 1;
+  }
+
+  private voteTotal(): number {
+    return Math.max(1, this.host.playerCount ?? 1);
   }
 
   // --------------------------------------------------------------------------------------------- level contract
@@ -1038,6 +1110,9 @@ export class RedTestWorld extends LevelWorld {
     this.over = false;
     this.ichor = 0;
     this.proximity = 0;
+    this.votes.clear();
+    this.voteTimer = -1;
+    this.pendingTouches.length = 0;
     this.klaxonLight.intensity = 0;
     this.crowd.group.visible = false;
     this.crowdTimer = 0;
@@ -1062,19 +1137,19 @@ export class RedTestWorld extends LevelWorld {
 
   public override apply(action: string): void {
     const h = this.host;
+    if (action.startsWith('red_vote:')) {
+      this.receiveVote(action);
+      return;
+    }
     const i = this.memories.findIndex((m) => m.id === action);
-    if (i >= 0 && !this.memories[i].done && this.recall <= 0) {
-      this.memories[i].done = true;
-      this.touched++;
-      this.hits = 0;
-      this.recall = 0.001;
-      this.recallIndex = i;
-      h.horror.holdBreath(9);
-      h.audio.playSubDrop(1, 2);
-      h.blackout(0.5);
-      h.voice.line(this.memories[i].line, true);
-      this.schedule(1400, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 5, false));
-      this.schedule(4600, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 7, true));
+    if (i >= 0) {
+      if (this.memories[i].done || this.chosen) return;
+      // Serialize concurrent disc touches from different players instead of dropping them (MP-safe).
+      if (this.recall > 0 || this.pendingTouches.length > 0) {
+        if (!this.memories[i].done && !this.pendingTouches.includes(action)) this.pendingTouches.push(action);
+        return;
+      }
+      this.startRecall(i);
     } else if (action === 'log_read' && !this.logRead) {
       this.logRead = true;
       this.logReadTimer = 0;
@@ -1112,6 +1187,70 @@ export class RedTestWorld extends LevelWorld {
       if (this.valveBMesh) (this.valveBMesh.material as THREE.MeshStandardMaterial).emissive.setHex(0x1f8a36);
       if (this.valveA && this.valveB) this.onBothValvesOpen();
     }
+  }
+
+  private startRecall(i: number): void {
+    const h = this.host;
+    const m = this.memories[i];
+    m.done = true;
+    this.touched++;
+    this.hits = 0;
+    this.recall = 0.001;
+    this.recallIndex = i;
+    h.horror.holdBreath(9);
+    h.audio.playSubDrop(1, 2);
+    h.blackout(0.5);
+    h.voice.line(m.line, true);
+    this.schedule(1400, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 5, false));
+    this.schedule(4600, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 7, true));
+  }
+
+  private flushPendingTouches(): void {
+    while (this.pendingTouches.length > 0 && this.recall <= 0) {
+      const next = this.pendingTouches.shift()!;
+      const idx = this.memories.findIndex((m) => m.id === next);
+      if (idx >= 0 && !this.memories[idx].done) {
+        this.startRecall(idx);
+        return;
+      }
+    }
+  }
+
+  private receiveVote(action: string): void {
+    if (this.chosen) return;
+    const parts = action.split(':');
+    const c = parts[1] as Choice;
+    const voter = parts.slice(2).join(':') || 'unknown';
+    if (c !== 'home' && c !== 'stay' && c !== 'photographs') return;
+    this.votes.set(voter, c);
+    if (this.voteTimer < 0) this.voteTimer = 14;
+    if (this.votes.size >= this.voteTotal()) {
+      this.voteTimer = -1;
+      this.tallyVotes();
+    }
+  }
+
+  private tallyVotes(): void {
+    if (this.chosen || this.votes.size === 0) return;
+    const counts: Record<Choice, number> = { home: 0, stay: 0, photographs: 0 };
+    for (const v of this.votes.values()) counts[v]++;
+    const order: Choice[] = ['home', 'stay', 'photographs'];
+    let best: Choice = order[0];
+    for (const c of order) if (counts[c] > counts[best]) best = c;
+    const first = this.votes.values().next().value as Choice;
+    const tied = order.filter((c) => counts[c] === counts[best]);
+    if (tied.length > 1 && tied.includes(first)) best = first;
+    this.votes.clear();
+    this.beginChoice(best);
+  }
+
+  private vote(c: Choice): void {
+    if (this.chosen) return;
+    if (!this.mpVote()) {
+      this.beginChoice(c);
+      return;
+    }
+    this.host.act(`red_vote:${c}:${this.host.myId ?? 'me'}`);
   }
 
   private onBothValvesOpen(): void {
@@ -1167,7 +1306,8 @@ export class RedTestWorld extends LevelWorld {
 
     const open = this.touched >= 3 && this.recall <= 0;
     this.doorOpen = THREE.MathUtils.clamp(this.doorOpen + (open ? dt * 0.4 : 0), 0, 1);
-    this.door.position.y = 1.35 - this.doorOpen * 2.75;
+    this.door.position.y = 1.35 - this.doorOpen * 2.85;
+    if (this.doorLampMat) this.doorLampMat.color.setHex(open ? 0x4cff88 : 0xff2a14);
     if (open) this.cue('stairs', 'red_stairs');
 
     // Act 2 Setpiece: HIM rises & presses cathedral limbs against the groaning observation glass, then severs carrier!
@@ -1428,6 +1568,7 @@ export class RedTestWorld extends LevelWorld {
         h.shake(0.045);
         h.audio.playSubterraneanGroan(4);
       }
+      this.flushPendingTouches();
     }
   }
 
@@ -1526,9 +1667,34 @@ export class RedTestWorld extends LevelWorld {
       }
     }
 
-    // Rotate cranked valve wheels
-    if (this.valveA && this.valveAMesh) this.valveAMesh.rotation.x += dt * 1.4;
-    if (this.valveB && this.valveBMesh) this.valveBMesh.rotation.x -= dt * 1.4;
+    // Rotate cranked valve wheels; un-cranked wheels pulse hot red so they read as the objective.
+    const vpulse = 0.5 + Math.sin(elapsed * 6) * 0.5;
+    if (this.valveAMesh) {
+      const mA = this.valveAMesh.material as THREE.MeshStandardMaterial;
+      if (this.valveA) {
+        this.valveAMesh.rotation.x += dt * 1.4;
+        mA.emissiveIntensity = 0;
+      } else if (this.breachTriggered) {
+        mA.emissive.setHex(0xff3010);
+        mA.emissiveIntensity = 0.45 + vpulse * 0.85;
+        this.valveAMesh.scale.setScalar(1.35 + vpulse * 0.16);
+      } else {
+        this.valveAMesh.scale.setScalar(1.35);
+      }
+    }
+    if (this.valveBMesh) {
+      const mB = this.valveBMesh.material as THREE.MeshStandardMaterial;
+      if (this.valveB) {
+        this.valveBMesh.rotation.x -= dt * 1.4;
+        mB.emissiveIntensity = 0;
+      } else if (this.breachTriggered) {
+        mB.emissive.setHex(0xff3010);
+        mB.emissiveIntensity = 0.45 + vpulse * 0.85;
+        this.valveBMesh.scale.setScalar(1.35 + vpulse * 0.16);
+      } else {
+        this.valveBMesh.scale.setScalar(1.35);
+      }
+    }
 
     this.tankLights.forEach((l, i) => {
       const flicker = this.breachTriggered ? (Math.sin(elapsed * 19 + i * 3) > 0.3 ? 11 : 2.5) : 11;
@@ -1571,7 +1737,20 @@ export class RedTestWorld extends LevelWorld {
       this.plinthCards[i].visible = i < h.evidence;
     }
     this.photoPlinthLight.intensity = this.offered && h.evidence > 0 ? 4.5 + Math.sin(elapsed * 2.2) * 0.6 : h.evidence > 0 ? 1.2 : 0.25;
-    this.objective = this.offered ? 'THE GLASS · THE PLINTH · BEHIND YOU' : '';
+    if (this.voteTimer >= 0 && !this.chosen) {
+      this.voteTimer -= dt;
+      if (this.voteTimer <= 0) {
+        this.voteTimer = -1;
+        this.tallyVotes();
+      }
+    }
+    const voteStatus =
+      this.voteTimer >= 0
+        ? `VOTES ${this.votes.size}/${this.voteTotal()}`
+        : this.mpVote() && this.offered
+          ? `VOTE TOGETHER · ${this.voteTotal()} PLAYERS`
+          : '';
+    this.objective = this.offered ? (voteStatus ? `${voteStatus} · THE GLASS · THE PLINTH` : 'THE GLASS · THE PLINTH · BEHIND YOU') : '';
     this.proximity = THREE.MathUtils.lerp(this.proximity, this.mimic ? 0.22 : 0.72, dt * 2);
     ref.group.visible = true;
     const near = p.pos.z - Z.mirror;
@@ -1640,7 +1819,7 @@ export class RedTestWorld extends LevelWorld {
 
   private resolveTimer = 0;
 
-  private choose(c: Choice): void {
+  private beginChoice(c: Choice): void {
     if (this.chosen) return;
     this.chosen = c;
     const h = this.host;

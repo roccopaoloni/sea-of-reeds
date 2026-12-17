@@ -67,6 +67,10 @@ export interface LevelHost {
   readonly evidence: number;
   /** True for solo players and the host: whoever decides when shared events begin. */
   readonly leads: boolean;
+  /** Multiplayer identity/count for shared votes (absent = solo). */
+  readonly online?: boolean;
+  readonly myId?: string;
+  readonly playerCount?: number;
   isDown(code: string): boolean;
   glitch(n: number): void;
   flash(n: number): void;

@@ -28,7 +28,29 @@ export class RadioVoiceEngine {
   private active: ActiveLine | null = null;
   private clipIndex = 0;
   private nextNonce = 1;
+  private multiplayerMode = false;
   private readonly captionOut: RadioCaption = { speaker: '', text: '', ghost: false };
+
+  /**
+   * In multiplayer the tether-radio chatter gets in the way of voice chat and the group's
+   * own callouts, so only mechanically necessary Control lines are allowed through.
+   */
+  private static readonly MP_ESSENTIAL_PATTERNS: RegExp[] = [
+    /^hub_intro/,
+    /^hub_harness_ready/,
+    /ethernet/,
+    /keypad/,
+    /elevator/,
+    /retry/,
+    /incomplete/,
+    /harness/,
+    /charge/,
+    /c4/,
+    /vote/,
+    /stuck/,
+    /sprint_retry/,
+    /_wait$/,
+  ];
 
   private readonly radioSlices: Array<{ id: 'voice_nasa_1' | 'voice_nasa_2'; offset: number }> = [
     { id: 'voice_nasa_1', offset: 1.4 },
@@ -44,8 +66,28 @@ export class RadioVoiceEngine {
     });
   }
 
+  /** Suppress non-essential narration while playing with others. */
+  public setMultiplayerMode(enabled: boolean): void {
+    if (this.multiplayerMode === enabled) return;
+    this.multiplayerMode = enabled;
+    if (enabled) this.clear();
+  }
+
+  private isAllowedInMultiplayer(id: string): boolean {
+    return RadioVoiceEngine.MP_ESSENTIAL_PATTERNS.some((re) => re.test(id));
+  }
+
   /** Speak one line, or several in order. `interrupt` cuts off whatever is playing. */
   public line(id: string | string[], interrupt = false): void {
+    if (this.multiplayerMode) {
+      const list0 = Array.isArray(id) ? id : [id];
+      const kept = list0.filter((x) => this.isAllowedInMultiplayer(x));
+      if (kept.length === 0) {
+        if (interrupt) this.clear();
+        return;
+      }
+      id = kept;
+    }
     if (interrupt) this.clear();
     const list = Array.isArray(id) ? id : [id];
     for (let i = 0; i < list.length; i++) {
