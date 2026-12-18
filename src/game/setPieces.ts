@@ -358,20 +358,93 @@ export const THIRTEEN_RIDE = 16.5;
  */
 export class ThirteenthFloor {
   private figure = new SoloWatcher('woman', 0.56);
-  private dark: THREE.Mesh;
-  private hallLight = new THREE.PointLight(0xd0dcff, 0, 12, 1.4);
+  private corridor = new THREE.Group();
+  private hallLight = new THREE.PointLight(0xc8d4ff, 0, 14, 1.35);
 
   constructor(private kit: SetPieceKit) {
-    // Wide, deep pitch-black void corridor that completely swallows Floor 74 outside the open doors!
-    this.dark = new THREE.Mesh(
-      new THREE.BoxGeometry(9.5, 4.6, 11.0),
-      new THREE.MeshBasicMaterial({ color: 0x010102, side: THREE.BackSide, fog: false })
-    );
+    // A real, dim, abandoned 13th-floor corridor — NOT a flat black box — so the impossible
+    // stop is unmistakable through the open elevator doors (sign, doors, floor, ceiling tubes).
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x5b5660, roughness: 0.93, metalness: 0.02 });
+    const lowerMat = new THREE.MeshStandardMaterial({ color: 0x38343e, roughness: 0.88, metalness: 0.05 });
+    const floorMat = new THREE.MeshStandardMaterial({ color: 0x3b3b46, roughness: 0.84, metalness: 0.04 });
+    const ceilMat = new THREE.MeshStandardMaterial({ color: 0x474650, roughness: 0.95 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x26242c, roughness: 0.75, metalness: 0.15 });
+    const doorMat = new THREE.MeshStandardMaterial({ color: 0x5b3c34, roughness: 0.7, metalness: 0.08 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xa88a50, roughness: 0.42, metalness: 0.55 });
+    const tubeMat = new THREE.MeshBasicMaterial({ color: 0x9da7b6, fog: true });
+    const g = this.corridor;
+    const box = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
+      g.add(m);
+      return m;
+    };
+    // Shell (local origin at corridor centre; elevator side is local Z = +5.6, far end is Z = -5.6)
+    box(9.8, 0.12, 11.3, 0, -0.05, 0, floorMat);
+    box(9.8, 0.14, 11.3, 0, 3.16, 0, ceilMat);
+    for (const sx of [-4.78, 4.78]) {
+      box(0.30, 3.2, 11.3, sx, 1.56, 0, wallMat);
+      box(0.34, 1.05, 11.3, sx, 0.55, 0, lowerMat);
+      box(0.10, 0.12, 11.3, sx + (sx < 0 ? 0.17 : -0.17), 1.10, 0, trimMat);
+    }
+    // Far end wall
+    box(9.8, 3.2, 0.30, 0, 1.56, -5.60, wallMat);
+    box(9.8, 1.05, 0.34, 0, 0.55, -5.58, lowerMat);
+    // Near end wall around the elevator doorway (opening X ±1.34, height 2.72)
+    box(3.40, 3.2, 0.26, -3.08, 1.56, 5.55, wallMat);
+    box(3.40, 3.2, 0.26, 3.08, 1.56, 5.55, wallMat);
+    box(2.80, 0.44, 0.26, 0, 2.94, 5.55, wallMat);
+    // Recessed ceiling light tubes, doors and wall pilasters down the corridor
+    for (const lz of [3.6, 1.2, -1.4, -3.9]) {
+      box(1.25, 0.045, 0.28, 0, 3.07, lz, tubeMat);
+    }
+    for (const lz of [3.8, 1.1, 2.9, -1.5, -4.0]) {
+      for (const sx of [-4.60, 4.60]) {
+        if ((lz === 1.1 || lz === -1.5) && sx === 4.60) {
+          // recessed apartment door with dark frame & brass handle
+          box(0.12, 2.15, 1.02, sx, 1.10, lz, trimMat);
+          box(0.14, 2.00, 0.88, sx - Math.sign(sx) * 0.02, 1.08, lz, doorMat);
+          box(0.10, 0.12, 0.06, sx - Math.sign(sx) * 0.10, 1.02, lz + 0.30, brassMat);
+        } else {
+          box(0.16, 3.05, 0.34, sx, 1.56, lz, trimMat);
+        }
+      }
+    }
+    // Chunky "13" sign at the far end facing back toward the elevator
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 160;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#15131a';
+    ctx.fillRect(0, 0, 256, 160);
+    ctx.strokeStyle = '#7f6a48';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(6, 6, 244, 148);
+    ctx.fillStyle = '#d6c8a8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 104px "Arial Black", Arial, sans-serif';
+    ctx.fillText('13', 128, 78);
+    const signTex = new THREE.CanvasTexture(canvas);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    const signMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      emissive: new THREE.Color(0x6e6758),
+      emissiveMap: signTex,
+      emissiveIntensity: 0.38,
+      roughness: 0.6,
+    });
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 1.02), signMat);
+    sign.position.set(0, 2.12, -5.42);
+    // Elevator itself opens toward -Z on Floor 74, so far wall normal +Z already faces the elevator.
+    g.add(sign);
+    g.visible = false;
   }
 
   public reset(): void {
     this.figure.group.removeFromParent();
-    this.dark.removeFromParent();
+    this.corridor.removeFromParent();
+    this.corridor.visible = false;
     this.hallLight.removeFromParent();
     this.hallLight.intensity = 0;
   }
@@ -395,17 +468,18 @@ export class ThirteenthFloor {
       k.voice.clear();
       w.setElevatorCabLight(74, 'emergency');
 
-      // Seal the outside doorway with the abyssal pitch-black 13th-floor void corridor
-      this.dark.position.set(cab.centerX, cab.floorY + 2.25, cab.doorZ + out * 5.6);
+      // Reveal the dim abandoned 13th-floor corridor outside the open cab doors
+      this.corridor.position.set(cab.centerX, cab.floorY, cab.doorZ + out * 5.6);
+      this.corridor.visible = true;
       // Place the pale monochrome Watcher clearly centered 2.6m outside the doors staring straight in!
       g.position.set(cab.centerX + 0.08, cab.floorY, cab.doorZ + out * 2.65);
       this.figure.material.uniforms.uExposure.value = 0.62;
       (this.figure.material.uniforms.uKey.value as THREE.Vector3).set(0.35, 0.68, -out * 0.75);
       this.figure.face(cam.position, 0.08);
 
-      this.hallLight.position.set(cab.centerX, cab.floorY + 2.7, cab.doorZ + out * 2.1);
+      this.hallLight.position.set(cab.centerX, cab.floorY + 2.72, cab.doorZ + out * 2.1);
       this.hallLight.intensity = 0;
-      w.scene.add(this.dark, g, this.hallLight);
+      w.scene.add(this.corridor, g, this.hallLight);
     }
 
     if (past(3.6)) k.voice.line('violet_thirteen', true);
@@ -451,7 +525,8 @@ export class ThirteenthFloor {
     // 4. Blackout -> SHE IS INSIDE THE ELEVATOR CAB WITH YOU (front-right corner in clear sight, facing forward!)
     if (past(11.4)) {
       k.dark(0.48);
-      this.dark.removeFromParent();
+      this.corridor.removeFromParent();
+      this.corridor.visible = false;
       this.hallLight.removeFromParent();
       // Place her prominently near the front-right side of the spacious cab so EVERY player sees her immediately!
       g.position.set(cab.centerX + 0.92, cab.floorY, cab.doorZ - out * 1.15);

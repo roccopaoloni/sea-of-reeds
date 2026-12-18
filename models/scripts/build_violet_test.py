@@ -1048,18 +1048,28 @@ def build_elevator_unit(prefix, cx, door_y, cab_dir, floor_z, mats, col, include
     cab_cy = door_y + cab_dir * (cab_depth * 0.5 + 0.08)
     back_y = door_y + cab_dir * (cab_depth + 0.08)
 
-    # 1. Identical Heavy Brushed-Brass Portal Frame & Illuminated Marquee Header on the room side
-    frame_y = door_y + room_dir * 0.06
-    add_box(f"{prefix}_FrameL", (0.18, 0.46, door_h + 0.14), loc=(cx - 1.29, frame_y, floor_z + (door_h + 0.14) * 0.5),
-            mat=mats["brass"], col=col, bevel=0.015)
-    add_box(f"{prefix}_FrameR", (0.18, 0.46, door_h + 0.14), loc=(cx + 1.29, frame_y, floor_z + (door_h + 0.14) * 0.5),
-            mat=mats["brass"], col=col, bevel=0.015)
-    add_box(f"{prefix}_FrameTop", (2.76, 0.48, 0.24), loc=(cx, frame_y, floor_z + door_h + 0.12),
-            mat=mats["brass"], col=col, bevel=0.015)
-    # Glowing backlit floor-indicator marquee centered above the elevator doors
-    add_box(f"{prefix}_MarqueeHousing", (1.12, 0.14, 0.30), loc=(cx, door_y + room_dir * 0.24, floor_z + door_h + 0.42),
-            mat=mats["elev_trim"], col=col, bevel=0.01)
-    add_box(f"{prefix}_MarqueeGlow", (0.94, 0.04, 0.18), loc=(cx, door_y + room_dir * 0.30, floor_z + door_h + 0.42),
+    # 1. Deep, Unmistakable Walk-In Elevator Portal (heavy dark-steel casing + brass reveals + sill + marquee)
+    #    Projects well into the room so it reads as an elevator, not a flat door pasted onto wall paneling.
+    portal_y = door_y + room_dir * 0.46
+    add_box(f"{prefix}_PortalSill", (3.22, 0.92, 0.07), loc=(cx, portal_y, floor_z + 0.035),
+            mat=mats["brass"], col=col, bevel=0.012)
+    for sx, side in ((-1, "L"), (1, "R")):
+        add_box(f"{prefix}_Frame{side}", (0.46, 0.92, door_h + 0.34),
+                loc=(cx + sx * 1.51, portal_y, floor_z + (door_h + 0.34) * 0.5),
+                mat=mats["elev_trim"], col=col, bevel=0.025)
+        add_box(f"{prefix}_PortalReveal{side}", (0.15, 0.98, door_h + 0.10),
+                loc=(cx + sx * 1.28, portal_y + room_dir * 0.03, floor_z + (door_h + 0.10) * 0.5),
+                mat=mats["brass"], col=col, bevel=0.012)
+    add_box(f"{prefix}_FrameTop", (3.48, 0.94, 0.50), loc=(cx, portal_y, floor_z + door_h + 0.30),
+            mat=mats["elev_trim"], col=col, bevel=0.025)
+    add_box(f"{prefix}_PortalLintel", (2.74, 1.02, 0.11), loc=(cx, portal_y + room_dir * 0.02, floor_z + door_h + 0.08),
+            mat=mats["brass"], col=col, bevel=0.012)
+    # Glowing backlit floor-indicator marquee protruding from the deep portal header
+    add_box(f"{prefix}_MarqueeHousing", (1.42, 0.16, 0.38),
+            loc=(cx, door_y + room_dir * 0.94, floor_z + door_h + 0.30),
+            mat=mats["dark_metal"], col=col, bevel=0.012)
+    add_box(f"{prefix}_MarqueeGlow", (1.20, 0.05, 0.22),
+            loc=(cx, door_y + room_dir * 1.02, floor_z + door_h + 0.30),
             mat=mats["elev_marquee"], col=col)
 
     # 2. Identical Brushed-Steel Double Sliding Doors (2.40m wide x 2.72m tall)
@@ -1068,20 +1078,10 @@ def build_elevator_unit(prefix, cx, door_y, cab_dir, floor_z, mats, col, include
     add_box(door_r_name, (1.22, 0.08, door_h), loc=(cx + 0.61, door_y, floor_z + door_h * 0.5),
             mat=mats["steel_brushed"], col=col)
 
-    # 3. OBVIOUS EXTERIOR WALL KEYPAD PANEL (brass bezel + glowing touch-sense floor pad + call indicator!)
-    pad_x = cx - 1.72
-    pad_y = door_y + room_dir * 0.24
-    pad_rot = 0.0 if room_dir < 0 else math.pi
-    add_box(f"{prefix}_CallBezel", (0.34, 0.08, 0.58), loc=(pad_x, pad_y, floor_z + 1.38),
-            mat=mats["brass"], col=col, bevel=0.015)
-    add_box(f"{prefix}_CallPad", (0.24, 0.04, 0.44), loc=(pad_x, pad_y + room_dir * 0.045, floor_z + 1.38),
-            rot=(0, 0, pad_rot), mat=mats["elev_keypad"], col=col, planar_uv='Y')
-    # Bright glowing status bar on top of the wall keypad so it immediately catches the eye!
-    add_box(f"{prefix}_CallGlowBar", (0.20, 0.04, 0.055), loc=(pad_x, pad_y + room_dir * 0.055, floor_z + 1.64),
-            mat=mats["elev_marquee"], col=col)
+    # 3. NO exterior call keypad: every elevator keypad lives INSIDE the cab, right beside the doors.
     if include_btn74_glow:
-        add_box("V_F114_Btn74Glow", (0.08, 0.05, 0.08), loc=(pad_x, pad_y + room_dir * 0.068, floor_z + 1.36),
-                mat=mats["btn_74_glow"], col=col)
+        # Placeholder marker (moved onto the interior keypad below after cab dimensions are known).
+        pass
 
     # 4. Spacious Walk-In Executive Cab Interior (4.2m wide x 3.8m deep x 2.95m tall)
     add_box(f"{prefix}_CabFloor", (cab_w + 0.16, cab_depth + 0.16, 0.14), loc=(cx, cab_cy, floor_z - 0.07),
@@ -1109,11 +1109,20 @@ def build_elevator_unit(prefix, cx, door_y, cab_dir, floor_z, mats, col, include
             mat=mats["steel_brushed"], col=col)
     add_box(f"{prefix}_RailE", (0.06, cab_depth - 0.7, 0.06), loc=(cx + cab_w * 0.5 - 0.14, cab_cy, floor_z + 0.96),
             mat=mats["steel_brushed"], col=col)
-    # Prominent Interior Cab Keypad on front-left return wall facing inside the cab
-    add_box(f"{prefix}_CabKeyBezel", (0.34, 0.06, 0.62), loc=(cx - 1.56, door_y + cab_dir * 0.21, floor_z + 1.38),
-            mat=mats["elev_trim"], col=col, bevel=0.01)
-    add_box(f"{prefix}_CabKeypad", (0.26, 0.04, 0.52), loc=(cx - 1.56, door_y + cab_dir * 0.245, floor_z + 1.38),
+    # Prominent, oversized, well-lit Interior Cab Keypad on the front-left return wall facing inside the cab
+    kx = cx - 1.56
+    ky = door_y + cab_dir * 0.24
+    add_box(f"{prefix}_CabKeyBezel", (0.54, 0.08, 0.98), loc=(kx, ky, floor_z + 1.36),
+            mat=mats["elev_trim"], col=col, bevel=0.018)
+    add_box(f"{prefix}_CabKeyTrim", (0.46, 0.05, 0.88), loc=(kx, ky + cab_dir * 0.035, floor_z + 1.36),
+            mat=mats["brass"], col=col, bevel=0.012)
+    add_box(f"{prefix}_CabKeypad", (0.36, 0.04, 0.76), loc=(kx, ky + cab_dir * 0.062, floor_z + 1.36),
             rot=(0, 0, 0.0 if cab_dir > 0 else math.pi), mat=mats["elev_keypad"], col=col, planar_uv='Y')
+    add_box(f"{prefix}_CabKeyGlow", (0.36, 0.04, 0.06), loc=(kx, ky + cab_dir * 0.075, floor_z + 1.80),
+            mat=mats["elev_marquee"], col=col)
+    if include_btn74_glow:
+        add_box("V_F114_Btn74Glow", (0.10, 0.055, 0.10), loc=(kx, ky + cab_dir * 0.088, floor_z + 1.36),
+                mat=mats["btn_74_glow"], col=col)
 
 
 # ---------------------------------------------------------------------------
@@ -1426,8 +1435,6 @@ def build_violet_floor114(mats, col):
         ("C1", -7.8, 28.5, math.pi * 0.5),
         ("C2", -7.8, 25.2, 0.22),
         ("C3", 7.8, 28.5, -math.pi * 0.5),
-        ("C4", -6.2, 39.8, math.pi),
-        ("C5", 5.8, 39.8, math.pi),
     ]
     for cid, cx, cy, rot_z in couch_specs:
         cr, sr = math.cos(rot_z), math.sin(rot_z)
@@ -1439,9 +1446,97 @@ def build_violet_floor114(mats, col):
             add_box(f"V_F114_CouchArm_{cid}_{ax:.1f}", (0.24, 0.92, 0.34),
                     loc=(cx + ax * cr, cy + ax * sr, 0.56), rot=(0, 0, rot_z),
                     mat=mats["dusty_couch"], col=col, bevel=0.03)
+    # Dust sheet casually thrown over the west lounge couch
+    add_box("V_F114_DustSheetC1", (2.15, 1.02, 0.035), loc=(-7.82, 28.52, 0.79), rot=(0, 0, math.pi * 0.5),
+            mat=mats["curtain_cloth"], col=col)
     # Low coffee tables
-    for tx, ty in [(1.2, 29.4), (-6.0, 26.8), (6.0, 26.8), (0.0, 39.8)]:
+    for tx, ty in [(1.2, 29.4), (-6.0, 26.8), (6.0, 26.8)]:
         add_box(f"V_F114_Table_{tx:.0f}_{ty:.0f}", (1.55, 0.85, 0.38), loc=(tx, ty, 0.19), mat=mats["walnut"], col=col, bevel=0.015)
+
+    # === EXECUTIVE BOARDROOM (north bay, dusty & abandoned) — reads unmistakably as a corporate top floor! ===
+    add_box("V_F114_BoardTableTop", (4.9, 1.42, 0.12), loc=(0.0, 40.35, 0.78), mat=mats["walnut"], col=col, bevel=0.025)
+    for bx in (-1.65, 1.65):
+        add_box(f"V_F114_BoardPedestal_{bx:.1f}", (0.72, 1.0, 0.68), loc=(bx, 40.35, 0.39),
+                mat=mats["walnut"], col=col, bevel=0.02)
+    for i, bx in enumerate((-1.72, -0.58, 0.58, 1.72)):
+        for sy, back_dy, rot_y in ((39.38, -0.26, 0.0), (41.32, 0.26, math.pi)):
+            add_box(f"V_F114_ExecChairSeat_{i}_{sy:.0f}", (0.56, 0.54, 0.11), loc=(bx, sy, 0.48), rot=(0, 0, rot_y),
+                    mat=mats["leather"], col=col, bevel=0.025)
+            add_box(f"V_F114_ExecChairBack_{i}_{sy:.0f}", (0.56, 0.09, 0.62), loc=(bx, sy + back_dy, 0.82), rot=(0, 0, rot_y),
+                    mat=mats["leather"], col=col, bevel=0.025)
+            add_cyl(f"V_F114_ExecChairPost_{i}_{sy:.0f}", 0.035, 0.035, 0.34, segs=8,
+                    loc=(bx, sy, 0.24), mat=mats["dark_metal"], col=col)
+    # One executive chair knocked over beside the board table
+    add_box("V_F114_FallenChairSeat", (0.56, 0.54, 0.11), loc=(3.05, 39.9, 0.20), rot=(1.25, 0.2, 0.55),
+            mat=mats["leather"], col=col, bevel=0.025)
+    add_box("V_F114_FallenChairBack", (0.56, 0.09, 0.62), loc=(3.20, 40.14, 0.25), rot=(1.25, 0.2, 0.55),
+            mat=mats["leather"], col=col, bevel=0.025)
+    # Dead linear pendant fixture over the boardroom table (hanging slightly crooked, no light)
+    add_box("V_F114_PendantBar", (3.4, 0.24, 0.10), loc=(0.0, 40.35, 3.62), rot=(0, 0.025, 0),
+            mat=mats["dark_metal"], col=col)
+    add_box("V_F114_PendantLens", (3.12, 0.15, 0.03), loc=(0.0, 40.35, 3.56), rot=(0, 0.025, 0),
+            mat=mats["lcd_dead"], col=col)
+    for rx in (-1.35, 1.35):
+        add_cyl(f"V_F114_PendantRod_{rx:.1f}", 0.014, 0.014, 0.90, segs=6,
+                loc=(rx, 40.35, 4.10), mat=mats["dark_metal"], col=col)
+    # Scattered abandoned boardroom papers & a dead carafe
+    for pi, (px, py, pr) in enumerate(((-1.1, 40.2, 0.2), (0.35, 40.55, -0.35), (1.35, 40.15, 0.55), (-0.2, 39.2, 0.8))):
+        add_box(f"V_F114_BoardPaper_{pi}", (0.34, 0.44, 0.012), loc=(px, py, 0.855 if py > 38.8 else 0.04),
+                rot=(0, 0, pr), mat=mats["paper"], col=col)
+    add_cyl("V_F114_BoardCarafe", 0.06, 0.08, 0.26, segs=10, loc=(0.75, 40.42, 0.97),
+            mat=mats["car_clean_glass"], col=col)
+
+    # Executive corner desk on the west side (dead monitor + banker lamp + dust)
+    add_box("V_F114_ExecDeskTop", (1.15, 2.45, 0.09), loc=(-9.55, 34.2, 0.77), mat=mats["walnut"], col=col, bevel=0.02)
+    add_box("V_F114_ExecDeskPedW", (0.92, 0.56, 0.72), loc=(-9.55, 33.25, 0.36), mat=mats["walnut"], col=col)
+    add_box("V_F114_ExecDeskPedE", (0.92, 0.56, 0.72), loc=(-9.55, 35.15, 0.36), mat=mats["walnut"], col=col)
+    add_box("V_F114_ExecMonBase", (0.30, 0.22, 0.035), loc=(-9.72, 34.25, 0.835), mat=mats["dark_metal"], col=col)
+    add_box("V_F114_ExecMonNeck", (0.05, 0.06, 0.20), loc=(-9.72, 34.25, 0.94), mat=mats["dark_metal"], col=col)
+    add_box("V_F114_ExecMonFrame", (0.06, 0.78, 0.48), loc=(-9.70, 34.25, 1.17), mat=mats["dark_metal"], col=col, bevel=0.01)
+    add_box("V_F114_ExecMonScreen", (0.035, 0.70, 0.40), loc=(-9.66, 34.25, 1.17), mat=mats["lcd_dead"], col=col)
+    add_box("V_F114_ExecDeskPhone", (0.22, 0.30, 0.09), loc=(-9.52, 35.0, 0.86), mat=mats["dark_metal"], col=col, bevel=0.015)
+    add_box("V_F114_ExecInTray", (0.34, 0.44, 0.06), loc=(-9.45, 33.55, 0.84), rot=(0, 0, -0.1), mat=mats["dark_metal"], col=col)
+    add_box("V_F114_ExecInTrayPaper", (0.28, 0.36, 0.025), loc=(-9.45, 33.55, 0.885), rot=(0, 0, -0.1), mat=mats["paper"], col=col)
+    # High-back executive chair behind the desk, turned slightly toward the windows
+    add_box("V_F114_ExecChairSeat", (0.62, 0.62, 0.12), loc=(-10.55, 34.2, 0.50), rot=(0, 0, -0.25),
+            mat=mats["leather"], col=col, bevel=0.03)
+    add_box("V_F114_ExecChairBack", (0.12, 0.64, 0.92), loc=(-10.82, 34.12, 1.02), rot=(0, 0, -0.25),
+            mat=mats["leather"], col=col, bevel=0.03)
+    add_cyl("V_F114_ExecChairPost", 0.04, 0.04, 0.38, segs=8, loc=(-10.55, 34.2, 0.24), mat=mats["dark_metal"], col=col)
+
+    # Credenza with abandoned files and a trophy/plaque along the East wall
+    add_box("V_F114_Credenza", (0.62, 2.6, 0.86), loc=(11.25, 39.2, 0.43), mat=mats["walnut"], col=col, bevel=0.02)
+    add_box("V_F114_CredenzaTop", (0.72, 2.74, 0.07), loc=(11.18, 39.2, 0.895), mat=mats["walnut"], col=col, bevel=0.015)
+    for fi in range(4):
+        add_box(f"V_F114_FileBox_{fi}", (0.42, 0.34, 0.26), loc=(11.05, 38.45 + fi * 0.46, 1.06),
+                rot=(0, 0, (fi % 2) * 0.08 - 0.04), mat=mats["paper"], col=col)
+    add_box("V_F114_TrophyBase", (0.24, 0.24, 0.10), loc=(11.10, 40.20, 0.98), mat=mats["walnut"], col=col)
+    add_cyl("V_F114_TrophyStem", 0.03, 0.03, 0.24, segs=8, loc=(11.10, 40.20, 1.15), mat=mats["brass"], col=col)
+    add_cyl("V_F114_TrophyCup", 0.11, 0.06, 0.22, segs=10, loc=(11.10, 40.20, 1.36), mat=mats["brass"], col=col)
+
+    # Company plaque & framed archival photos on the solid West wall
+    add_box("V_F114_PlaqueBack", (0.08, 2.8, 0.86), loc=(-11.76, 39.5, 2.42), mat=mats["walnut"], col=col, bevel=0.02)
+    add_box("V_F114_PlaquePlate", (0.04, 2.45, 0.58), loc=(-11.70, 39.5, 2.42), mat=mats["brass"], col=col)
+    for pi, (py, pz) in enumerate(((38.6, 1.75), (40.5, 2.15), (39.3, 1.72))):
+        add_box(f"V_F114_FramedPhoto_{pi}", (0.07, 0.82, 0.62), loc=(11.74, py, pz), mat=mats["walnut"], col=col)
+        add_box(f"V_F114_FramedPhotoArt_{pi}", (0.04, 0.68, 0.48), loc=(11.70, py, pz), mat=mats["lcd_dead"], col=col)
+
+    # Dead plants in brass planters by the windows (dusty, brittle leaves)
+    for pi, (px, py) in enumerate(((-9.3, 42.8), (9.2, 42.7), (8.8, 23.0))):
+        add_cyl(f"V_F114_Planter_{pi}", 0.30, 0.24, 0.48, segs=10, loc=(px, py, 0.24), mat=mats["brass"], col=col)
+        add_cyl(f"V_F114_PlantStem_{pi}", 0.035, 0.045, 0.80, segs=6, loc=(px, py, 0.84),
+                rot=(0.12 * (pi - 1), 0.1, 0.08), mat=mats["escort_pants"], col=col)
+        for li in range(4):
+            la = li * 1.35
+            add_box(f"V_F114_PlantLeaf_{pi}_{li}", (0.07, 0.46, 0.025),
+                    loc=(px + math.cos(la) * 0.20, py + math.sin(la) * 0.20, 1.02 + li * 0.10),
+                    rot=(0.55, 0.0, la), mat=mats["curtain_cloth"], col=col)
+
+    # Dead recessed ceiling troffer grid (most panels dark, one half-dead flicker panel near reception)
+    for ti, (tx, ty) in enumerate(((-6.5, 26.8), (6.5, 26.8), (-6.5, 31.5), (6.5, 31.5),
+                                   (-8.0, 40.6), (8.0, 40.6), (0.0, 32.4), (0.0, 30.8))):
+        dm = mats["fluor_dead"] if ti != 0 else mats["fluor_on"]
+        add_box(f"V_F114_Troffer_{ti}", (1.35, 0.55, 0.04), loc=(tx, ty, 4.49), mat=dm, col=col)
 
     # === OPEN PANORAMIC WINDOW BAYS ON BOTH SOUTH (Y=22.0) & NORTH (Y=44.0) SIDES ===
     for side_tag, wy, open_dir in [("South", 22.05, 1.0), ("North", 43.95, -1.0)]:
@@ -1767,29 +1862,41 @@ def build_violet_floor74(mats, col):
     add_cyl("V_F74_LampBase", 0.09, 0.10, 0.04, segs=10, loc=(5.85, 33.15, 0.85), mat=mats["brass"], col=col)
     add_cyl("V_F74_LampStem", 0.015, 0.015, 0.36, segs=6, loc=(5.85, 33.15, 1.03), mat=mats["brass"], col=col)
     add_box("V_F74_LampShade", (0.24, 0.14, 0.09), loc=(5.80, 33.10, 1.22), rot=(0.25, 0, -0.3), mat=mats["exam_vinyl"], col=col, bevel=0.02)
-    # 2. Tall Glass-Front Steel Specimen Cabinet on North Wall stocked with Glowing Amber Tears Jars!
-    add_box("V_F74_SpecCab", (1.65, 0.56, 2.15), loc=(4.6, 43.35, 1.075), mat=mats["steel_brushed"], col=col)
-    add_box("V_F74_SpecVoid", (1.48, 0.44, 1.88), loc=(4.6, 43.26, 1.10), mat=mats["dark_metal"], col=col)
-    for sy_sh in (0.65, 1.18, 1.68):
-        add_box(f"V_F74_SpecShelf_{sy_sh:.2f}", (1.44, 0.42, 0.03), loc=(4.6, 43.28, sy_sh), mat=mats["steel_brushed"], col=col)
+    # 2. Tall Hollow Glass-Front Steel Specimen Cabinet on North Wall stocked with VISIBLE glowing Amber Tears jars!
+    #    Built as real panels (not a solid box) so the jars sit clearly on shelves behind the glass.
+    add_box("V_F74_SpecCabBack", (1.65, 0.07, 2.15), loc=(4.6, 43.595, 1.075), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_SpecCabSideL", (0.08, 0.56, 2.15), loc=(3.81, 43.35, 1.075), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_SpecCabSideR", (0.08, 0.56, 2.15), loc=(5.39, 43.35, 1.075), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_SpecCabTop", (1.65, 0.56, 0.08), loc=(4.6, 43.35, 2.11), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_SpecCabBottom", (1.65, 0.56, 0.08), loc=(4.6, 43.35, 0.04), mat=mats["steel_brushed"], col=col)
+    add_box("V_F74_SpecCabGlowStrip", (1.28, 0.05, 0.025), loc=(4.6, 43.44, 2.055), mat=mats["btn_74_glow"], col=col)
+    for shelf_i, sy_sh in enumerate((0.65, 1.18, 1.68)):
+        add_box(f"V_F74_SpecShelf_{shelf_i}", (1.46, 0.50, 0.03), loc=(4.6, 43.32, sy_sh), mat=mats["steel_brushed"], col=col)
+        jar_z = sy_sh + 0.15
         for ji in range(3):
-            add_cyl(f"V_F74_SpecJar_{sy_sh:.2f}_{ji}", 0.075, 0.075, 0.24, segs=10,
-                    loc=(4.12 + ji * 0.46, 43.28, sy_sh + 0.14), mat=mats["amber_tears"], col=col)
-    add_box("V_F74_SpecGlass", (1.50, 0.03, 1.90), loc=(4.6, 43.05, 1.10), mat=mats["capsule_glass"], col=col)
+            jx = 4.10 + ji * 0.50
+            add_cyl(f"V_F74_SpecJar_{shelf_i}_{ji}", 0.088, 0.088, 0.26, segs=12,
+                    loc=(jx, 43.30, jar_z), mat=mats["amber_tears"], col=col)
+            add_cyl(f"V_F74_SpecJarLid_{shelf_i}_{ji}", 0.066, 0.092, 0.045, segs=12,
+                    loc=(jx, 43.30, jar_z + 0.145), mat=mats["brass"], col=col)
+            add_box(f"V_F74_SpecJarLabel_{shelf_i}_{ji}", (0.105, 0.012, 0.085),
+                    loc=(jx, 43.205, jar_z + 0.015), mat=mats["paper"], col=col)
+    add_box("V_F74_SpecGlass", (1.50, 0.03, 1.90), loc=(4.6, 43.04, 1.10), mat=mats["capsule_glass"], col=col)
+    add_box("V_F74_SpecHandle", (0.06, 0.05, 0.34), loc=(5.26, 43.00, 1.12), mat=mats["brass"], col=col, bevel=0.01)
     # 3. Wall 'STAGE II BLESSED PURIFICATION' Anatomy Chart on East Wall
     add_box("V_F74_AnatomyPoster", (0.03, 0.92, 1.32), loc=(6.76, 36.2, 1.65), mat=mats["anatomy_poster"], col=col, planar_uv='X')
     # 4. Eerie dark amber-brown hand-drag smear on East Exam Table vinyl
     add_box("V_F74_ExamSmear", (0.42, 0.65, 0.012), loc=(4.45, 36.65, 0.868), rot=(0, 0, 0.35), mat=mats["brown_matter"], col=col)
 
-    # Key-Coded Security Door at end of hallway (Y = 44.0) + Escort's C4 Breach Charge!
+    # Key-Coded Security Door at end of hallway (Y = 44.0) — warped shut, forced open by the escort (no C4)
     add_box("V_F74_EndWallL", (5.1, 0.45, 3.5), loc=(-4.45, 44.0, 1.75), mat=mats["white_wall"], col=col)
     add_box("V_F74_EndWallR", (5.1, 0.45, 3.5), loc=(4.45, 44.0, 1.75), mat=mats["white_wall"], col=col)
     add_box("V_F74_EndWallTop", (3.8, 0.45, 1.10), loc=(0.0, 44.0, 2.95), mat=mats["white_wall"], col=col)
     add_box("V_F74_KeyCodeDoor", (1.82, 0.14, 2.42), loc=(0.0, 44.0, 1.21), mat=mats["steel_brushed"], col=col, bevel=0.015)
     add_box("V_F74_KeyPad", (0.16, 0.05, 0.26), loc=(1.12, 43.76, 1.32), mat=mats["elev_keypad"], col=col, planar_uv='Y')
-    # Small C4 charge packed onto lock with red blasting-cap LED
-    add_box("V_F74_C4Charge", (0.18, 0.07, 0.10), loc=(0.74, 43.88, 1.12), mat=mats["c4_clay"], col=col, bevel=0.015)
-    add_box("V_F74_C4LED", (0.03, 0.03, 0.03), loc=(0.74, 43.84, 1.14), mat=mats["red_led"], col=col)
+    # Warped/buckled door seam + old pry bar jammed in the jamb (explains why the door is stuck without explosives)
+    add_box("V_F74_DoorPryBar", (0.05, 0.55, 0.04), loc=(0.98, 43.78, 1.18), rot=(0.18, 0.0, 0.35),
+            mat=mats["steel_rust"], col=col)
 
     # === AREA C: VAST CONTAINMENT CAPSULE CHAMBER (X: -11.5..+11.5, Y: 44.2..62.5, Z: 0..5.4) ===
     add_box("V_F74_ChamberFloor", (23.0, 18.6, 0.28), loc=(0.0, 53.4, -0.14), mat=mats["chamber_floor"], col=col, uv_scale=0.30)

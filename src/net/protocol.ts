@@ -168,6 +168,7 @@ export type VioletActionType =
   | 'enter_clean_car'
   | 'inspect_dashboard'
   | 'escort_arrived'
+  | 'escort_cut_tether'
   | 'exit_clean_car_wireless'
   | 'lobby_pc_lockout'
   | 'elevator_board_114'
@@ -187,6 +188,8 @@ export type VioletActionType =
   | 'inspect_chart_mczirka'
   | 'inspect_chart_farafan'
   | 'watchers_panic_start'
+  | 'watchers_rescue_start'
+  | 'watchers_parted'
   | 'watchers_rescued'
   | 'take_lords_tears_binder'
   | 'elevator_go_ground'
@@ -199,7 +202,11 @@ export interface VioletActionPayload {
   action: VioletActionType;
   actorId: string;
   hitUnclean?: boolean;
+  /** Floor the actor stood on when pressing an elevator keypad (for rider-only elevator start). */
+  fromFloor?: 1 | 114 | 74;
 }
+
+export type VioletWatcherPanicPhase = 'idle' | 'pending' | 'surrounded' | 'rescuing' | 'parted' | 'done';
 
 export interface VioletWorldSnapshot {
   dirtyCarWiped: boolean;
@@ -210,16 +217,25 @@ export interface VioletWorldSnapshot {
   wirelessActive: boolean;
   lobbyPcLockedOut: boolean;
   currentFloor: 1 | 114 | 74;
+  f114TvInspected: boolean;
   f114SouthViewed: boolean;
   f114NorthViewed: boolean;
   f114Btn74Lit: boolean;
+  signInInspected: boolean;
+  f74PcInspected: boolean;
+  notepadInspected: boolean;
   borisizkiDoorOpened: boolean;
+  medCabInspected: boolean;
   c4Blown: boolean;
   chartMcZirkaRead: boolean;
   chartFarafanRead: boolean;
+  watchersPanicPhase: VioletWatcherPanicPhase;
+  watchersPanicTimer: number;
   watchersPanicDone: boolean;
   binderTaken: boolean;
   climaxActive: boolean;
+  climaxStage: number;
+  climaxElapsed: number;
   uncleanShotsHit: number;
   tapeTimeSec: number;
 }

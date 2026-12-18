@@ -1292,6 +1292,12 @@ export class NetworkManager {
     }
   }
 
+  /** Periodic + event-driven Violet state sync so late joiners and clients converge. */
+  public hostBroadcastVioletSnapshot(state: VioletWorldSnapshot): void {
+    if (!this.isHost()) return;
+    this.broadcast({ type: 'violet_snapshot', state });
+  }
+
   public hostBroadcastGiantEvent(event: GiantSyncEvent): void {
     if (!this.isHost()) return;
     if (event.kind === 'snap_kill' && event.targetId) {

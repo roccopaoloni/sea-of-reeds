@@ -124,6 +124,11 @@ interface VioletEpilogueSequence {
   duration: number;
   shotsFired: number;
   darkCutPlayed: boolean;
+  knockPlayed: boolean;
+  staticPlayed: boolean;
+  cardPlayed: boolean;
+  radioPlayed: boolean;
+  laterPlayed: boolean;
 }
 
 interface GreenLadderSequence {
@@ -229,6 +234,7 @@ export class GameApp {
   private violetElevSeq: VioletElevatorSequence | null = null;
   private violetEpilogueSeq: VioletEpilogueSequence | null = null;
   private pendingVioletSnapshot: VioletWorldSnapshot | null = null;
+  private violetSnapshotAccum = 0;
   private violetStinkCoughCooldown = 0;
   private greenLadderSeq: GreenLadderSequence | null = null;
   private pendingGreenSnapshot: GreenWorldSnapshot | null = null;
@@ -2807,6 +2813,12 @@ export class GameApp {
     return { pos: new THREE.Vector3(...s.pos), yaw: s.yaw };
   }
 
+  private broadcastVioletSnapshotNow(): void {
+    if (this.activeArea !== 'violet' || !this.net.isOnline() || !this.net.isHost()) return;
+    this.violetSnapshotAccum = 0;
+    this.net.hostBroadcastVioletSnapshot(this.violetWorld.getSnapshot(this.tapeTimeSec));
+  }
+
   private createVioletWorld(): VioletTestWorld {
     return new VioletTestWorld({
       onWipeDirtyCar: () => {
@@ -2826,16 +2838,30 @@ export class GameApp {
         this.playerPos.copy(seat.pos);
         this.yaw = seat.yaw;
         this.pitch = -0.06;
-        this.voice.line('violet_car_chastise', true);
+        this.voice.line('violet_car_enter', true);
       },
       onInspectDashboard: () => {
         this.audio.playTouchKeyBeep(false);
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.34, lowpassHz: 1900, maxDuration: 0.3 });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.22);
+        this.ui.showToast('RELAY TRANSPONDER · RETRIEVAL TEAM SIGNALED AT THE MIRROR', 4.0);
         this.voice.line('violet_car_dash', true);
       },
       onEscortArrived: () => {
         this.audio.playOneShot('sfx_static_burst', { volume: 0.46, lowpassHz: 2200, maxDuration: 0.35 });
         this.glitchLevel = Math.max(this.glitchLevel, 0.32);
         this.voice.line('violet_escort_here', true);
+        this.broadcastVioletSnapshotNow();
+      },
+      onEscortCutTether: () => {
+        this.audio.playOneShot('sfx_creak', { volume: 0.5, rate: 0.82, maxDuration: 0.9 });
+        this.audio.playOneShot('sfx_clasp', { volume: 0.6, rate: 1.08 });
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.5, lowpassHz: 2300, maxDuration: 0.4 });
+        this.glitchLevel = Math.max(this.glitchLevel, 0.55);
+        this.ui.setTapeLabel('SCP-093 // WIRELESS RX · ESCORT-1');
+        this.ui.showToast('ESCORT-1 CUT THE HARDLINE · WIRELESS RELAY LIVE', 4.2);
+        this.voice.line('violet_tether_cut', true);
+        this.broadcastVioletSnapshotNow();
       },
       onExitCleanCarWireless: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.56, rate: 1.0 });
@@ -2976,6 +3002,17 @@ export class GameApp {
         this.glitchLevel = Math.max(this.glitchLevel, 0.65);
         this.voice.line('violet_chamber_open', true);
       },
+      onForceSecurityDoor: () => {
+        // No explosive: the warped security door is forced off its hinge with metal strain and a dry crack.
+        this.audio.playOneShot('sfx_creak', { volume: 0.78, rate: 0.62, maxDuration: 1.3 });
+        this.audio.playOneShot('sfx_slam', { volume: 0.62, rate: 0.82, lowpassHz: 900, maxDuration: 0.5 });
+        this.audio.playOneShot('sfx_clasp', { volume: 0.58, rate: 0.72 });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.03);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.42);
+        this.flashLevel = Math.max(this.flashLevel, 0.12);
+        this.voice.line('violet_door_forced', true);
+        this.broadcastVioletSnapshotNow();
+      },
       onInspectChartMcZirka: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.32 });
         if (!this.spectating && this.activeArea === 'violet') {
@@ -2999,13 +3036,16 @@ export class GameApp {
         this.glitchLevel = Math.max(this.glitchLevel, 0.68);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
         this.voice.line('violet_watchers_panic', true);
+        this.broadcastVioletSnapshotNow();
       },
       onWatchersEscortRescue: () => {
         this.audio.playOneShot('sfx_whisper', { volume: 0.45, rate: 0.92, maxDuration: 2.0 });
+        this.broadcastVioletSnapshotNow();
       },
       onWatchersPanicEnd: () => {
         this.audio.playSubDrop(0.55, 1.1);
         this.voice.line('violet_return_order', true);
+        this.broadcastVioletSnapshotNow();
       },
       onTakeLordsTearsBinder: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.48, rate: 1.0 });
@@ -3024,6 +3064,7 @@ export class GameApp {
         this.fpRig.resetAmmo();
         this.fpRig.setPistolDrawn(true);
         this.voice.line('violet_expressway_bellow', true);
+        this.broadcastVioletSnapshotNow();
       },
       onUncleanCaughtPlayer: () => {
         this.horror.fleshCrunch(this.playerPos, 1.25);
@@ -3081,6 +3122,12 @@ export class GameApp {
       onEnterXeaPlaza: () => {
         this.audio.playSubDrop(0.42, 1.2);
         this.ui.showToast('X.E.A. RESEARCH PARTNERS PLAZA · CHECK THE FOUR CARS', 4.0);
+      },
+      onEnterDowntown: () => {
+        this.audio.playSubDrop(0.46, 1.3);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.28);
+        this.ui.showToast('DOWNTOWN · KEEP NORTH THROUGH THE TOWER DISTRICT', 4.0);
+        this.voice.line('violet_downtown', true);
       },
       onBlankWallKnock: (pos) => {
         this.horror.knock(pos, 3, 0.46);
@@ -3257,7 +3304,24 @@ export class GameApp {
       this.pendingVioletSnapshot = null;
       this.tapeTimeSec = snap.tapeTimeSec;
       this.violetWorld.applySnapshot(snap);
+      // Joiner placement: put late arrivals on the host's current floor (never copy currentFloor into state;
+      // every peer derives its own floor from Y each frame).
+      if (this.net.isOnline()) {
+        const f = snap.currentFloor;
+        if (f === 114 || f === 74) {
+          const cab = this.violetWorld.getElevatorCabInfo(f);
+          this.playerPos.set(cab.centerX, cab.floorY, cab.outsideZ);
+          this.yaw = cab.faceYaw;
+          this.violetZone = f === 114 ? 'floor114' : 'floor74';
+        } else {
+          this.playerPos.set(2.45 - (slot - 1) * 0.55, 0.0, 8.4);
+          this.yaw = 0.0;
+          this.violetZone = 'street';
+        }
+        this.pitch = 0.0;
+      }
     }
+    this.violetSnapshotAccum = 0;
 
     this.startVioletLoops();
 
@@ -3300,6 +3364,8 @@ export class GameApp {
     const duration = targetFloor === 114 ? 8.4 : targetFloor === 74 ? 5.6 : fromFloor === 74 ? THIRTEEN_RIDE : 6.0;
     this.violetWorld.setElevatorDoorsTarget(fromFloor, 1);
     this.violetWorld.setElevatorBoarding(fromFloor);
+    this.violetWorld.setElevatorDisplay(fromFloor, String(fromFloor), false);
+    this.violetWorld.setElevatorDisplay(targetFloor, String(targetFloor), false);
     this.violetElevSeq = {
       phase: 'boarding',
       fromFloor,
@@ -3403,6 +3469,12 @@ export class GameApp {
       if (seq.toFloor === 114 && t > 0.13 && t < 0.28) {
         seq.currentDisplayFloor = 13;
       }
+      // Red in-cab LED floor display follows the ride (including the impossible bold 013).
+      this.violetWorld.setElevatorDisplay(
+        seq.fromFloor,
+        String(seq.currentDisplayFloor),
+        seq.currentDisplayFloor === 13
+      );
       if (seq.toFloor === 114 && !seq.passed113 && t > 0.82) {
         seq.passed113 = true;
         this.audio.playElevatorCue('missing_floor_drag');
@@ -3415,6 +3487,8 @@ export class GameApp {
         const dest = seq.toFloor;
         this.audio.playElevatorCue('ding');
         this.audio.playOneShot('sfx_creak', { volume: 0.44, rate: 1.12, maxDuration: 0.7 });
+        this.violetWorld.setElevatorDisplay(seq.fromFloor, String(dest), false);
+        this.violetWorld.setElevatorDisplay(dest, String(dest), false);
 
         const act: VioletActionType =
           dest === 114 ? 'elevator_go_114' : dest === 74 ? 'elevator_go_74' : 'elevator_go_ground';
@@ -3508,9 +3582,10 @@ export class GameApp {
 
   private updateVioletHUD(): void {
     if (this.violetEpilogueSeq) {
-      this.ui.setTapeLabel('ESCORT 4 // CAMERA RECOVERED');
-      this.ui.setCameraStamp('PLAYBACK · +00:65');
-      this.ui.setCableReadout('WIRELESS RX · SIGNAL DEGRADED', true);
+      const late = this.violetEpilogueSeq.elapsed >= 7.8;
+      this.ui.setTapeLabel(late ? 'ESCORT 4 // CAMERA RECOVERED' : 'ESCORT 4 // BODYCAM');
+      this.ui.setCameraStamp(late ? 'PLAYBACK · +00:65' : 'REC · LIVE');
+      this.ui.setCableReadout(late ? 'WIRELESS RX · NO CARRIER' : 'WIRELESS RX · SIGNAL DEGRADED', true);
       this.ui.setObjectiveHint(null);
       this.ui.setAmmoDisplay(false, 0);
       return;
@@ -3606,9 +3681,14 @@ export class GameApp {
     this.ui.setPrompt(null);
     this.violetEpilogueSeq = {
       elapsed: 0,
-      duration: 11.2,
+      duration: 13.2,
       shotsFired: 0,
       darkCutPlayed: false,
+      knockPlayed: false,
+      staticPlayed: false,
+      cardPlayed: false,
+      radioPlayed: false,
+      laterPlayed: false,
     };
   }
 
@@ -3616,46 +3696,116 @@ export class GameApp {
     const seq = this.violetEpilogueSeq;
     if (!seq) return;
     seq.elapsed += dt;
-    const progress = THREE.MathUtils.clamp(seq.elapsed / seq.duration, 0, 1);
+    const e = seq.elapsed;
 
-    this.violetWorld.setEpiloguePose(progress);
+    // World staging handles the giant on the overpass (0-5s) and the surviving escorts at the rift (>=7.8s).
+    this.violetWorld.setEpiloguePose(e, seq.duration);
 
-    // Camera sits at Escort-4's fallen street perspective near Z=+46.5 looking up at the Giant descending from the overpass!
-    if (seq.elapsed < 5.0) {
-      this.camera.position.set(-1.4, 1.35, 46.8);
-      this.camera.lookAt(0, 8.5 - progress * 9.5, 36.0 + progress * 9.0);
-      this.glitchLevel = Math.max(this.glitchLevel, 0.42 + progress * 0.5);
-      this.dreadLevel = 0.96;
-      // Automatic bursts fired into the descending creature's featureless face!
-      if (seq.shotsFired < 5 && seq.elapsed > 0.6 + seq.shotsFired * 0.65) {
-        seq.shotsFired++;
-        this.audio.playGunshot();
-        this.audio.playWetDrag(0.45, 0.5);
-        this.flashLevel = 0.65;
-        this.shakeIntensity = 0.035;
-        this.violetWorld.recordUncleanShotHit();
+    // Escort-4 bodycam POV, spliced with a 65-seconds-later recovered shot.
+    const FIGHT_END = 3.6;
+    const KNOCK_END = 5.0;
+    const CARD_START = 5.7;
+    const CARD_END = 7.8;
+
+    if (e < KNOCK_END) {
+      if (!seq.radioPlayed) {
+        seq.radioPlayed = true;
+        this.voice.line('violet_epilogue_radio');
       }
-    } else if (seq.elapsed < 8.2) {
-      // Camera knocked to the asphalt — 65 seconds of black darkness compressed into 3.2 eerie seconds!
-      if (!seq.darkCutPlayed) {
-        seq.darkCutPlayed = true;
-        this.audio.playOneShot('sfx_slam', { volume: 0.85, rate: 0.72, lowpassHz: 600 });
-        this.audio.playSubDrop(1.0, 2.6);
-        this.audio.playOneShot('sfx_static_burst', { volume: 0.75, lowpassHz: 1800, maxDuration: 0.4 });
-      }
-      this.dropoutBlackTimer = 0.25;
-      this.glitchLevel = 0.92;
-      this.camera.position.set(-1.4, 0.22, 46.8);
-      this.camera.lookAt(0, 0.4, 44.0);
-    } else {
-      // Light returns on the asphalt camera — creature crawls back onto the elevated expressway and departs!
       this.dropoutBlackTimer = 0;
-      this.camera.position.set(-1.4, 0.28, 46.8);
-      this.camera.lookAt(10.0, 16.5, 36.0);
-      this.glitchLevel = Math.max(this.glitchLevel, 0.36);
+      const swipe = THREE.MathUtils.clamp((e - 2.4) / 1.1, 0, 1);
+      const giantPos = new THREE.Vector3(
+        THREE.MathUtils.lerp(0, -1.6, swipe),
+        THREE.MathUtils.lerp(14.6, 11.8, swipe),
+        THREE.MathUtils.lerp(36.0, 42.5, swipe)
+      );
+      const giantAim = giantPos.clone().add(new THREE.Vector3(0, 5.6, 1.5));
+
+      if (e < FIGHT_END) {
+        // POV: Escort-4 backpedals down Vesper Ave firing into the towering creature on the overpass.
+        const bob = Math.sin(e * 9.4) * 0.055;
+        const bob2 = Math.abs(Math.sin(e * 4.7)) * 0.04;
+        const runZ = 50.5 + e * 1.9;
+        this.camera.position.set(
+          Math.sin(e * 3.1) * 0.16,
+          1.62 + bob + bob2,
+          runZ
+        );
+        // Near the end he turns to run, then the swipe catches him.
+        const turn = THREE.MathUtils.clamp((e - 3.0) / 0.6, 0, 1);
+        const look = giantAim.clone().lerp(new THREE.Vector3(2.0, 1.0, 75.0), turn * turn);
+        this.camera.lookAt(look);
+        this.camera.rotateZ(Math.sin(e * 2.2) * 0.07 * (1 - turn));
+        this.glitchLevel = Math.max(this.glitchLevel, 0.5 + 0.22 * Math.sin(e * 7.0) + turn * 0.2);
+        this.dreadLevel = 0.96;
+        // Escort-4's desperate tracer bursts into the Giant.
+        if (seq.shotsFired < 5 && e > 0.65 + seq.shotsFired * 0.55) {
+          seq.shotsFired++;
+          this.audio.playGunshot();
+          this.audio.playWetDrag(0.42, 0.55);
+          this.flashLevel = 0.62;
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.035);
+          this.violetWorld.recordUncleanShotHit();
+        }
+      } else {
+        // The swipe connects: knocked off his feet, camera spinning toward the asphalt.
+        if (!seq.knockPlayed) {
+          seq.knockPlayed = true;
+          this.audio.playOneShot('sfx_slam', { volume: 0.98, rate: 0.6, lowpassHz: 480, maxDuration: 1.0 });
+          this.audio.playSubDrop(1.0, 2.2);
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.7, lowpassHz: 1900, maxDuration: 0.45 });
+          this.flashLevel = 0.85;
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
+        }
+        const p = THREE.MathUtils.clamp((e - FIGHT_END) / (KNOCK_END - FIGHT_END), 0, 1);
+        this.camera.position.set(
+          THREE.MathUtils.lerp(0.1, -0.55, p),
+          THREE.MathUtils.lerp(1.5, 0.24, p * p),
+          THREE.MathUtils.lerp(57.4, 58.6, p)
+        );
+        const spin = p * Math.PI * 2.4;
+        this.camera.lookAt(
+          Math.sin(spin) * 12.0,
+          THREE.MathUtils.lerp(8.5, 0.4, p),
+          58.6 + Math.cos(spin) * 6.0
+        );
+        this.camera.rotateZ(-spin * 1.4);
+        this.glitchLevel = 0.92;
+        this.dreadLevel = 0.98;
+      }
+      return;
     }
 
-    if (seq.elapsed >= seq.duration) {
+    if (e < CARD_END) {
+      // Signal dies into static and black before the recovered-time card.
+      if (!seq.staticPlayed) {
+        seq.staticPlayed = true;
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.78, lowpassHz: 1600, maxDuration: 0.7 });
+      }
+      this.dropoutBlackTimer = 0.4;
+      this.glitchLevel = 0.98;
+      this.dreadLevel = 0.5;
+      if (e >= CARD_START && !seq.cardPlayed) {
+        seq.cardPlayed = true;
+        this.ui.showCard('+00:65 LATER', 'ESCORT-4 CAMERA RECOVERED · VESPER AVENUE', '#c7a6f7', 2.3);
+      }
+      return;
+    }
+
+    // 65 seconds later: low recovered camera on the empty asphalt looking back at the rift beacon.
+    this.dropoutBlackTimer = 0;
+    if (!seq.laterPlayed) {
+      seq.laterPlayed = true;
+      this.voice.line('violet_epilogue_later');
+    }
+    const drift = Math.sin(e * 0.55) * 0.045;
+    this.camera.position.set(1.95 + drift, 0.58 + Math.sin(e * 1.4) * 0.025, 131.4);
+    this.camera.lookAt(0.1, 1.42, 138.2);
+    this.camera.rotateZ(-0.14 + Math.sin(e * 0.8) * 0.012);
+    this.glitchLevel = 0.34;
+    this.dreadLevel = 0.32;
+
+    if (e >= seq.duration) {
       this.violetEpilogueSeq = null;
       this.dropoutBlackTimer = 0;
       this.comeHome('violet');
@@ -4212,6 +4362,13 @@ export class GameApp {
         this.isGrounded = false;
       }
     } else if (this.activeArea === 'violet') {
+      // Every peer derives their own floor from their own body height so a co-op squad can split across floors
+      // (or ride different elevator trips) without host snapshots teleporting anyone.
+      const localVioletFloor: 1 | 114 | 74 =
+        this.playerPos.y > 60 ? 114 : this.playerPos.y > 20 ? 74 : 1;
+      if (this.violetWorld.currentFloor !== localVioletFloor) {
+        this.violetWorld.currentFloor = localVioletFloor;
+      }
       if (this.violetWorld.currentFloor === 1) {
         this.violetZone = this.playerPos.z < -22.2 && Math.abs(this.playerPos.x) < 10.6 ? 'lobby' : 'street';
       } else if (this.violetWorld.currentFloor === 114) {
@@ -5745,7 +5902,9 @@ export class GameApp {
       this.checkMultiplayerRoundEnd();
       return;
     }
-    this.violetWorld.applyAction(payload.action, payload.hitUnclean);
+    // Only the actor's own client fires local UI/voice/movement callbacks (e.g. elevator ride start);
+    // other peers just apply the shared world-state transition.
+    this.violetWorld.applyAction(payload.action, payload.hitUnclean, { remote: !isSelf });
   }
 
   private handleNetEnterHub(lobby: LobbySnapshot): void {
@@ -6192,6 +6351,15 @@ export class GameApp {
         return { pos: av.currentPos, area: av.currentArea, underground: av.underground };
       }
     );
+
+    // 3b. Host periodically syncs the full Violet state (~2Hz) so late joiners and missed transitions converge.
+    if (this.activeArea === 'violet' && this.net.isHost()) {
+      this.violetSnapshotAccum += dt;
+      if (this.violetSnapshotAccum >= 0.45) {
+        this.violetSnapshotAccum = 0;
+        this.net.hostBroadcastVioletSnapshot(this.violetWorld.getSnapshot(this.tapeTimeSec));
+      }
+    }
 
     // 4. Refresh compact multiplayer HUD & voice badge at ~10Hz
     this.mpHudAccum += dt;

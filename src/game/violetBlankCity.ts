@@ -13,6 +13,7 @@ export interface BlankCityCallbacks {
   onInspectRouteMap: () => void;
   onBlankWallKnock: (pos: THREE.Vector3) => void;
   onEnterXeaPlaza: () => void;
+  onEnterDowntown?: () => void;
 }
 
 /**
@@ -48,31 +49,33 @@ export class VioletBlankCity {
   private routeMapChecked = false;
   private noticeRead = false;
   private xeaPlazaReached = false;
+  private downtownReached = false;
+  public district: 'residential' | 'downtown' | 'plaza' = 'residential';
   private shopFigure: THREE.Group | null = null;
   private lobbyFigure: THREE.Group | null = null;
 
   constructor(_fogColor: THREE.Color, cb: BlankCityCallbacks) {
     this.cb = cb;
 
-    // Shared uncanny BLANK matte-plaster materials — zero texture, zero wood grain, zero hardware!
+    // Shared faded mid-century interior materials — muted real-world colors, never chalk-white!
     const blankWallMat = new THREE.MeshStandardMaterial({
-      color: 0xeae8e4,
-      roughness: 0.96,
-      metalness: 0.0,
-    });
-    const blankFloorMat = new THREE.MeshStandardMaterial({
-      color: 0xdedcd7,
+      color: 0x8a9687, // faded institutional sage wallpaper
       roughness: 0.94,
       metalness: 0.0,
     });
+    const blankFloorMat = new THREE.MeshStandardMaterial({
+      color: 0x6b5140, // worn dark hardwood / old linoleum
+      roughness: 0.90,
+      metalness: 0.0,
+    });
     const blankPropMat = new THREE.MeshStandardMaterial({
-      color: 0xf4f3f0,
-      roughness: 0.92,
+      color: 0xa9987c, // aged cream enamel & varnished birch furniture
+      roughness: 0.86,
       metalness: 0.0,
     });
     const blankShadowMat = new THREE.MeshStandardMaterial({
-      color: 0xd0cec8,
-      roughness: 0.95,
+      color: 0x4d453f, // dark walnut / stained trim
+      roughness: 0.88,
       metalness: 0.0,
     });
 
@@ -149,6 +152,17 @@ export class VioletBlankCity {
       blankPropMat,
       blankShadowMat
     );
+    this.buildResidentialDistrict(
+      alleyAsphaltMat,
+      sidewalkMat,
+      darkTrimMat,
+      brassMat,
+      windowGlassMat,
+      blankWallMat,
+      blankFloorMat,
+      blankPropMat,
+      blankShadowMat
+    );
     this.buildWestFourthStreetAndBuildings(
       limestoneMat,
       brownstoneMat,
@@ -217,6 +231,243 @@ export class VioletBlankCity {
   }
 
   // -------------------------------------------------------------------------
+  // 1A. SOUTH RESIDENTIAL ROW (Z = +82 .. +145): detached 1950s houses,
+  //     hedges, streetlamps and one real enterable mid-century family home.
+  //     This is the mandatory first leg of the crossing.
+  // -------------------------------------------------------------------------
+  private buildResidentialDistrict(
+    _asphalt: THREE.Material,
+    sidewalk: THREE.Material,
+    trim: THREE.Material,
+    brass: THREE.Material,
+    glass: THREE.Material,
+    bWall: THREE.Material,
+    bFloor: THREE.Material,
+    bProp: THREE.Material,
+    bShadow: THREE.Material
+  ): void {
+    const g = this.root;
+    const road = new THREE.MeshStandardMaterial({ color: 0x26232e, roughness: 0.93, metalness: 0.04 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x342c35, roughness: 0.84 });
+    const windowDark = new THREE.MeshStandardMaterial({ color: 0x1d202b, roughness: 0.24, metalness: 0.22 });
+    const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x344436, roughness: 0.95 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x4a3225, roughness: 0.74 });
+    const warmPaper = new THREE.MeshStandardMaterial({ color: 0xb39d78, roughness: 0.9 });
+    const mintWall = new THREE.MeshStandardMaterial({ color: 0x708a7c, roughness: 0.93 });
+    const roseWall = new THREE.MeshStandardMaterial({ color: 0x82666d, roughness: 0.93 });
+    const tealProp = new THREE.MeshStandardMaterial({ color: 0x3e6468, roughness: 0.7 });
+    const mustardProp = new THREE.MeshStandardMaterial({ color: 0x9c7e43, roughness: 0.78 });
+    const siding = [
+      new THREE.MeshStandardMaterial({ color: 0x647568, roughness: 0.86 }), // sage clapboard
+      new THREE.MeshStandardMaterial({ color: 0x8a7a5f, roughness: 0.86 }), // faded butter
+      new THREE.MeshStandardMaterial({ color: 0x75565b, roughness: 0.86 }), // dusty rose brick
+      new THREE.MeshStandardMaterial({ color: 0x586670, roughness: 0.86 }), // slate blue
+    ];
+
+    // Continue Vesper Avenue south from the old Z=82 road edge through the new residential row
+    g.add(slab(road, 0, -0.12, 113.9, 16.4, 0.24, 64.2, 2));
+    for (const sx of [-12.3, 12.3]) {
+      g.add(slab(sidewalk, sx, -0.07, 113.9, 8.2, 0.26, 64.2, 2));
+    }
+    // Faded lane dashes down the residential street
+    for (let lz = 87; lz < 143; lz += 7.5) {
+      g.add(slab(warmPaper, 0, 0.012, lz, 0.14, 0.02, 2.2, 1));
+    }
+
+    // Close the far south end with a fog-bound boundary wall & colliders
+    g.add(slab(trim, 0, 1.35, 146.0, 36.0, 2.7, 1.0, 2));
+    this.colliders.push(
+      makeBoxFromCenter(-32.2, 2.5, 114, 0.9, 6, 66),
+      makeBoxFromCenter(32.2, 2.5, 114, 0.9, 6, 66),
+      makeBoxFromCenter(0, 2.5, 146.2, 48, 6, 1.2)
+    );
+
+    // Hedges seal the gaps between houses (and the seam behind the old arrival block)
+    const hedgeSpans: Array<[number, number]> = [
+      [75.2, 84.8],
+      [96.2, 99.3],
+      [110.7, 113.8],
+      [125.2, 128.3],
+      [139.7, 145.2],
+    ];
+    for (const sgn of [-1, 1]) {
+      for (const [z0, z1] of hedgeSpans) {
+        const len = z1 - z0;
+        const mid = (z0 + z1) * 0.5;
+        g.add(slab(hedgeMat, sgn * 16.8, 0.9, mid, 0.75, 1.8, len, 2));
+        this.colliders.push(makeBoxFromCenter(sgn * 16.8, 1.5, mid, 1.05, 3.0, len + 0.2));
+      }
+    }
+
+    const houseCenters = [90.5, 105.0, 119.5, 134.0];
+    const baseH = 5.8;
+
+    for (const sgn of [-1, 1]) {
+      for (let hi = 0; hi < houseCenters.length; hi++) {
+        const hz = houseCenters[hi];
+        const hx = sgn * 23.5;
+        const sMat = siding[(hi + (sgn > 0 ? 1 : 0)) % siding.length];
+        const enterable = sgn < 0 && hi === 1;
+
+        if (!enterable) {
+          // Solid clapboard house body
+          g.add(slab(sMat, hx, baseH * 0.5, hz, 13.95, baseH, 11.15, 2));
+          // Gabled/hip roof cap
+          const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 8.4, 2.6, 4), roofMat);
+          roof.rotation.y = Math.PI / 4;
+          roof.scale.set(1.18, 1.0, 0.96);
+          roof.position.set(hx, baseH + 1.25, hz);
+          g.add(roof);
+          this.colliders.push(makeBoxFromCenter(hx, 2.7, hz, 14.3, 5.6, 11.5));
+
+          // Facade windows + trim on the avenue-facing side
+          const faceX = sgn * 16.49;
+          for (const wz of [hz - 2.9, hz + 2.9]) {
+            for (const wy of [1.75, 4.05]) {
+              g.add(slab(windowDark, faceX, wy, wz, 0.10, 1.15, 1.85, 1));
+              g.add(slab(trim, sgn * 16.42, wy + 0.63, wz, 0.14, 0.12, 2.08, 1));
+              g.add(slab(trim, sgn * 16.42, wy - 0.63, wz, 0.14, 0.12, 2.08, 1));
+            }
+          }
+          // Front door, stoop, canopy and dim porch lamp
+          g.add(slab(woodMat, sgn * 16.47, 1.25, hz, 0.12, 2.35, 1.08, 1));
+          g.add(slab(brass, sgn * 16.38, 1.22, hz + 0.34, 0.06, 0.10, 0.10, 1));
+          g.add(slab(warmPaper, sgn * 15.5, 0.14, hz, 1.75, 0.26, 2.75, 1));
+          g.add(slab(trim, sgn * 15.55, 2.66, hz, 1.9, 0.13, 2.75, 1));
+          const porch = new THREE.PointLight(0xffc68c, 1.15, 7.5, 1.6);
+          porch.position.set(sgn * 15.1, 2.42, hz);
+          g.add(porch);
+        } else {
+          // === ENTERABLE FAMILY HOME (West side, Z 99.4..110.6): REAL COLORED 1950s ROOMS ===
+          const openHalf = 4.75;
+          const doorHalf = 0.86;
+          // Floor + shell
+          g.add(slab(woodMat, hx, -0.015, hz, 13.95, 0.16, 11.15, 2));
+          g.add(slab(sMat, -30.5, baseH * 0.5, hz, 0.34, baseH, 11.2, 2));
+          g.add(slab(sMat, hx, baseH * 0.5, hz - 5.6, 13.95, baseH, 0.34, 2));
+          g.add(slab(sMat, hx, baseH * 0.5, hz + 5.6, 13.95, baseH, 0.34, 2));
+          g.add(slab(sMat, -16.52, baseH * 0.5, hz - (doorHalf + openHalf * 0.5), 0.32, baseH, openHalf, 2));
+          g.add(slab(sMat, -16.52, baseH * 0.5, hz + (doorHalf + openHalf * 0.5), 0.32, baseH, openHalf, 2));
+          g.add(slab(sMat, -16.52, 4.15, hz, 0.32, 3.3, doorHalf * 2.0, 2));
+          const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 8.4, 2.6, 4), roofMat);
+          roof.rotation.y = Math.PI / 4;
+          roof.scale.set(1.18, 1.0, 0.96);
+          roof.position.set(hx, baseH + 1.25, hz);
+          g.add(roof);
+
+          // Interior colored walls (sage + dusty-rose wallpaper feature), ceiling and warm dim lamps
+          g.add(slab(mintWall, -30.29, 1.55, hz, 0.06, 3.05, 10.75, 2));
+          g.add(slab(roseWall, -30.23, 1.42, hz + 1.4, 0.04, 2.8, 3.6, 2));
+          g.add(slab(mintWall, hx, 1.55, hz - 5.42, 13.45, 3.05, 0.06, 2));
+          g.add(slab(mintWall, hx, 1.55, hz + 5.42, 13.45, 3.05, 0.06, 2));
+          g.add(slab(warmPaper, hx, 3.08, hz, 13.7, 0.12, 10.9, 1));
+          const homeL1 = new THREE.PointLight(0xffd7a2, 2.2, 10, 1.45);
+          homeL1.position.set(-21.0, 2.55, 102.0);
+          const homeL2 = new THREE.PointLight(0xffc78e, 1.7, 8.5, 1.5);
+          homeL2.position.set(-26.0, 2.3, 108.0);
+          g.add(homeL1, homeL2);
+
+          // Ajar wooden front door + brass handle
+          const fdoor = slab(woodMat, -16.16, 1.25, hz + 0.74, 0.10, 2.45, 1.05, 1);
+          fdoor.rotation.y = -0.92;
+          g.add(fdoor);
+          g.add(slab(brass, -15.62, 1.22, hz + 0.72, 0.08, 0.10, 0.10, 1));
+          g.add(slab(warmPaper, -15.5, 0.14, hz, 1.75, 0.26, 2.75, 1));
+          g.add(slab(trim, -15.55, 2.68, hz, 1.9, 0.13, 2.75, 1));
+          const homePorch = new THREE.PointLight(0xffc68c, 1.35, 8, 1.55);
+          homePorch.position.set(-14.9, 2.4, hz);
+          g.add(homePorch);
+          // Upper-storey + lower front windows of the family home
+          for (const wz of [hz - 2.9, hz + 2.9]) {
+            g.add(slab(windowDark, -16.36, 4.05, wz, 0.10, 1.15, 1.85, 1));
+            g.add(slab(trim, -16.30, 4.68, wz, 0.14, 0.12, 2.08, 1));
+          }
+          for (const wz of [hz - 3.35, hz + 3.35]) {
+            g.add(slab(windowDark, -16.36, 1.75, wz, 0.10, 1.15, 1.55, 1));
+            g.add(slab(trim, -16.30, 2.38, wz, 0.14, 0.12, 1.78, 1));
+          }
+          g.add(slab(trim, -16.30, 2.72, hz, 0.14, 0.14, 2.1, 1));
+
+          // Retro kitchen along the back (west) wall, north half
+          g.add(slab(warmPaper, -29.8, 0.48, 101.0, 0.72, 0.94, 3.25, 2));
+          g.add(slab(mustardProp, -29.74, 0.98, 101.0, 0.82, 0.08, 3.35, 1));
+          g.add(slab(bShadow, -29.40, 1.16, 100.6, 0.08, 0.14, 1.0, 1)); // sink basin strip
+          g.add(slab(trim, -29.40, 1.36, 101.1, 0.08, 0.20, 0.36, 1)); // faucet
+          g.add(slab(tealProp, -29.78, 1.12, 102.9, 0.82, 1.92, 0.86, 2)); // vintage teal refrigerator
+          g.add(slab(brass, -29.35, 1.30, 103.24, 0.06, 0.34, 0.06, 1));
+          g.add(slab(woodMat, -21.4, 0.78, 101.15, 1.85, 0.08, 1.05, 1)); // kitchen table
+          for (const [tx, tz] of [[-22.1, 100.35], [-20.7, 100.35], [-22.1, 101.95], [-20.7, 101.95]]) {
+            g.add(slab(woodMat, tx, 0.32, tz, 0.42, 0.62, 0.42, 1));
+            g.add(slab(mustardProp, tx, 0.70, tz + (tz < 101.15 ? -0.18 : 0.18), 0.42, 0.5, 0.07, 1));
+          }
+          const kitchenPendant = new THREE.PointLight(0xffd69a, 1.3, 7, 1.6);
+          kitchenPendant.position.set(-21.4, 2.35, 101.15);
+          g.add(kitchenPendant);
+
+          // Living room: dusty-rose rug, teal couch, walnut coffee table, dead TV console
+          g.add(slab(roseWall, -23.8, 0.085, 107.6, 3.4, 0.03, 2.5, 1));
+          g.add(slab(tealProp, -24.0, 0.42, 109.65, 2.65, 0.52, 0.88, 2));
+          g.add(slab(tealProp, -24.0, 0.79, 109.99, 2.65, 0.52, 0.20, 2));
+          g.add(slab(mustardProp, -25.0, 0.64, 109.55, 0.42, 0.34, 0.42, 1)); // throw cushion
+          g.add(slab(woodMat, -24.0, 0.40, 107.55, 1.55, 0.08, 0.75, 1));
+          for (const [lx, lz] of [[-24.65, 107.25], [-23.35, 107.25], [-24.65, 107.85], [-23.35, 107.85]]) {
+            g.add(slab(bShadow, lx, 0.20, lz, 0.06, 0.34, 0.06, 1));
+          }
+          g.add(slab(tealProp, -23.75, 0.50, 107.5, 0.34, 0.12, 0.5, 1)); // magazine
+          g.add(slab(woodMat, -29.9, 0.42, 107.5, 0.55, 0.74, 1.7, 2)); // TV console
+          g.add(slab(bShadow, -29.85, 1.12, 107.5, 0.55, 0.86, 1.32, 2)); // dead CRT TV
+          g.add(slab(windowDark, -29.56, 1.14, 107.5, 0.06, 0.64, 1.04, 1));
+          // Floor lamp beside couch
+          g.add(slab(trim, -28.7, 0.72, 109.25, 0.08, 1.44, 0.08, 1));
+          g.add(slab(warmPaper, -28.7, 1.54, 109.25, 0.46, 0.36, 0.46, 1));
+
+          // House colliders (door gap stays open at Z 104.15..105.85 on X=-16.5)
+          this.colliders.push(
+            makeBoxFromCenter(-30.5, 2.5, hz, 0.58, 5, 11.4),
+            makeBoxFromCenter(hx, 2.5, hz - 5.6, 14.2, 5, 0.58),
+            makeBoxFromCenter(hx, 2.5, hz + 5.6, 14.2, 5, 0.58),
+            makeBoxFromCenter(-16.52, 2.5, hz - (doorHalf + openHalf * 0.5), 0.58, 5, openHalf),
+            makeBoxFromCenter(-16.52, 2.5, hz + (doorHalf + openHalf * 0.5), 0.58, 5, openHalf),
+            makeBoxFromCenter(-29.8, 1.0, 101.0, 0.92, 2.0, 3.45),
+            makeBoxFromCenter(-29.78, 1.2, 102.9, 0.95, 2.2, 0.98),
+            makeBoxFromCenter(-24.0, 0.62, 109.65, 2.8, 1.25, 1.0),
+            makeBoxFromCenter(-24.0, 0.42, 107.55, 1.65, 0.8, 0.85),
+            makeBoxFromCenter(-21.4, 0.55, 101.15, 1.95, 1.05, 1.25)
+          );
+        }
+      }
+    }
+
+    // Streetlamps, trees and a few mailboxes along the residential row
+    for (const [lx, lz] of [[-9.2, 92.0], [9.2, 108.5], [-9.2, 124.0], [9.2, 140.0]]) {
+      g.add(slab(trim, lx, 2.85, lz, 0.14, 5.7, 0.14, 1));
+      const armDir = lx < 0 ? 1 : -1;
+      g.add(slab(trim, lx + armDir * 0.65, 5.55, lz, 1.5, 0.12, 0.12, 1));
+      g.add(slab(warmPaper, lx + armDir * 1.2, 5.43, lz, 0.42, 0.12, 0.28, 1));
+      const sl = new THREE.PointLight(0xffc98c, 2.0, 16, 1.5);
+      sl.position.set(lx + armDir * 1.2, 5.2, lz);
+      g.add(sl);
+    }
+    for (const sgn of [-1, 1]) {
+      for (const tz of [97.75, 112.25, 126.75, 142.45]) {
+        const tx = sgn * 15.0;
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 4.2, 8), woodMat);
+        trunk.position.set(tx, 2.1, tz);
+        const crown = new THREE.Mesh(new THREE.SphereGeometry(1.65, 9, 7), hedgeMat);
+        crown.scale.set(0.9, 1.15, 0.95);
+        crown.position.set(tx, 4.9, tz);
+        g.add(trunk, crown);
+      }
+      for (const mz of [88.2, 106.0, 121.0, 136.0]) {
+        g.add(slab(bShadow, sgn * 13.9, 0.92, mz, 0.22, 0.26, 0.42, 1));
+        g.add(slab(trim, sgn * 13.9, 0.39, mz, 0.09, 1.0, 0.09, 1));
+      }
+      // Scattered bench / stoop clutter uses already-varied interior colors, never chalk white.
+      g.add(slab(trim, sgn * 14.6, 0.24, 116.2, 0.8, 0.36, 2.2, 1));
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // 1. ARRIVAL BLOCK (Z = +60 .. +78): Vesper Apartments Blank Lobby,
   //    Peerable Corner Pharmacy, Phone Booth, Bus Stop & South Civic Block
   // -------------------------------------------------------------------------
@@ -270,7 +521,7 @@ export class VioletBlankCity {
     g.add(slab(bWall, acx, H * 0.5, az1, aw, H, 0.24, 2));
     g.add(slab(bWall, ax1, H * 0.5, acz, 0.24, H, ad, 2));
 
-    const aptIntL = new THREE.PointLight(0xf6f5f0, 3.4, 13, 1.3);
+    const aptIntL = new THREE.PointLight(0xffdfb4, 3.2, 13, 1.3);
     aptIntL.position.set(-22.0, 3.3, acz);
     g.add(aptIntL);
 
@@ -317,15 +568,15 @@ export class VioletBlankCity {
 
     // --- B. SOUTH-EAST CORNER: "PHARMACY & NEWSSTAND" (Peerable Empty White Shell, X: +16.5..+27.5, Z: +60.5..+74.5) ---
     g.add(slab(brick, 22.0, 7.6, 67.5, 11.0, 15.2, 14.0, 3));
-    for (const wz of [64.0, 70.5]) {
-      // Peerable glowing blank room cutout facing West onto Vesper Ave
+    for (const [wi, wz] of [64.0, 70.5].entries()) {
+      // Peerable aged corner-shop room cutout facing West onto Vesper Ave (muted painted walls, never white)
       const box = new THREE.Mesh(
         new THREE.BoxGeometry(2.4, 2.3, 3.2),
-        new THREE.MeshBasicMaterial({ color: 0xebe9e3, side: THREE.BackSide })
+        new THREE.MeshBasicMaterial({ color: wi === 0 ? 0x99856d : 0x74877c, side: THREE.BackSide })
       );
       box.position.set(17.7, 1.65, wz);
       g.add(box);
-      g.add(slab(bProp, 18.0, 0.45, wz, 0.9, 0.78, 1.4, 1)); // Lone blank white table inside!
+      g.add(slab(bProp, 18.0, 0.45, wz, 0.9, 0.78, 1.4, 1)); // Old shop counter inside
       const pane = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 2.15), glass);
       pane.position.set(16.46, 1.65, wz);
       pane.rotation.y = -Math.PI * 0.5;
@@ -356,10 +607,13 @@ export class VioletBlankCity {
     g.add(slab(limestone, -12.65, 0.48, 63.6, 0.52, 0.08, 2.4, 1)); // bench
     this.colliders.push(makeBoxFromCenter(-12.85, 1.2, 63.6, 0.72, 2.4, 3.2));
 
-    // 3. South Civic Balustrade & Fog Wall closing the South end of Vesper Ave at Z = +76.5
-    g.add(slab(limestone, 0, 1.0, 76.8, 34.0, 2.0, 0.7, 2));
-    g.add(slab(brass, 0, 2.12, 76.8, 34.0, 0.16, 0.4, 1));
-    this.colliders.push(makeBoxFromCenter(0, 2.5, 76.8, 34.5, 6, 1.0));
+    // 3. Open residential continuation south into the new residential row (Z 82..145)
+    //    Only two stone gate pillars remain where the old balustrade stood.
+    for (const sgn of [-1, 1]) {
+      g.add(slab(limestone, sgn * 15.7, 1.05, 77.0, 1.15, 2.1, 1.15, 2));
+      g.add(slab(brass, sgn * 15.7, 2.18, 77.0, 1.3, 0.16, 1.3, 1));
+      this.colliders.push(makeBoxFromCenter(sgn * 15.7, 1.3, 77.0, 1.25, 2.6, 1.25));
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -434,9 +688,9 @@ export class VioletBlankCity {
     g.add(slab(bWall, x0, H * 0.5, cz, 0.24, H, d, 2));
     g.add(slab(bWall, x1, H * 0.5, cz, 0.24, H, d, 2));
 
-    const intL1 = new THREE.PointLight(0xf6f4ee, 3.6, 12, 1.3);
+    const intL1 = new THREE.PointLight(0xffd9ad, 3.2, 12, 1.3);
     intL1.position.set(-20.2, 3.3, cz);
-    const intL2 = new THREE.PointLight(0xf0efe8, 3.4, 12, 1.3);
+    const intL2 = new THREE.PointLight(0xf5d2a4, 3.0, 12, 1.3);
     intL2.position.set(-26.4, 3.3, cz);
     g.add(intL1, intL2);
 
@@ -478,7 +732,7 @@ export class VioletBlankCity {
     for (const wx of [-33.5, -41.5]) {
       const pbox = new THREE.Mesh(
         new THREE.BoxGeometry(2.6, 2.1, 1.8),
-        new THREE.MeshBasicMaterial({ color: 0xe8e6e0, side: THREE.BackSide })
+        new THREE.MeshBasicMaterial({ color: wx < 0 ? 0x8b7b67 : 0x758a80, side: THREE.BackSide })
       );
       pbox.position.set(wx, 1.65, 47.0);
       g.add(pbox);
@@ -492,10 +746,11 @@ export class VioletBlankCity {
 
     // --- BUILDING W2: SOUTH SIDE OF WEST 4TH ST — "404–408 PEERABLE TOWNHOUSE ROW" (X: -46.2..-27.5, Z: 60.1..68.0) ---
     g.add(slab(limestone, -36.85, 6.4, 64.1, 18.7, 12.8, 8.0, 3));
+    const whColors = [0x8a7c68, 0x7d727e, 0x8d8262];
     for (const [wi, wx] of [-30.8, -36.8, -42.8].entries()) {
       const box = new THREE.Mesh(
         new THREE.BoxGeometry(2.5, 2.2, 2.2),
-        new THREE.MeshBasicMaterial({ color: 0xebe9e3, side: THREE.BackSide })
+        new THREE.MeshBasicMaterial({ color: whColors[wi], side: THREE.BackSide })
       );
       box.position.set(wx, 1.65, 61.2);
       g.add(box);
@@ -558,7 +813,7 @@ export class VioletBlankCity {
     g.add(slab(bShadow, -49.5, 0.74, 50.5, 0.44, 0.16, 0.85, 1)); // Blank pillow
     g.add(slab(bProp, -52.8, 0.62, 57.6, 1.35, 1.12, 0.68, 1)); // Blank dresser
     g.add(slab(bProp, -53.2, 0.48, 51.0, 1.12, 0.82, 0.68, 1)); // Blank crib near the hollow void!
-    const flatL = new THREE.PointLight(0xf3f1ec, 3.0, 12, 1.35);
+    const flatL = new THREE.PointLight(0xf0cfa4, 2.7, 12, 1.35);
     flatL.position.set(-50.5, 3.2, fcz);
     g.add(flatL);
 
@@ -658,9 +913,9 @@ export class VioletBlankCity {
     g.add(slab(bWall, x0, H * 0.5, cz, 0.24, H, d, 2));
     g.add(slab(bWall, x1, H * 0.5, cz, 0.24, H, d, 2));
 
-    const shopL1 = new THREE.PointLight(0xf6f6f2, 3.8, 12, 1.3);
+    const shopL1 = new THREE.PointLight(0xffe0b0, 3.4, 12, 1.3);
     shopL1.position.set(20.5, 3.4, cz);
-    const shopL2 = new THREE.PointLight(0xf0f2ee, 3.4, 12, 1.3);
+    const shopL2 = new THREE.PointLight(0xf2d5aa, 3.2, 12, 1.3);
     shopL2.position.set(26.5, 3.4, cz);
     g.add(shopL1, shopL2);
 
@@ -710,10 +965,10 @@ export class VioletBlankCity {
 
     // North-East infill building with peerable blank windows (X: 29.6..46.4, Z: 39.0..47.9)
     g.add(slab(brick, 38.0, 6.4, 43.4, 16.8, 12.8, 9.0, 3));
-    for (const wx of [34.2, 41.8]) {
+    for (const [wi, wx] of [34.2, 41.8].entries()) {
       const box = new THREE.Mesh(
         new THREE.BoxGeometry(2.6, 2.2, 2.0),
-        new THREE.MeshBasicMaterial({ color: 0xebe9e3, side: THREE.BackSide })
+        new THREE.MeshBasicMaterial({ color: wi === 0 ? 0x7a8a84 : 0x978270, side: THREE.BackSide })
       );
       box.position.set(wx, 1.65, 46.9);
       g.add(box);
@@ -726,10 +981,10 @@ export class VioletBlankCity {
 
     // --- BUILDING E2: SOUTH SIDE OF EAST 4TH ST — CIVIC BENCH & PEERABLE BOOKSHOP/TAILOR (X: 27.5..46.4, Z: 60.1..68.0) ---
     g.add(slab(limestone, 36.95, 6.2, 64.1, 18.9, 12.4, 8.0, 3));
-    for (const wx of [32.0, 39.5]) {
+    for (const [wi, wx] of [32.0, 39.5].entries()) {
       const box = new THREE.Mesh(
         new THREE.BoxGeometry(2.8, 2.2, 2.0),
-        new THREE.MeshBasicMaterial({ color: 0xe8e6e0, side: THREE.BackSide })
+        new THREE.MeshBasicMaterial({ color: wi === 0 ? 0x8c7a62 : 0x777f8b, side: THREE.BackSide })
       );
       box.position.set(wx, 1.65, 61.1);
       g.add(box);
@@ -758,7 +1013,7 @@ export class VioletBlankCity {
       globe.position.set(46.4, 3.25, gz);
       g.add(globe);
     }
-    const subL = new THREE.PointLight(0xeef6e8, 3.2, 12, 1.4);
+    const subL = new THREE.PointLight(0xe6efce, 3.0, 12, 1.4);
     subL.position.set(49.2, 2.4, 54.0);
     g.add(subL);
     // 7 Tiled Subway Steps descending cleanly down to y = -1.45... straight into a SOLID BLANK CONCRETE WALL!
@@ -812,25 +1067,59 @@ export class VioletBlankCity {
   ): void {
     const g = this.root;
 
-    // Eerie mid-century facades lining the underpass approach (Z: +26..+39) with peerable empty white rooms!
+    // Downtown commercial canyon lining the underpass approach (Z: +26..+39):
+    // taller office towers, dense window grids, painted shop interiors, shelving and awnings.
+    const towerMats = [
+      new THREE.MeshStandardMaterial({ color: 0x4f4a59, roughness: 0.9 }),
+      new THREE.MeshStandardMaterial({ color: 0x57483f, roughness: 0.9 }),
+      new THREE.MeshStandardMaterial({ color: 0x3f5052, roughness: 0.9 }),
+    ];
+    const darkGlass = new THREE.MeshStandardMaterial({ color: 0x171b26, roughness: 0.22, metalness: 0.25 });
+    const awnMats = [
+      new THREE.MeshStandardMaterial({ color: 0x6b3f42, roughness: 0.85 }),
+      new THREE.MeshStandardMaterial({ color: 0x3d5b5e, roughness: 0.85 }),
+    ];
     for (const sgn of [-1, 1]) {
       const fx = sgn * 16.5;
       g.add(slab(sgn < 0 ? limestone : brownstone, sgn * 22.0, 6.2, 32.5, 11.0, 12.4, 13.0, 3));
-      for (const wz of [29.2, 35.8]) {
+      // Taller office storeys rising above the 4-storey street wall
+      const upH = 12.4 + (sgn < 0 ? 9.6 : 12.8);
+      g.add(slab(towerMats[sgn < 0 ? 0 : 1], sgn * 22.4, (12.4 + upH) * 0.5, 32.0, 9.2, upH - 12.4, 11.8, 2));
+      g.add(slab(towerMats[2], sgn * 21.8, upH + 1.1, 31.2, 5.0, 2.2, 6.0, 2));
+      // Window grids on the avenue-facing upper facade
+      const towerFace = sgn * 17.78;
+      for (const wz of [28.0, 30.9, 33.8, 36.5]) {
+        for (let wy = 14.2; wy < upH - 1.2; wy += 2.35) {
+          g.add(slab(darkGlass, towerFace, wy, wz, 0.10, 1.35, 1.75, 1));
+          g.add(slab(trim, towerFace - sgn * 0.05, wy + 0.78, wz, 0.18, 0.14, 2.0, 1));
+        }
+      }
+      // Ground-floor showroom cutouts: aged painted rooms, shelves and fabric awnings
+      const roomCols = sgn < 0 ? [0x8f7c66, 0x73877e] : [0x7d6a76, 0x947f64];
+      for (const [wi, wz] of [29.2, 35.8].entries()) {
         const box = new THREE.Mesh(
           new THREE.BoxGeometry(2.2, 2.2, 2.8),
-          new THREE.MeshBasicMaterial({ color: 0xe6e4de, side: THREE.BackSide })
+          new THREE.MeshBasicMaterial({ color: roomCols[wi], side: THREE.BackSide })
         );
         box.position.set(sgn * 17.6, 1.65, wz);
         g.add(box);
-        // Empty white automotive showroom pedestal / lone blank cube inside
+        // Shop fittings visible through the glass
         g.add(slab(bProp, sgn * 17.8, 0.32, wz, 0.9, 0.52, 1.4, 1));
+        g.add(slab(trim, sgn * 17.9, 1.55, wz - 1.02, 0.55, 1.55, 0.28, 1));
+        for (let k = 0; k < 3; k++) {
+          g.add(slab(bProp, sgn * 17.62, 0.88 + k * 0.42, wz - 1.02, 0.32, 0.28, 0.42, 1));
+        }
         const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.0), glass);
         pane.position.set(fx - sgn * 0.04, 1.65, wz);
         pane.rotation.y = sgn < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
         g.add(pane);
         g.add(slab(trim, fx - sgn * 0.06, 2.70, wz, 0.14, 0.16, 2.8, 1));
         g.add(slab(brass, fx - sgn * 0.06, 0.60, wz, 0.14, 0.16, 2.8, 1));
+        // Boxy fabric awning and faded sign band above each storefront
+        g.add(slab(awnMats[wi], fx - sgn * 0.34, 3.10, wz, 0.72, 0.14, 2.9, 1));
+        g.add(slab(awnMats[wi], fx - sgn * 0.68, 2.92, wz, 0.08, 0.38, 2.9, 1));
+        g.add(slab(trim, fx - sgn * 0.11, 3.62, wz, 0.16, 0.52, 3.15, 1));
+        g.add(slab(brass, fx - sgn * 0.17, 3.62, wz, 0.08, 0.24, 2.3, 1));
       }
       // Subtle warm sodium underpass glow under the elevated South Expressway
       const underL = new THREE.PointLight(0xbfa4e8, 2.4, 18, 1.4);
@@ -1013,6 +1302,17 @@ export class VioletBlankCity {
     if (playerPos.x > 46.4 && playerPos.z > 51.4 && playerPos.z < 56.6) {
       extraDread = Math.max(extraDread, 0.36);
     }
+
+    // 4. Mandatory district progression: Residential (Z >= 49) -> Downtown (Z 18..49) -> X.E.A. Plaza (Z < 18)
+    if (!this.downtownReached && playerPos.z < 49.0 && playerPos.z > 17.0 && Math.abs(playerPos.x) < 16.4) {
+      this.downtownReached = true;
+      this.cb.onEnterDowntown?.();
+    }
+    this.district = playerPos.z < 18.0 && Math.abs(playerPos.x) < 16.4
+      ? 'plaza'
+      : playerPos.z < 49.0
+        ? 'downtown'
+        : 'residential';
 
     // 5. Notify once player emerges from under the raised expressway into X.E.A. Plaza with the 4 streamlined cars!
     if (!this.xeaPlazaReached && !opts.climaxActive && playerPos.z < 18.0 && Math.abs(playerPos.x) < 16.0) {

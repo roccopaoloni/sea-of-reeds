@@ -24,8 +24,8 @@ import { animateGiantCrawl, animateGiantExpresswayClimax } from './giantAnimator
 
 export type VioletZone = 'street' | 'lobby' | 'floor114' | 'floor74';
 
-export const VIOLET_SPAWN_POS = new THREE.Vector3(0, 0, 66.5);
-export const VIOLET_RIFT_POS = new THREE.Vector3(0, 1.38, 69.5);
+export const VIOLET_SPAWN_POS = new THREE.Vector3(0, 0, 135.0);
+export const VIOLET_RIFT_POS = new THREE.Vector3(0, 1.38, 140.2);
 export const VIOLET_LOBBY_Y = 0.16;
 export const VIOLET_F114_Y = 82.0;
 export const VIOLET_F74_Y = 40.0;
@@ -36,6 +36,7 @@ export interface VioletTestCallbacks {
   onEnterCleanCar: () => void;
   onInspectDashboard: () => void;
   onEscortArrived: () => void;
+  onEscortCutTether: () => void;
   onExitCleanCarWireless: () => void;
   onOpenLobbyPC: () => void;
   onInspectBrokenElevator: () => void;
@@ -54,6 +55,7 @@ export interface VioletTestCallbacks {
   onPlayF74Tape?: () => void;
   onInspectF74Specimens?: () => void;
   onDetonateC4: () => void;
+  onForceSecurityDoor?: () => void;
   onInspectChartMcZirka: () => void;
   onInspectChartFarafan: () => void;
   onWatchersPanicStart: () => void;
@@ -73,6 +75,7 @@ export interface VioletTestCallbacks {
   onUsePhoneBooth?: () => void;
   onInspectRouteMap?: () => void;
   onEnterXeaPlaza?: () => void;
+  onEnterDowntown?: () => void;
   onBlankWallKnock?: (pos: THREE.Vector3) => void;
   onClimaxGuardMauled?: (guardNum: 1 | 2 | 3 | 4, pos: THREE.Vector3) => void;
   onClimaxSlamImpact?: (pos: THREE.Vector3, nearPlayer: boolean) => void;
@@ -221,6 +224,10 @@ export class VioletTestWorld {
   private keyCodeDoor: THREE.Object3D | null = null;
   private c4Objects: THREE.Object3D[] = [];
   private binderMesh: THREE.Object3D | null = null;
+  private keyCodeDoorOpen = 0;
+  private dashBeaconLight: THREE.PointLight | null = null;
+  private dashBeaconMesh: THREE.Mesh | null = null;
+  private f114FillLight: THREE.PointLight | null = null;
 
   // Entry mirror rift, extraction beacon & steel tether cable (retracted once escort arrives!)
   private entryRiftMesh: THREE.Mesh | null = null;
@@ -287,6 +294,12 @@ export class VioletTestWorld {
   private lobbyElevDoorColliderIdx = -1;
   private f114ElevDoorColliderIdx = -1;
   private f74ElevDoorColliderIdx = -1;
+  private elevatorDisplays: Partial<Record<1 | 114 | 74, {
+    ctx: CanvasRenderingContext2D;
+    texture: THREE.CanvasTexture;
+    text: string;
+    bold: boolean;
+  }>> = {};
 
   // Story progression state
   public dirtyCarWiped = false;
@@ -296,6 +309,7 @@ export class VioletTestWorld {
   public dashboardInspected = false;
   public escortDeployed = false;
   public escortApproachTimer = -1;
+  public escortCutTimer = -1;
   public wirelessActive = false;
   public lobbyPcLockedOut = false;
   public currentFloor: 1 | 114 | 74 = 1;
@@ -316,6 +330,7 @@ export class VioletTestWorld {
   public climaxActive = false;
   public climaxKilledPlayer = false;
   public uncleanShotsHit = 0;
+  public epilogueActive = false;
   public ambientDread = 0.08;
   public isNetworkClient = false;
 
@@ -375,6 +390,7 @@ export class VioletTestWorld {
       onInspectRouteMap: () => this.cb.onInspectRouteMap?.(),
       onBlankWallKnock: (p) => this.cb.onBlankWallKnock?.(p),
       onEnterXeaPlaza: () => this.cb.onEnterXeaPlaza?.(),
+      onEnterDowntown: () => this.cb.onEnterDowntown?.(),
     });
     this.streetRoot.add(this.blankCity.root);
 
@@ -413,6 +429,70 @@ export class VioletTestWorld {
 
   public getStreetGroundHeight(x: number, z: number): number {
     return this.blankCity.getGroundHeight(x, z);
+  }
+
+  private buildElevatorDisplays(): void {
+    // Crisp glowing red LED floor indicators INSIDE each cab above the doors so passengers can
+    // watch the floor number during the ride (especially the impossible 13th floor!)
+    const specs: Array<{ floor: 1 | 114 | 74; root: THREE.Group; z: number; rotY: number; yOff: number }> = [
+      { floor: 1, root: this.lobbyRoot, z: -40.98 - 0.30, rotY: Math.PI, yOff: 0 },
+      { floor: 114, root: this.floor114Root, z: -33.32 - 0.30, rotY: Math.PI, yOff: 0 },
+      { floor: 74, root: this.floor74Root, z: -20.02 + 0.30, rotY: 0, yOff: 0 },
+    ];
+    for (const sp of specs) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 144;
+      const ctx = canvas.getContext('2d')!;
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const mat = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false, fog: false });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.48), mat);
+      mesh.position.set(3.5, 2.58 + sp.yOff, sp.z);
+      mesh.rotation.y = sp.rotY;
+      mesh.renderOrder = 4;
+      sp.root.add(mesh);
+      this.elevatorDisplays[sp.floor] = { ctx, texture, text: '', bold: false };
+      this.drawElevatorDisplay(sp.floor, String(sp.floor), false);
+    }
+  }
+
+  /** Update the red in-cab floor display (e.g. "13" while passing the impossible floor). */
+  public setElevatorDisplay(floor: 1 | 114 | 74, text: string, bold = false): void {
+    this.drawElevatorDisplay(floor, text, bold);
+  }
+
+  private drawElevatorDisplay(floor: 1 | 114 | 74, text: string, bold: boolean): void {
+    const disp = this.elevatorDisplays[floor];
+    if (!disp) return;
+    if (disp.text === text && disp.bold === bold) return;
+    disp.text = text;
+    disp.bold = bold;
+    const { ctx } = disp;
+    const w = 256;
+    const h = 144;
+    ctx.fillStyle = '#0b0708';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = bold ? '#ffb0a0' : '#6b4c30';
+    ctx.lineWidth = bold ? 12 : 7;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+    // subtle scanlines
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    for (let y = 0; y < h; y += 6) ctx.fillRect(0, y, w, 2);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${bold ? 104 : 92}px "Arial Black", Arial, sans-serif`;
+    ctx.shadowColor = bold ? '#ff2a1a' : '#e23a22';
+    ctx.shadowBlur = bold ? 26 : 14;
+    ctx.fillStyle = bold ? '#ff3a24' : '#e0452c';
+    ctx.fillText(text, w / 2, h / 2 + 6);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = bold ? '#ffd4c8' : '#ff9d82';
+    ctx.font = `700 ${bold ? 40 : 30}px Arial, sans-serif`;
+    ctx.globalAlpha = 0.82;
+    ctx.fillText(text, w / 2, h / 2 + 4);
+    ctx.globalAlpha = 1;
+    disp.texture.needsUpdate = true;
   }
 
   /** Control elevator cab interior lighting & emissive ceiling panel (used by Floor 13 emergency blackout!). */
@@ -722,10 +802,38 @@ export class VioletTestWorld {
    */
   private buildF114SkylineWatchers(): void {
     const mat = this.createWatcherMaterial();
+    // Weathered concrete maintenance ledges protruding from the neighbouring facades so the
+    // watchers stand on real structure instead of floating in mid-air outside the south windows.
+    const ledgeMat = new THREE.MeshStandardMaterial({ color: 0x5d5a60, roughness: 0.95, metalness: 0.05 });
+    const ledgeTrimMat = new THREE.MeshStandardMaterial({ color: 0x3a383e, roughness: 0.9, metalness: 0.15 });
+    const addLedge = (cx: number, cz: number, width: number, depth: number, bracketsAtX: number[]) => {
+      const topY = VIOLET_F114_Y - 1.6;
+      const ledge = new THREE.Mesh(new THREE.BoxGeometry(width, 0.42, depth), ledgeMat);
+      ledge.position.set(cx, topY - 0.21, cz);
+      this.streetRoot.add(ledge);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, depth + 0.06), ledgeTrimMat);
+      lip.position.set(cx + Math.sign(cx) * -1 * (width * 0.5 - 0.07), topY - 0.14, cz);
+      this.streetRoot.add(lip);
+      for (const bz of bracketsAtX) {
+        const bracket = new THREE.Mesh(new THREE.BoxGeometry(width * 0.8, 0.55, 0.26), ledgeTrimMat);
+        bracket.position.set(cx + Math.sign(cx) * 0.06, topY - 0.62, bz);
+        this.streetRoot.add(bracket);
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.35, 0.18), ledgeTrimMat);
+        strut.position.set(cx + Math.sign(cx) * (width * 0.30), topY - 1.15, bz);
+        strut.rotation.z = Math.sign(cx) * 0.55;
+        this.streetRoot.add(strut);
+      }
+    };
+    // West building face at X=-17: one continuous maintenance balcony carrying two watchers.
+    addLedge(-16.15, 13.35, 1.7, 6.6, [11.5, 15.2]);
+    // East building face at X=+16.5: single protruding ledge under the lone watcher.
+    addLedge(15.65, -5.8, 1.7, 3.1, [-7.0, -4.6]);
+
+    const topY = VIOLET_F114_Y - 1.6;
     const spots: Array<[number, number, number, number]> = [
-      [-16.4, VIOLET_F114_Y - 1.6, 11.5, Math.PI * 0.72],
-      [-16.4, VIOLET_F114_Y - 1.6, 15.2, Math.PI * 0.68],
-      [16.2, VIOLET_F114_Y - 1.6, -5.8, -Math.PI * 0.64],
+      [-16.05, topY, 11.5, Math.PI * 0.72],
+      [-16.05, topY, 15.2, Math.PI * 0.68],
+      [15.80, topY, -5.8, -Math.PI * 0.64],
     ];
     for (const [wx, wy, wz, yaw] of spots) {
       const { group, head } = this.buildSmoothWatcherMesh(mat);
@@ -784,9 +892,13 @@ export class VioletTestWorld {
     this.entryRiftBeacon = beacon.mesh;
     this.scene.add(this.entryRiftBeacon);
 
-    // Physical steel tether cable trailing cleanly along Vesper Ave from the Mirror Rift (Z=69.5) under the expressway to the clean car
+    // Physical steel tether cable trailing cleanly along the full Vesper Avenue route from the Mirror Rift
+    // behind the residential row (Z=140.2), through downtown and the underpass, to the clean car.
     const cableCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0.0, 0.85, VIOLET_RIFT_POS.z),
+      new THREE.Vector3(0.4, 0.04, 122.0),
+      new THREE.Vector3(-0.3, 0.04, 98.0),
+      new THREE.Vector3(0.35, 0.04, 78.0),
       new THREE.Vector3(-0.45, 0.04, 56.0),
       new THREE.Vector3(-0.75, 0.04, 36.0),
       new THREE.Vector3(-0.55, 0.04, 14.0),
@@ -803,6 +915,18 @@ export class VioletTestWorld {
     this.receiverLedLight = new THREE.PointLight(0xff2a1e, 0, 5.5, 1.8);
     this.receiverLedLight.position.set(0.8, 1.15, 11.65);
     this.scene.add(this.receiverLedLight);
+
+    // Amber dash transponder beacon inside the clean car: wakes up the moment you get in!
+    this.dashBeaconMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.36, 0.13),
+      new THREE.MeshBasicMaterial({ color: 0xffb347, toneMapped: false, fog: false })
+    );
+    this.dashBeaconMesh.position.set(4.39, 0.965, -5.17);
+    this.dashBeaconMesh.visible = false;
+    this.streetRoot.add(this.dashBeaconMesh);
+    this.dashBeaconLight = new THREE.PointLight(0xffa53a, 0, 3.8, 1.7);
+    this.dashBeaconLight.position.set(4.39, 1.08, -5.02);
+    this.streetRoot.add(this.dashBeaconLight);
   }
 
   private buildAtmosphericLightsAndCones(): void {
@@ -841,33 +965,34 @@ export class VioletTestWorld {
     elevWarm.position.set(3.5, 2.65, -42.98);
     this.lobbyRoot.add(elevWarm);
     this.elevCabLights[1] = elevWarm;
-    const lobbyPadGlow = new THREE.PointLight(0xffd27a, 1.6, 4.5, 1.6);
-    lobbyPadGlow.position.set(1.78, 1.54, -40.35);
+    const lobbyPadGlow = new THREE.PointLight(0xffd27a, 1.9, 4.2, 1.6);
+    lobbyPadGlow.position.set(1.66, 1.56, -41.28);
     this.lobbyRoot.add(lobbyPadGlow);
 
     const f114CabWarm = new THREE.PointLight(0xffdfad, 3.4, 12.0, 1.35);
     f114CabWarm.position.set(3.5, 2.55, -35.30);
     this.floor114Root.add(f114CabWarm);
     this.elevCabLights[114] = f114CabWarm;
-    const f114PadGlow = new THREE.PointLight(0xffd27a, 1.6, 4.5, 1.6);
-    f114PadGlow.position.set(1.78, 1.48, -32.70);
+    const f114PadGlow = new THREE.PointLight(0xffd27a, 1.9, 4.2, 1.6);
+    f114PadGlow.position.set(1.66, 1.50, -33.62);
     this.floor114Root.add(f114PadGlow);
 
     const f74CabWarm = new THREE.PointLight(0xffdfad, 3.4, 12.0, 1.35);
     f74CabWarm.position.set(3.5, 2.55, -18.04);
     this.floor74Root.add(f74CabWarm);
     this.elevCabLights[74] = f74CabWarm;
-    const f74PadGlow = new THREE.PointLight(0xffd27a, 1.8, 4.8, 1.5);
-    f74PadGlow.position.set(1.78, 1.48, -20.65);
+    const f74PadGlow = new THREE.PointLight(0xffd27a, 2.0, 4.4, 1.5);
+    f74PadGlow.position.set(1.66, 1.50, -19.84);
     this.floor74Root.add(f74PadGlow);
 
     const brokenShaftCold = new THREE.PointLight(0x8a7ec0, 3.0, 12.0, 1.35);
     brokenShaftCold.position.set(-3.0, 2.1, -41.4);
     this.lobbyRoot.add(brokenShaftCold);
 
-    // 2. Floor 114 Dusty Lounge (local Y inside floor114Root which is already at Y = VIOLET_F114_Y!)
-    const f114Fill = new THREE.PointLight(0xcab8f2, 3.4, 28, 1.2);
-    f114Fill.position.set(0, 3.8, -31.0);
+    // 2. Floor 114 Dusty Abandoned Executive Floor (local Y inside floor114Root which is already at Y = VIOLET_F114_Y!)
+    const f114Fill = new THREE.PointLight(0xd7b98f, 2.3, 26, 1.25);
+    f114Fill.position.set(0, 3.6, -33.5);
+    this.f114FillLight = f114Fill;
     this.floor114Root.add(f114Fill);
 
     for (const sx of [-4.5, 1.5, 4.5]) {
@@ -1089,9 +1214,6 @@ export class VioletTestWorld {
           this.borisizkiDoor = o;
         } else if (o.name === 'V_F74_KeyCodeDoor') {
           this.keyCodeDoor = o;
-        } else if (o.name === 'V_F74_C4Charge' || o.name === 'V_F74_C4LED') {
-          this.c4Objects.push(o);
-          o.visible = false; // planted visibly when escort approaches the key-coded door!
         } else if (o.name === 'V_F74_LordsTearsBinder') {
           this.binderMesh = o;
         } else if (o.name === 'V_F74_ElevDoorL') {
@@ -1193,13 +1315,15 @@ export class VioletTestWorld {
         return rig;
       };
 
-      // North Encircling Expressway Torso (huge unmistakable silhouette crawling at Z = -88 seen from Floor 114!)
+      // North Encircling Expressway Torso: kept far north (Z = -118) and hidden on Floor 74
+      // so its sweep never clips into the containment chamber; only visible from Floor 114's north windows.
       this.northUnclean = makeUncleanRig(
-        new THREE.Vector3(-46, 15.6, -88.0),
+        new THREE.Vector3(-46, 15.6, -118.0),
         -Math.PI * 0.5, // crawling East along highway
         2.15,
         this.uncleanMistMat
       );
+      this.northUnclean.root.visible = false;
 
       // South Climax Raised Expressway Torso (perched on the Z = +36 overpass facing X.E.A., then drops onto street!)
       this.southUnclean = makeUncleanRig(
@@ -1213,6 +1337,7 @@ export class VioletTestWorld {
       this.loaded = true;
       this.refreshEscortVisibility();
       batchStatic(this.scene, this);
+      this.buildElevatorDisplays();
     } catch (err) {
       console.error('[VioletTestWorld] Failed to load Blender GLBs:', err);
     }
@@ -1279,6 +1404,12 @@ export class VioletTestWorld {
     this.f114ElevDoorColliderIdx = this.floor114Colliders.length;
     this.floor114Colliders.push(makeBoxFromCenter(3.5, y114, -33.32, 2.45, 5, 0.26));
     this.floor114Colliders.push(makeBoxFromCenter(1.2, y114, -27.7, 4.7, 4, 0.7));
+    // Top-floor abandoned executive furniture colliders: boardroom table, west desk, east credenza.
+    this.floor114Colliders.push(
+      makeBoxFromCenter(0, VIOLET_F114_Y + 0.82, -40.35, 5.35, 1.64, 1.85),
+      makeBoxFromCenter(-9.55, VIOLET_F114_Y + 0.9, -34.2, 1.4, 1.8, 2.75),
+      makeBoxFromCenter(11.2, VIOLET_F114_Y + 0.9, -39.2, 1.0, 1.8, 3.0)
+    );
 
     // --- FLOOR 74 COLLIDERS (Y = 40.0, Waiting -> White Hallway & Exam Rooms -> Capsule Chamber) ---
     const y74 = VIOLET_F74_Y + 2.0;
@@ -1435,14 +1566,14 @@ export class VioletTestWorld {
     );
     add(
       'v_clean_car_exit',
-      'E · UNCLIP THE CABLE',
+      'E · GET OUT',
       3.1,
       0.85,
       -4.75,
       2.2,
       [0.45, 1.1, 1.75],
       () => this.emitOrRun('exit_clean_car_wireless', () => this.applyAction('exit_clean_car_wireless')),
-      () => this.insideCleanCar && this.escortDeployed && !this.wirelessActive
+      () => this.insideCleanCar && this.wirelessActive
     );
     add(
       'v_xea_early_doors',
@@ -1478,17 +1609,6 @@ export class VioletTestWorld {
       [2.1, 2.68, 0.5],
       () => this.cb.onInspectBrokenElevator(),
       () => this.currentFloor === 1 && this.wirelessActive
-    );
-    add(
-      'v_lobby_elev_pad',
-      'E · ELEVATOR KEYPAD',
-      1.78,
-      1.54,
-      -40.68,
-      2.6,
-      [0.65, 1.1, 0.55],
-      () => this.cb.onOpenElevatorKeypad(),
-      () => this.currentFloor === 1 && this.wirelessActive && !this.climaxActive
     );
     add(
       'v_lobby_elev_cabpad',
@@ -1535,17 +1655,6 @@ export class VioletTestWorld {
       [4.2, 2.2, 0.5],
       () => this.emitOrRun('view_f114_north', () => this.applyAction('view_f114_north')),
       () => this.currentFloor === 114 && !this.f114NorthViewed
-    );
-    add(
-      'v_f114_elev_pad',
-      'E · ELEVATOR KEYPAD',
-      1.78,
-      VIOLET_F114_Y + 1.38,
-      -33.04,
-      2.6,
-      [0.65, 1.1, 0.55],
-      () => this.cb.onOpenElevatorKeypad(),
-      () => this.currentFloor === 114
     );
     add(
       'v_f114_elev_cabpad',
@@ -1660,8 +1769,8 @@ export class VioletTestWorld {
       () => this.currentFloor === 74 && this.borisizkiDoorOpened
     );
     add(
-      'v_f74_c4_door',
-      'E · SET THE CHARGE',
+      'v_f74_force_door',
+      'E · FORCE THE STUCK DOOR',
       0.0,
       VIOLET_F74_Y + 1.21,
       -44.0,
@@ -1691,17 +1800,6 @@ export class VioletTestWorld {
       [0.65, 0.85, 0.45],
       () => this.emitOrRun('inspect_chart_farafan', () => this.applyAction('inspect_chart_farafan')),
       () => this.currentFloor === 74 && this.c4Blown
-    );
-    add(
-      'v_f74_elev_pad',
-      'E · ELEVATOR KEYPAD',
-      1.78,
-      VIOLET_F74_Y + 1.38,
-      -20.30,
-      2.6,
-      [0.65, 1.1, 0.55],
-      () => this.cb.onOpenElevatorKeypad(),
-      () => this.currentFloor === 74
     );
     add(
       'v_f74_elev_cabpad',
@@ -1735,7 +1833,16 @@ export class VioletTestWorld {
     );
   }
 
-  public applyAction(action: VioletActionType, hitUnclean?: boolean): void {
+  public applyAction(
+    action: VioletActionType,
+    hitUnclean?: boolean,
+    opts?: { remote?: boolean; silent?: boolean }
+  ): void {
+    const remote = Boolean(opts?.remote);
+    const silent = Boolean(opts?.silent);
+    const localCb = !remote && !silent;
+    const sharedCb = !silent;
+    const authority = !this.isNetworkClient;
     switch (action) {
       case 'wipe_dirty_car': {
         if (this.dirtyCarWiped) return;
@@ -1745,33 +1852,36 @@ export class VioletTestWorld {
           // Reveal glistening solid brown matter right behind the wiped window!
           this.dirtyCarWipeGlass.visible = false;
         }
-        this.cb.onWipeDirtyCar();
+        if (localCb) this.cb.onWipeDirtyCar();
         break;
       }
 
       case 'inspect_dirty_car': {
         const nextNum = !this.dirtyCarsChecked.has(2) ? 2 : 3;
         this.dirtyCarsChecked.add(nextNum);
-        this.cb.onInspectDirtyCar(nextNum);
+        if (localCb) this.cb.onInspectDirtyCar(nextNum);
         break;
       }
 
       case 'enter_clean_car': {
         this.enteredCleanCar = true;
-        this.insideCleanCar = true;
         this.cleanCarDoorTarget = -0.26; // shut door behind player!
         this.carWatcher.visible = true;
         this.carWatcherSeen = false;
         this.carWatcherVanishTimer = -1;
-        this.cb.onEnterCleanCar();
+        if (localCb) {
+          this.insideCleanCar = true;
+          this.cb.onEnterCleanCar();
+        }
         break;
       }
 
       case 'inspect_dashboard': {
         if (this.dashboardInspected) return;
         this.dashboardInspected = true;
-        this.escortApproachTimer = 3.2; // Control dispatches the 4-person armed escort squad!
-        this.cb.onInspectDashboard();
+        // Authority (host or solo) owns the retrieval-team timer so timers never diverge/duplicate.
+        if (authority && !this.escortDeployed) this.escortApproachTimer = 3.2;
+        if (localCb) this.cb.onInspectDashboard();
         break;
       }
 
@@ -1791,12 +1901,14 @@ export class VioletTestWorld {
           e.root.position.set(-1.5 + i * 1.0, 0, 22.0);
           e.targetPos.copy(spots[i]);
         });
-        this.cb.onEscortArrived();
+        // Retrieval team reaches the car, Escort-1 cuts the hardline tether automatically.
+        if (authority && !this.wirelessActive) this.escortCutTimer = 4.8;
+        if (sharedCb) this.cb.onEscortArrived();
         break;
       }
 
-      case 'exit_clean_car_wireless': {
-        this.insideCleanCar = false;
+      case 'escort_cut_tether': {
+        if (this.wirelessActive) return;
         this.wirelessActive = true;
         // Disable early X.E.A. door gate collider so players can enter the lobby now!
         for (const c of this.streetColliders) {
@@ -1804,9 +1916,17 @@ export class VioletTestWorld {
             c.maxY = -99;
           }
         }
-        this.cleanCarDoorTarget = 0.65;
         this.carWatcher.visible = false;
         if (this.tetherCableMesh) this.tetherCableMesh.visible = false; // harness recovered!
+        if (sharedCb) this.cb.onEscortCutTether();
+        break;
+      }
+
+      case 'exit_clean_car_wireless': {
+        if (!localCb) break;
+        if (!this.insideCleanCar) break;
+        this.insideCleanCar = false;
+        this.cleanCarDoorTarget = 0.65;
         this.cb.onExitCleanCarWireless();
         break;
       }
@@ -1821,22 +1941,23 @@ export class VioletTestWorld {
       }
 
       case 'elevator_board_114': {
-        this.cb.onStartElevatorBoarding?.(114);
+        if (localCb) this.cb.onStartElevatorBoarding?.(114);
         break;
       }
 
       case 'elevator_board_74': {
-        this.cb.onStartElevatorBoarding?.(74);
+        if (localCb) this.cb.onStartElevatorBoarding?.(74);
         break;
       }
 
       case 'elevator_board_ground': {
-        this.cb.onStartElevatorBoarding?.(1);
+        if (localCb) this.cb.onStartElevatorBoarding?.(1);
         break;
       }
 
       case 'elevator_go_114': {
         if (this.currentFloor === 114) return;
+        if (!localCb) break;
         this.currentFloor = 114;
         this.repositionEscortsIntoCab(114);
         break;
@@ -1844,14 +1965,14 @@ export class VioletTestWorld {
 
       case 'inspect_f114_tv': {
         this.f114TvInspected = true;
-        this.cb.onInspectF114TV();
+        if (localCb) this.cb.onInspectF114TV();
         break;
       }
 
       case 'view_f114_south': {
         this.f114SouthViewed = true;
         this.f114LightningTimer = 2.6; // Triggers eerie skyline lightning revealing the 3 staring opposite-window Watchers!
-        this.cb.onViewF114South();
+        if (localCb) this.cb.onViewF114South();
         break;
       }
 
@@ -1860,13 +1981,16 @@ export class VioletTestWorld {
         this.f114Btn74Lit = true;
         this.f114NorthLookTimer = 3.4; // North Giant halts crawling and cranes its featureless head UP at Floor 114!
         if (this.f114Btn74Glow) this.f114Btn74Glow.visible = true;
-        this.cb.onViewF114North();
-        this.cb.onF114Button74Lit();
+        if (localCb) {
+          this.cb.onViewF114North();
+          this.cb.onF114Button74Lit();
+        }
         break;
       }
 
       case 'elevator_go_74': {
         if (this.currentFloor === 74) return;
+        if (!localCb) break;
         this.currentFloor = 74;
         this.repositionEscortsIntoCab(74);
         break;
@@ -1874,7 +1998,7 @@ export class VioletTestWorld {
 
       case 'inspect_signin': {
         this.signInInspected = true;
-        this.cb.onInspectSignInSheet();
+        if (localCb) this.cb.onInspectSignInSheet();
         break;
       }
 
@@ -1885,7 +2009,7 @@ export class VioletTestWorld {
 
       case 'inspect_notepad': {
         this.notepadInspected = true;
-        this.cb.onInspectNotepad();
+        if (localCb) this.cb.onInspectNotepad();
         break;
       }
 
@@ -1895,43 +2019,37 @@ export class VioletTestWorld {
         if (this.borisizkiColliderIdx >= 0) {
           this.floor74Colliders[this.borisizkiColliderIdx] = makeBoxFromCenter(0, -999, 0, 0.1, 0.1, 0.1);
         }
-        for (const c4 of this.c4Objects) c4.visible = true;
-        this.cb.onOpenBorisizkiDoor();
+        if (sharedCb) this.cb.onOpenBorisizkiDoor();
         break;
       }
 
       case 'inspect_med_cab': {
         this.medCabInspected = true;
-        this.cb.onInspectEmptyMedCab();
+        if (localCb) this.cb.onInspectEmptyMedCab();
         break;
       }
 
       case 'detonate_c4': {
         if (this.c4Blown) return;
         this.c4Blown = true;
-        for (const c4 of this.c4Objects) c4.visible = false;
-        if (this.keyCodeDoor) {
-          // Blast steel door off its lock & swung inward into the chamber!
-          this.keyCodeDoor.position.set(1.25, 1.21, -44.85);
-          this.keyCodeDoor.rotation.y = -1.35;
-        }
+        this.keyCodeDoorOpen = 0;
         if (this.keyCodeColliderIdx >= 0) {
           this.floor74Colliders[this.keyCodeColliderIdx] = makeBoxFromCenter(0, -999, 0, 0.1, 0.1, 0.1);
         }
-        this.cb.onDetonateC4();
+        if (sharedCb) (this.cb.onForceSecurityDoor ?? this.cb.onDetonateC4)();
         break;
       }
 
       case 'inspect_chart_mczirka': {
         this.chartMcZirkaRead = true;
-        this.cb.onInspectChartMcZirka();
+        if (localCb) this.cb.onInspectChartMcZirka();
         this.maybeTriggerWatchersPanic();
         break;
       }
 
       case 'inspect_chart_farafan': {
         this.chartFarafanRead = true;
-        this.cb.onInspectChartFarafan();
+        if (localCb) this.cb.onInspectChartFarafan();
         this.maybeTriggerWatchersPanic();
         break;
       }
@@ -1941,22 +2059,49 @@ export class VioletTestWorld {
         this.panicPhase = 'surrounded';
         this.panicTimer = 0;
         // Materialize already parted into side ranks instead of bunched in the aisle.
-        for (const w of this.chamberWatchers) w.currentPart = 1;
         this.chamberWatchersGroup.visible = true;
+        for (const w of this.chamberWatchers) {
+          w.currentPart = 1;
+          w.group.position.copy(w.basePos).addScaledVector(w.partOffset, 1);
+          const dx = 0 - w.group.position.x;
+          const dz = -58.2 - w.group.position.z;
+          w.group.rotation.y = Math.atan2(dx, dz);
+        }
         // Stage Escort-1 dramatically silhouetted at the bright white hallway threshold so you see them
         // walk straight down the parting aisle of 18 Watchers to recover you!
         if (this.escorts[0]) {
           this.escorts[0].root.position.set(0.0, VIOLET_F74_Y, -46.2);
           this.escorts[0].targetPos.set(0.0, VIOLET_F74_Y, -46.2);
         }
-        this.cb.onWatchersPanicStart();
+        if (sharedCb) this.cb.onWatchersPanicStart();
+        break;
+      }
+
+      case 'watchers_rescue_start': {
+        if (this.panicPhase !== 'surrounded') return;
+        this.panicPhase = 'rescuing';
+        if (this.escorts[0]) {
+          this.escorts[0].targetPos.set(0.0, VIOLET_F74_Y, -49.0);
+        }
+        if (sharedCb) this.cb.onWatchersEscortRescue();
+        break;
+      }
+
+      case 'watchers_parted': {
+        if (this.panicPhase !== 'surrounded' && this.panicPhase !== 'rescuing') return;
+        this.panicPhase = 'parted';
+        // Escort leads player back toward the breached hallway door while figures close ranks behind!
+        if (this.escorts[0]) {
+          this.escorts[0].targetPos.set(0.0, VIOLET_F74_Y, -46.2);
+        }
         break;
       }
 
       case 'watchers_rescued': {
+        if (this.watchersPanicDone) return;
         this.panicPhase = 'done';
         this.watchersPanicDone = true;
-        this.cb.onWatchersPanicEnd();
+        if (sharedCb) this.cb.onWatchersPanicEnd();
         break;
       }
 
@@ -1964,12 +2109,13 @@ export class VioletTestWorld {
         if (this.binderTaken) return;
         this.binderTaken = true;
         if (this.binderMesh) this.binderMesh.visible = false;
-        this.cb.onTakeLordsTearsBinder();
+        if (localCb) this.cb.onTakeLordsTearsBinder();
         break;
       }
 
       case 'elevator_go_ground': {
         if (this.currentFloor === 1) return;
+        if (!localCb) break;
         this.currentFloor = 1;
         this.repositionEscortsIntoCab(1);
         break;
@@ -1978,7 +2124,7 @@ export class VioletTestWorld {
       case 'expressway_bellow': {
         if (this.climaxActive) return;
         this.startClimaxAssault();
-        this.cb.onExpresswayBellow();
+        if (sharedCb) this.cb.onExpresswayBellow();
         break;
       }
 
@@ -2306,6 +2452,7 @@ export class VioletTestWorld {
 
   private startClimaxAssault(): void {
     this.climaxActive = true;
+    this.epilogueActive = false;
     this.climaxKilledPlayer = false;
     this.climaxAutoExtracted = false;
     this.climaxElapsed = 0;
@@ -2402,29 +2549,82 @@ export class VioletTestWorld {
   /**
    * Position the South expressway Unclean descending over Escort-4 for the canon recovered-camera epilogue!
    */
-  public setEpiloguePose(progress: number): void {
-    if (!this.southUnclean) return;
-    this.southUnclean.root.visible = true;
-    if (this.southUncleanMistMat) {
-      this.southUncleanMistMat.uniforms.uGroundY.value = -5.0;
-      this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
-      this.southUncleanMistMat.uniforms.uCloseKill.value = progress < 0.58 ? 0.96 : 0.65;
+  public setEpiloguePose(elapsed: number, _duration: number): void {
+    this.epilogueActive = true;
+    for (const e of this.escorts) {
+      e.root.visible = false;
+      e.muzzleLight.intensity = 0;
     }
-    if (progress < 0.52) {
-      // Descending featureless face closing straight over the fallen wireless camera on the asphalt near Z=+46!
-      const t = progress / 0.52;
-      this.southUnclean.root.position.set(0, THREE.MathUtils.lerp(8.5, 0.6, t), THREE.MathUtils.lerp(36.0, 44.5, t));
-      this.southUnclean.root.rotation.y = Math.PI;
-      if (this.southUnclean.head) {
-        this.southUnclean.head.rotation.x = THREE.MathUtils.lerp(0.15, 0.72, t);
+    this.climaxHusk.group.visible = false;
+    this.climaxHusk.active = false;
+    this.climaxSeep.group.visible = false;
+
+    const FIGHT_END = 3.6;
+    const KNOCK_END = 5.0;
+    const CARD_END = 7.8;
+
+    if (elapsed < KNOCK_END) {
+      const g = this.southUnclean;
+      if (g) {
+        // Colossal Unclean still towering on the raised expressway overpass, swiping down the avenue.
+        g.root.visible = true;
+        const t = THREE.MathUtils.clamp(elapsed / FIGHT_END, 0, 1);
+        const swipe = THREE.MathUtils.clamp((elapsed - 2.4) / 1.1, 0, 1);
+        g.root.position.set(
+          THREE.MathUtils.lerp(0, -1.6, swipe),
+          THREE.MathUtils.lerp(14.6, 11.8, swipe),
+          THREE.MathUtils.lerp(36.0, 42.5, swipe)
+        );
+        g.root.rotation.set(0.0, 0.0, THREE.MathUtils.lerp(0, -0.22, swipe));
+        if (g.head) g.head.rotation.x = THREE.MathUtils.lerp(0.1, 0.55, t);
+        if (this.southUncleanMistMat) {
+          this.southUncleanMistMat.uniforms.uGroundY.value = g.root.position.y - 4.5;
+          this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
+          this.southUncleanMistMat.uniforms.uAlert.value = 1.0;
+          this.southUncleanMistMat.uniforms.uCloseKill.value = 0.9;
+        }
+      }
+      // Escort-1..3 firing from cover behind Escort-4's fleeing bodycam.
+      const cover: Array<[number, number]> = [
+        [-2.2, 50.5],
+        [2.6, 48.0],
+        [0.4, 43.5],
+      ];
+      for (let i = 0; i < 3; i++) {
+        const e = this.escorts[i];
+        if (!e) continue;
+        e.root.visible = true;
+        e.root.position.set(cover[i][0], 0, cover[i][1]);
+        e.root.rotation.set(0, Math.PI, 0); // face the giant (-Z)
+        e.fate = 'alive';
+        this.setEscortClip(e, 'Idle');
+        if (e.mixer) e.mixer.update(1 / 60);
       }
     } else {
-      // After 65s of darkness: creature crawls back up onto the raised expressway & continues away!
-      const t = (progress - 0.52) / 0.48;
-      this.southUnclean.root.position.set(t * 28.0, 14.5, 36.0);
-      this.southUnclean.root.rotation.y = Math.PI * 0.5;
-      if (this.southUnclean.head) {
-        this.southUnclean.head.rotation.x = 0.08;
+      // Giant gone after the blackout.
+      if (this.southUnclean) this.southUnclean.root.visible = false;
+      if (this.southUncleanMistMat) this.southUncleanMistMat.uniforms.uVisibility.value = 0.0;
+
+      if (elapsed >= CARD_END) {
+        // 65 seconds later: surviving escorts standing at the violet rift beacon in the empty street.
+        const riftZ = VIOLET_RIFT_POS.z;
+        const spots: Array<[number, number]> = [
+          [-1.9, riftZ - 2.6],
+          [-0.2, riftZ - 2.1],
+          [1.5, riftZ - 2.7],
+        ];
+        for (let i = 0; i < 3; i++) {
+          const e = this.escorts[i];
+          if (!e) continue;
+          e.root.visible = true;
+          e.root.position.set(spots[i][0], 0, spots[i][1]);
+          e.root.rotation.set(0, Math.PI + (i - 1) * 0.22, 0); // backs to the rift, facing the camera
+          e.fate = 'alive';
+          this.setEscortClip(e, 'Idle');
+          if (e.mixer) e.mixer.update(1 / 60);
+        }
+        if (this.entryRiftBeacon) this.entryRiftBeacon.visible = true;
+        if (this.entryRiftGlow) this.entryRiftGlow.intensity = 6.0;
       }
     }
   }
@@ -2433,18 +2633,17 @@ export class VioletTestWorld {
     if (this.climaxActive) return 'SPRINT FOR THE VIOLET RIFT';
     if (this.currentFloor === 1) {
       if (this.insideCleanCar) {
-        if (!this.dashboardInspected) return 'THE DASHBOARD';
-        return this.escortDeployed ? 'UNCLIP THE CABLE' : 'STAY IN THE CAR';
+        if (!this.dashboardInspected) return 'READ THE DASH';
+        if (!this.escortDeployed) return 'WAIT FOR THE ESCORTS';
+        if (!this.wirelessActive) return 'WAIT FOR THE TETHER CUT';
+        return 'GET OUT OF THE CAR';
       }
       if (!this.wirelessActive) {
-        if (!this.blankCity.hasReachedXeaPlaza) {
-          return this.blankCity.hasExploredCity
-            ? 'HEAD NORTH UNDER THE OVERPASS'
-            : 'EXPLORE THE CITY · CHECK HOUSES & SHOPS';
-        }
-        return this.dirtyCarWiped ? 'ONE OF THEM IS CLEAN' : 'CHECK THE CARS';
+        if (this.blankCity.district === 'residential') return 'FOLLOW VESPER AVE NORTH THROUGH THE HOUSES';
+        if (!this.blankCity.hasReachedXeaPlaza) return 'KEEP NORTH THROUGH DOWNTOWN TO THE TOWER';
+        return this.dirtyCarWiped ? 'ONE OF THEM IS CLEAN' : 'CHECK THE FOUR CARS';
       }
-      if (!this.lobbyPcLockedOut) return 'THE TALL BUILDING';
+      if (!this.lobbyPcLockedOut) return 'INTO THE TALL BUILDING';
       return this.f114SouthViewed ? 'BACK TO THE GLASS' : '114';
     }
     if (this.currentFloor === 114) {
@@ -2468,39 +2667,107 @@ export class VioletTestWorld {
       wirelessActive: this.wirelessActive,
       lobbyPcLockedOut: this.lobbyPcLockedOut,
       currentFloor: this.currentFloor,
+      f114TvInspected: this.f114TvInspected,
       f114SouthViewed: this.f114SouthViewed,
       f114NorthViewed: this.f114NorthViewed,
       f114Btn74Lit: this.f114Btn74Lit,
+      signInInspected: this.signInInspected,
+      f74PcInspected: this.f74PcInspected,
+      notepadInspected: this.notepadInspected,
       borisizkiDoorOpened: this.borisizkiDoorOpened,
+      medCabInspected: this.medCabInspected,
       c4Blown: this.c4Blown,
       chartMcZirkaRead: this.chartMcZirkaRead,
       chartFarafanRead: this.chartFarafanRead,
+      watchersPanicPhase: this.panicPhase,
+      watchersPanicTimer: this.panicTimer,
       watchersPanicDone: this.watchersPanicDone,
       binderTaken: this.binderTaken,
       climaxActive: this.climaxActive,
+      climaxStage: this.climaxStage,
+      climaxElapsed: this.climaxElapsed,
       uncleanShotsHit: this.uncleanShotsHit,
       tapeTimeSec,
     };
   }
 
   public applySnapshot(snap: VioletWorldSnapshot): void {
-    if (snap.dirtyCarWiped && !this.dirtyCarWiped) this.applyAction('wipe_dirty_car');
-    if (snap.escortDeployed && !this.escortDeployed) this.applyAction('escort_arrived');
-    if (snap.wirelessActive && !this.wirelessActive) this.applyAction('exit_clean_car_wireless');
-    if (snap.lobbyPcLockedOut && !this.lobbyPcLockedOut) this.applyAction('lobby_pc_lockout');
-    this.currentFloor = snap.currentFloor;
+    const silent = { remote: true, silent: true } as const;
+    if (snap.dirtyCarWiped && !this.dirtyCarWiped) this.applyAction('wipe_dirty_car', undefined, silent);
+    const checkedFlags: Array<[number, boolean]> = [
+      [1, snap.dirtyCarWiped],
+      [2, snap.dirtyCarsChecked >= 2],
+      [3, snap.dirtyCarsChecked >= 3],
+    ];
+    for (const [n, on] of checkedFlags) {
+      if (on) this.dirtyCarsChecked.add(n);
+    }
+    if (snap.enteredCleanCar && !this.enteredCleanCar) {
+      this.enteredCleanCar = true;
+      this.cleanCarDoorTarget = -0.26;
+      this.carWatcher.visible = true;
+    }
+    this.dashboardInspected = snap.dashboardInspected;
+    if (snap.escortDeployed && !this.escortDeployed) this.applyAction('escort_arrived', undefined, silent);
+    if (snap.wirelessActive && !this.wirelessActive) this.applyAction('escort_cut_tether', undefined, silent);
+    if (snap.lobbyPcLockedOut && !this.lobbyPcLockedOut) this.applyAction('lobby_pc_lockout', undefined, silent);
+    // currentFloor is intentionally NOT copied from the host snapshot: each peer's local floor is
+    // derived from their own player Y so splitting up across floors in co-op never teleports anyone.
+    this.f114TvInspected = snap.f114TvInspected;
     this.f114SouthViewed = snap.f114SouthViewed;
     this.f114NorthViewed = snap.f114NorthViewed;
     this.f114Btn74Lit = snap.f114Btn74Lit;
     if (this.f114Btn74Glow) this.f114Btn74Glow.visible = snap.f114Btn74Lit;
-    if (snap.borisizkiDoorOpened && !this.borisizkiDoorOpened) this.applyAction('open_borisizki_door');
-    if (snap.c4Blown && !this.c4Blown) this.applyAction('detonate_c4');
+    this.signInInspected = snap.signInInspected;
+    this.f74PcInspected = snap.f74PcInspected;
+    this.notepadInspected = snap.notepadInspected;
+    this.medCabInspected = snap.medCabInspected;
+    if (snap.borisizkiDoorOpened && !this.borisizkiDoorOpened) this.applyAction('open_borisizki_door', undefined, silent);
+    if (snap.c4Blown && !this.c4Blown) this.applyAction('detonate_c4', undefined, silent);
     this.chartMcZirkaRead = snap.chartMcZirkaRead;
     this.chartFarafanRead = snap.chartFarafanRead;
-    this.watchersPanicDone = snap.watchersPanicDone;
-    if (snap.binderTaken && !this.binderTaken) this.applyAction('take_lords_tears_binder');
-    if (snap.climaxActive && !this.climaxActive) this.applyAction('expressway_bellow');
-    this.uncleanShotsHit = snap.uncleanShotsHit;
+    if (snap.binderTaken && !this.binderTaken) this.applyAction('take_lords_tears_binder', undefined, silent);
+
+    // Sync watcher panic phase + timer (join mid-event or recover any missed action).
+    const hostPhase = snap.watchersPanicPhase;
+    if (hostPhase === 'pending' && this.panicPhase === 'idle' && !snap.watchersPanicDone) {
+      this.panicPhase = 'pending';
+    }
+    if (hostPhase !== 'idle' && hostPhase !== 'pending') {
+      if (hostPhase === 'done') {
+        this.watchersPanicDone = true;
+        if (this.panicPhase !== 'done') {
+          this.chamberWatchersGroup.visible = true;
+          for (const w of this.chamberWatchers) {
+            w.currentPart = 1;
+            w.group.position.copy(w.basePos).addScaledVector(w.partOffset, 1);
+          }
+          this.panicPhase = 'done';
+        }
+      } else {
+        if (this.panicPhase === 'idle' || this.panicPhase === 'pending') {
+          this.applyAction('watchers_panic_start', undefined, silent);
+        }
+        if ((hostPhase === 'rescuing' || hostPhase === 'parted') && this.panicPhase === 'surrounded') {
+          this.applyAction('watchers_rescue_start', undefined, silent);
+        }
+        if (hostPhase === 'parted' && this.panicPhase === 'rescuing') {
+          this.applyAction('watchers_parted', undefined, silent);
+        }
+      }
+      this.panicTimer = snap.watchersPanicTimer;
+    }
+    if (snap.watchersPanicDone) {
+      this.watchersPanicDone = true;
+      this.panicPhase = 'done';
+    }
+
+    if (snap.climaxActive && !this.climaxActive) this.applyAction('expressway_bellow', undefined, silent);
+    if (snap.climaxActive) {
+      if (snap.climaxStage > this.climaxStage) this.climaxStage = snap.climaxStage;
+      this.climaxElapsed = Math.max(this.climaxElapsed, snap.climaxElapsed);
+    }
+    this.uncleanShotsHit = Math.max(this.uncleanShotsHit, snap.uncleanShotsHit);
   }
 
   public update(
@@ -2519,6 +2786,12 @@ export class VioletTestWorld {
     this.lobbyRoot.visible = zone === 'street' || zone === 'lobby';
     this.floor114Root.visible = zone === 'floor114';
     this.floor74Root.visible = zone === 'floor74';
+
+    // North Expressway giant belongs strictly to Floor 114's north vista — never visible on Floor 74
+    // (where it used to clip through the containment chamber) or hidden elsewhere.
+    if (this.northUnclean) {
+      this.northUnclean.root.visible = zone === 'floor114';
+    }
 
     this.updateElevatorDoors(dt);
 
@@ -2587,7 +2860,7 @@ export class VioletTestWorld {
         : zone === 'lobby'
           ? 0.019
           : zone === 'floor114'
-            ? 0.0078
+            ? 0.0118
             : inChamber
               ? 0.024
               : 0.015;
@@ -2598,15 +2871,25 @@ export class VioletTestWorld {
 
     const exteriorFactor = zone === 'street' || zone === 'floor114' ? 1 : 0;
     const targetHemi =
-      exteriorFactor
+      zone === 'street'
         ? 1.52
-        : zone === 'lobby'
-          ? 0.78
-          : inChamber
-            ? 0.58
-            : 0.84;
+        : zone === 'floor114'
+          ? 0.92
+          : zone === 'lobby'
+            ? 0.78
+            : inChamber
+              ? 0.58
+              : 0.84;
+    const targetSun = zone === 'street' ? 2.25 : zone === 'floor114' ? 1.15 : 0.0;
     this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, targetHemi, dt * 3.5);
-    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, exteriorFactor ? 2.25 : 0.0, dt * 3.5);
+    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, targetSun, dt * 3.5);
+
+    // Abandoned top-floor fluorescent decay: warm dusty fill flickers weakly instead of clean office light.
+    if (this.f114FillLight) {
+      const dustFlicker = Math.sin(elapsed * 17.0) * Math.sin(elapsed * 5.3) > 0.88 ? 0.35 : 1.0;
+      const slowSag = 0.86 + Math.sin(elapsed * 0.9) * 0.08;
+      this.f114FillLight.intensity = zone === 'floor114' ? 2.3 * dustFlicker * slowSag : 2.3;
+    }
 
     // Update entry mirror rift & wireless receiver LED blink
     if (this.entryRiftMesh) {
@@ -2629,7 +2912,8 @@ export class VioletTestWorld {
     if (this.dustPoints && this.dustBasePositions && this.dustMat) {
       const hideDust =
         zone === 'street' || (zone === 'floor74' && playerPos.z > -44.0 && playerPos.z < -30.0);
-      this.dustMat.opacity = THREE.MathUtils.lerp(this.dustMat.opacity, hideDust ? 0.0 : 0.22, dt * 4.0);
+      const targetDust = zone === 'floor114' ? 0.42 : 0.22;
+      this.dustMat.opacity = THREE.MathUtils.lerp(this.dustMat.opacity, hideDust ? 0.0 : targetDust, dt * 4.0);
       this.dustPoints.visible = this.dustMat.opacity > 0.01;
       if (this.dustPoints.visible) {
         const posAttr = this.dustPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -2658,6 +2942,23 @@ export class VioletTestWorld {
       this.borisizkiDoorOpen = Math.min(1, this.borisizkiDoorOpen + dt * 1.65);
       const ease = 1 - Math.pow(1 - this.borisizkiDoorOpen, 3);
       this.borisizkiDoor.rotation.y = ease * 1.62;
+    }
+    if (this.keyCodeDoor && this.c4Blown) {
+      // Warped security door wrenched open on its left hinge into the chamber.
+      this.keyCodeDoorOpen = Math.min(1, this.keyCodeDoorOpen + dt * 1.35);
+      const ease = 1 - Math.pow(1 - this.keyCodeDoorOpen, 3);
+      const ang = ease * 1.52;
+      this.keyCodeDoor.position.set(-0.91 + 0.91 * Math.cos(ang), 1.21, -44.0 - 0.91 * Math.sin(ang));
+      this.keyCodeDoor.rotation.y = ang;
+    }
+
+    // Amber dash transponder beacon blinking inside the clean car once someone gets in.
+    if (this.dashBeaconLight && this.dashBeaconMesh) {
+      const beaconOn = this.enteredCleanCar && !this.wirelessActive;
+      this.dashBeaconMesh.visible = beaconOn;
+      const blink = Math.sin(elapsed * 8.5) > 0.15 ? 1.0 : 0.22;
+      this.dashBeaconLight.intensity = beaconOn ? 2.2 * blink : 0;
+      (this.dashBeaconMesh.material as THREE.MeshBasicMaterial).color.setHex(blink > 0.5 ? 0xffc15a : 0x8a4a12);
     }
 
     // Floor 114 Opposite-Skyline Window Watchers + eerie storm lightning flash when viewing South skyline!
@@ -2702,11 +3003,17 @@ export class VioletTestWorld {
       }
     }
 
-    // Escort arrival countdown after inspecting blank dashboard (only while actively playing!)
-    if (isPlaying && this.escortApproachTimer > 0 && !this.escortDeployed) {
+    // Authority-owned timers: get-in -> dashboard beacon -> retrieval team arrives -> Escort-1 cuts tether!
+    if (isPlaying && !this.isNetworkClient && this.escortApproachTimer > 0 && !this.escortDeployed) {
       this.escortApproachTimer -= dt;
       if (this.escortApproachTimer <= 0) {
         this.emitOrRun('escort_arrived', () => this.applyAction('escort_arrived'));
+      }
+    }
+    if (isPlaying && !this.isNetworkClient && this.escortDeployed && !this.wirelessActive && this.escortCutTimer > 0) {
+      this.escortCutTimer -= dt;
+      if (this.escortCutTimer <= 0) {
+        this.emitOrRun('escort_cut_tether', () => this.applyAction('escort_cut_tether'));
       }
     }
 
@@ -2718,34 +3025,29 @@ export class VioletTestWorld {
       ? watcherGroup.every((p) => inP74Chamber(p.pos))
       : inP74Chamber(playerPos);
     if (this.panicPhase === 'pending' && isPlaying && allInChamber) {
-      this.panicTimer += dt;
-      if (this.panicTimer >= 0.45) {
-        this.emitOrRun('watchers_panic_start', () => this.applyAction('watchers_panic_start'));
+      if (!this.isNetworkClient) {
+        this.panicTimer += dt;
+        if (this.panicTimer >= 0.9) {
+          this.emitOrRun('watchers_panic_start', () => this.applyAction('watchers_panic_start'));
+        }
       }
     } else if (this.panicPhase === 'pending' && !allInChamber) {
-      this.panicTimer = 0;
+      if (!this.isNetworkClient) this.panicTimer = 0;
     }
 
     // Floor 74 Panic & Parting Watchers Choreography (Blue D-047 Always-Tracking + Canon Parting Ranks!)
     if (this.panicPhase !== 'idle' && this.panicPhase !== 'pending') {
-      if (isPlaying && this.panicPhase !== 'done') this.panicTimer += dt;
+      if (isPlaying && this.panicPhase !== 'done' && !this.isNetworkClient) this.panicTimer += dt;
       if (this.panicPhase !== 'done') this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, 0.88, dt * 2.5);
 
-      if (this.panicPhase === 'surrounded' && this.panicTimer >= 3.2) {
-        this.panicPhase = 'rescuing';
-        this.cb.onWatchersEscortRescue();
-        // Send Escort-1 directly down the center lane toward the player!
-        if (this.escorts[0]) {
-          this.escorts[0].targetPos.set(playerPos.x, VIOLET_F74_Y, playerPos.z + 1.1);
+      if (!this.isNetworkClient) {
+        if (this.panicPhase === 'surrounded' && this.panicTimer >= 3.2) {
+          this.emitOrRun('watchers_rescue_start', () => this.applyAction('watchers_rescue_start'));
+        } else if (this.panicPhase === 'rescuing' && this.panicTimer >= 6.4) {
+          this.emitOrRun('watchers_parted', () => this.applyAction('watchers_parted'));
+        } else if (this.panicPhase === 'parted' && this.panicTimer >= 9.6) {
+          this.emitOrRun('watchers_rescued', () => this.applyAction('watchers_rescued'));
         }
-      } else if (this.panicPhase === 'rescuing' && this.panicTimer >= 6.4) {
-        this.panicPhase = 'parted';
-        // Escort leads player back toward the breached hallway door while figures close ranks behind!
-        if (this.escorts[0]) {
-          this.escorts[0].targetPos.set(0.0, VIOLET_F74_Y, -46.2);
-        }
-      } else if (this.panicPhase === 'parted' && this.panicTimer >= 9.6) {
-        this.emitOrRun('watchers_rescued', () => this.applyAction('watchers_rescued'));
       }
     }
 
@@ -2755,9 +3057,13 @@ export class VioletTestWorld {
       const watchersPts = watcherGroup ? watcherGroup.map((p) => p.pos) : [playerPos];
       for (let wi = 0; wi < this.chamberWatchers.length; wi++) {
         const w = this.chamberWatchers[wi];
+        // Measure against each watcher's actual current (parted) spot so stepping toward a side
+        // watcher makes it close ranks on you, while backing away lets the rank part again.
+        const wx = w.basePos.x + w.partOffset.x * w.currentPart;
+        const wz = w.basePos.z + w.partOffset.z * w.currentPart;
         let nearest = 99;
         for (const pp of watchersPts) {
-          const d = Math.hypot(pp.x - w.basePos.x, pp.z - w.basePos.z);
+          const d = Math.hypot(pp.x - wx, pp.z - wz);
           if (d < nearest) nearest = d;
         }
         const partGoal = nearest < 3.1 ? 0 : 1;
@@ -2838,7 +3144,7 @@ export class VioletTestWorld {
     }
 
     // Terrifying Multi-Stage Street Climax: Guards Mauled One by One + Giant Drops onto Avenue + Pursuing Husk!
-    if (isPlaying && this.climaxActive && this.southUnclean && (!this.climaxKilledPlayer || isSpectating)) {
+    if (isPlaying && !this.epilogueActive && this.climaxActive && this.southUnclean && (!this.climaxKilledPlayer || isSpectating)) {
       this.updateClimaxAssault(dt, elapsed, playerPos, zone, isSpectating);
     }
 
@@ -3252,6 +3558,7 @@ export class VioletTestWorld {
     allPlayers?: VioletPlayerRef[]
   ): void {
     if (!this.escortDeployed) return;
+    if (this.epilogueActive) return;
     const floorY =
       zone === 'floor114'
         ? VIOLET_F114_Y
