@@ -19,6 +19,7 @@ import {
   NetMessage,
   PlayerPose,
   LevelActionPayload,
+  RedWorldSnapshot,
   SharedLevelArea,
   VioletActionPayload,
   VioletWorldSnapshot,
@@ -124,6 +125,7 @@ export interface NetworkCallbacks {
   onGreenSnapshot: (state: GreenWorldSnapshot) => void;
   onVioletAction: (payload: VioletActionPayload) => void;
   onVioletSnapshot: (state: VioletWorldSnapshot) => void;
+  onRedSnapshot: (state: RedWorldSnapshot) => void;
   onGiantEvent: (event: GiantSyncEvent) => void;
   onGiantPose: (pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number) => void;
   onDirectorHaunt: (targetId: string, kind: DirectorHauntKind) => void;
@@ -132,6 +134,7 @@ export interface NetworkCallbacks {
   getBlueSnapshotForJoiner: () => BlueWorldSnapshot | undefined;
   getGreenSnapshotForJoiner: () => GreenWorldSnapshot | undefined;
   getVioletSnapshotForJoiner: () => VioletWorldSnapshot | undefined;
+  getRedSnapshotForJoiner: () => RedWorldSnapshot | undefined;
 }
 
 export function generateRoomCode(): string {
@@ -479,6 +482,9 @@ export class NetworkManager {
             if (msg.violetState) {
               this.cb.onVioletSnapshot(msg.violetState);
             }
+            if (msg.redState) {
+              this.cb.onRedSnapshot(msg.redState);
+            }
             this.levelLog = msg.levelActions ?? [];
             resolve(msg.lobby);
             return;
@@ -772,6 +778,7 @@ export class NetworkManager {
         const blueState = this.lobby.activeArea === 'blue' ? this.cb.getBlueSnapshotForJoiner() : undefined;
         const greenState = this.lobby.activeArea === 'green' ? this.cb.getGreenSnapshotForJoiner() : undefined;
         const violetState = this.lobby.activeArea === 'violet' ? this.cb.getVioletSnapshotForJoiner() : undefined;
+        const redState = this.lobby.activeArea === 'red' ? this.cb.getRedSnapshotForJoiner() : undefined;
         conn.send({
           type: 'welcome',
           yourId: peerId,
@@ -779,6 +786,7 @@ export class NetworkManager {
           blueState,
           greenState,
           violetState,
+          redState,
           levelActions: this.levelLog,
         } satisfies NetMessage);
 
@@ -931,6 +939,10 @@ export class NetworkManager {
 
       case 'violet_snapshot':
         this.cb.onVioletSnapshot(msg.state);
+        break;
+
+      case 'red_snapshot':
+        this.cb.onRedSnapshot(msg.state);
         break;
 
       case 'enter_level':
@@ -1296,6 +1308,12 @@ export class NetworkManager {
   public hostBroadcastVioletSnapshot(state: VioletWorldSnapshot): void {
     if (!this.isHost()) return;
     this.broadcast({ type: 'violet_snapshot', state });
+  }
+
+  /** Periodic + event-driven Red state sync (doors, valves, votes, ending). */
+  public hostBroadcastRedSnapshot(state: RedWorldSnapshot): void {
+    if (!this.isHost()) return;
+    this.broadcast({ type: 'red_snapshot', state });
   }
 
   public hostBroadcastGiantEvent(event: GiantSyncEvent): void {

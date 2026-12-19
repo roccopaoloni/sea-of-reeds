@@ -240,6 +240,33 @@ export interface VioletWorldSnapshot {
   tapeTimeSec: number;
 }
 
+export type RedChoice = 'home' | 'stay' | 'photographs';
+export type RedEnding = 'unclean' | 'lost' | 'clean';
+
+/** Shared Red level state. Red used to replay the whole action log; this replaces that for late joiners. */
+export interface RedWorldSnapshot {
+  memoriesDone: [boolean, boolean, boolean];
+  recall: number;
+  recallIndex: number;
+  pendingTouches: string[];
+  doorOpen: number;
+  logRead: boolean;
+  logReadTimer: number;
+  severed: boolean;
+  himSurge: number;
+  agentDocRead: boolean;
+  edictDocRead: boolean;
+  valveA: boolean;
+  valveB: boolean;
+  chosen: RedChoice | null;
+  votes: Array<[string, RedChoice]>;
+  voteTimer: number;
+  resolveTimer: number;
+  over: boolean;
+  ending: RedEnding | null;
+  tapeTimeSec: number;
+}
+
 export type NetMessage =
   | { type: 'join_req'; peerId: string }
   | { type: 'host_dialback' }
@@ -251,7 +278,8 @@ export type NetMessage =
       blueState?: BlueWorldSnapshot;
       greenState?: GreenWorldSnapshot;
       violetState?: VioletWorldSnapshot;
-      /** Everything that has happened in Yellow or Red so far, in order. */
+      redState?: RedWorldSnapshot;
+      /** Everything that has happened in Yellow so far, in order. Red uses `redState`. */
       levelActions?: string[];
     }
   | { type: 'lobby_state'; lobby: LobbySnapshot }
@@ -274,6 +302,7 @@ export type NetMessage =
   | { type: 'green_snapshot'; state: GreenWorldSnapshot }
   | { type: 'violet_action'; payload: VioletActionPayload }
   | { type: 'violet_snapshot'; state: VioletWorldSnapshot }
+  | { type: 'red_snapshot'; state: RedWorldSnapshot }
   | { type: 'giant_event'; event: GiantSyncEvent }
   | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number }
   | { type: 'director_haunt_req'; peerId: string; kind?: DirectorHauntKind }

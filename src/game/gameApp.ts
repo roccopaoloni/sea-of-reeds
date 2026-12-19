@@ -23,6 +23,7 @@ import {
   GreenWorldSnapshot,
   LevelActionPayload,
   LobbySnapshot,
+  RedWorldSnapshot,
   PlayerPose,
   SharedLevelArea,
   VioletActionPayload,
@@ -235,6 +236,9 @@ export class GameApp {
   private violetEpilogueSeq: VioletEpilogueSequence | null = null;
   private pendingVioletSnapshot: VioletWorldSnapshot | null = null;
   private violetSnapshotAccum = 0;
+  private pendingRedSnapshot: RedWorldSnapshot | null = null;
+  private redSnapshotAccum = 0;
+  private redEndingTriggered = false;
   private violetStinkCoughCooldown = 0;
   private greenLadderSeq: GreenLadderSequence | null = null;
   private pendingGreenSnapshot: GreenWorldSnapshot | null = null;
@@ -365,6 +369,7 @@ export class GameApp {
       onGreenSnapshot: (snap) => this.handleNetGreenSnapshot(snap),
       onVioletAction: (payload) => this.handleNetVioletAction(payload),
       onVioletSnapshot: (snap) => this.handleNetVioletSnapshot(snap),
+      onRedSnapshot: (snap) => this.handleNetRedSnapshot(snap),
       onGiantEvent: (ev) => this.handleNetGiantEvent(ev),
       onGiantPose: (pos, yaw, headYaw, shotsHit) => {
         if (this.activeArea === 'blue' && !this.net.isHost()) {
@@ -380,6 +385,10 @@ export class GameApp {
         this.activeArea === 'green' ? this.greenWorld.getSnapshot(this.tapeTimeSec) : undefined,
       getVioletSnapshotForJoiner: () =>
         this.activeArea === 'violet' ? this.violetWorld.getSnapshot(this.tapeTimeSec) : undefined,
+      getRedSnapshotForJoiner: () =>
+        this.activeArea === 'red' && this.level instanceof RedTestWorld
+          ? this.level.getSnapshot(this.tapeTimeSec)
+          : undefined,
     });
 
     this.camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.06, 650);
@@ -2819,6 +2828,13 @@ export class GameApp {
     this.net.hostBroadcastVioletSnapshot(this.violetWorld.getSnapshot(this.tapeTimeSec));
   }
 
+  private broadcastRedSnapshotNow(): void {
+    if (this.activeArea !== 'red' || !this.net.isOnline() || !this.net.isHost()) return;
+    if (!(this.level instanceof RedTestWorld)) return;
+    this.redSnapshotAccum = 0;
+    this.net.hostBroadcastRedSnapshot(this.level.getSnapshot(this.tapeTimeSec));
+  }
+
   private createVioletWorld(): VioletTestWorld {
     return new VioletTestWorld({
       onWipeDirtyCar: () => {
@@ -5160,9 +5176,25 @@ export class GameApp {
     this.leaveLevel();
     this.mirrorPlaceSeq = null;
     this.remoteMirrorSeq = null;
+    if (area !== 'red') this.pendingRedSnapshot = null;
     this.hasDisc = true;
     this.tapeTimeSec = 0;
     this.placeInLevel(area, area === 'yellow' ? new YellowTestWorld(this.levelHost) : new RedTestWorld(this.levelHost));
+    if (area === 'red') this.redEndingTriggered = false;
+    if (area === 'red' && this.pendingRedSnapshot && this.level instanceof RedTestWorld) {
+      const snap = this.pendingRedSnapshot;
+      this.pendingRedSnapshot = null;
+      this.tapeTimeSec = snap.tapeTimeSec;
+      this.level.applySnapshot(snap);
+      if (snap.over && snap.ending) {
+        const ending = snap.ending;
+        this.redEndingTriggered = true;
+        window.setTimeout(() => {
+          if (this.activeArea === 'red') this.fadeTo(() => this.enterEnding(ending));
+        }, 60);
+      }
+    }
+    this.redSnapshotAccum = 0;
     if (this.net.isOnline()) this.playerPos.x += ((this.net.getMyPlayerInfo()?.slot ?? 1) - 2) * 0.7;
     this.glitchLevel = 0.55;
     this.flashLevel = 0.2;
@@ -5361,6 +5393,7 @@ export class GameApp {
       this.checkMultiplayerRoundEnd();
     } else {
       this.level.apply(action);
+      if (this.activeArea === 'red') this.broadcastRedSnapshotNow();
     }
   }
 
@@ -5668,9 +5701,26 @@ export class GameApp {
     } else if (lobby.activeArea === 'violet') {
       this.enterVioletTest(lobby.crossingColor);
       this.ui.showToast('THEY ARE ALREADY INSIDE', 4.0);
-    } else if (lobby.activeArea === 'yellow' || lobby.activeArea === 'red') {
-      this.enterLevel(lobby.activeArea);
+    } else if (lobby.activeArea === 'yellow') {
+      this.enterLevel('yellow');
       for (const a of this.net.levelLog) this.level?.apply(a);
+    } else if (lobby.activeArea === 'red') {
+      const hadRedSnapshot = Boolean(this.pendingRedSnapshot);
+      this.enterLevel('red');
+      if (!hadRedSnapshot) {
+        // No live Red snapshot means the host is already past the level. Jump to the recorded
+        // ending instead of replaying every old recall/vote; if the host is still live, the next
+        // snapshot (~0.45s) restores the shared state.
+        let ending: EndingId | null = null;
+        for (let i = this.net.levelLog.length - 1; i >= 0; i--) {
+          const a = this.net.levelLog[i];
+          if (a.startsWith('ending:')) {
+            ending = a.slice('ending:'.length) as EndingId;
+            break;
+          }
+        }
+        if (ending) this.fadeTo(() => this.enterEnding(ending!));
+      }
     } else {
       this.enterHub();
       this.ui.showToast(`LINE OPEN · ${lobby.roomCode}`, 3.5);
@@ -5696,6 +5746,7 @@ export class GameApp {
     this.pendingBlueSnapshot = null;
     this.pendingGreenSnapshot = null;
     this.pendingVioletSnapshot = null;
+    this.pendingRedSnapshot = null;
     this.remoteMirrorSeq = null;
     this.spectating = false;
     this.spectateReason = null;
@@ -5883,6 +5934,26 @@ export class GameApp {
       this.violetWorld.applySnapshot(snap);
     } else {
       this.pendingVioletSnapshot = snap;
+    }
+  }
+
+  private handleNetRedSnapshot(snap: RedWorldSnapshot): void {
+    if (snap.over && snap.ending) {
+      if (this.activeArea === 'red' && this.level instanceof RedTestWorld) {
+        if (this.redEndingTriggered) return;
+        this.redEndingTriggered = true;
+        const ending = snap.ending;
+        this.fadeTo(() => this.enterEnding(ending));
+      } else if (this.activeArea !== 'ending' && this.activeArea !== 'inside') {
+        this.pendingRedSnapshot = snap;
+      }
+      return;
+    }
+    if (this.activeArea === 'red' && this.level instanceof RedTestWorld) {
+      this.tapeTimeSec = snap.tapeTimeSec;
+      this.level.applySnapshot(snap);
+    } else if (this.activeArea !== 'ending' && this.activeArea !== 'inside') {
+      this.pendingRedSnapshot = snap;
     }
   }
 
@@ -6358,6 +6429,14 @@ export class GameApp {
       if (this.violetSnapshotAccum >= 0.45) {
         this.violetSnapshotAccum = 0;
         this.net.hostBroadcastVioletSnapshot(this.violetWorld.getSnapshot(this.tapeTimeSec));
+      }
+    }
+    // 3c. Red gets the same treatment (doors, valves, votes, ending state).
+    if (this.activeArea === 'red' && this.net.isHost() && this.level instanceof RedTestWorld) {
+      this.redSnapshotAccum += dt;
+      if (this.redSnapshotAccum >= 0.45) {
+        this.redSnapshotAccum = 0;
+        this.net.hostBroadcastRedSnapshot(this.level.getSnapshot(this.tapeTimeSec));
       }
     }
 

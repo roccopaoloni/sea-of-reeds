@@ -20,6 +20,7 @@ import {
 } from './level';
 import { HimApparition, RedHarvester } from './overhaulMonsters';
 import { WatcherCrowd } from './watchers';
+import type { RedEnding, RedWorldSnapshot } from '../net/protocol';
 
 const R = 9;
 const TALL = 24;
@@ -138,6 +139,7 @@ export class RedTestWorld extends LevelWorld {
   private stillTime = 0;
   private offered = false;
   private chosen: Choice | null = null;
+  private ending: RedEnding | null = null;
   private votes = new Map<string, Choice>();
   private voteTimer = -1;
   private pendingTouches: string[] = [];
@@ -1001,7 +1003,8 @@ export class RedTestWorld extends LevelWorld {
   }
 
   private mpVote(): boolean {
-    return Boolean(this.host.online) && this.voteTotal() > 1;
+    // Any online lobby uses the shared vote, even if only one player is still alive.
+    return Boolean(this.host.online);
   }
 
   private voteTotal(): number {
@@ -1050,7 +1053,12 @@ export class RedTestWorld extends LevelWorld {
   public override stand(x: number, z: number): number | null {
     if (z > Z.door + 0.6) {
       const r = Math.hypot(x, z);
-      return r < R - 0.6 && r > 1.3 ? 0 : null;
+      if (r > R - 0.6) {
+        // Once the bulkhead is open, the north doorway is valid ground instead of a null gap.
+        if (this.doorOpen > 0.8 && z < -R + 1.4 && Math.abs(x) < 1.15) return 0;
+        return null;
+      }
+      return r > 1.3 ? 0 : null;
     }
     const half = z > Z.room ? 1 : z > Z.hall ? 6.4 : z > Z.mirrorRoom ? 2.6 : 4;
     return Math.abs(x) < half && z > Z.mirror + 0.6 ? this.floorAt(x, z) : null;
@@ -1139,6 +1147,11 @@ export class RedTestWorld extends LevelWorld {
     const h = this.host;
     if (action.startsWith('red_vote:')) {
       this.receiveVote(action);
+      return;
+    }
+    if (action.startsWith('red_choice:')) {
+      const c = action.slice('red_choice:'.length) as Choice;
+      if (c === 'home' || c === 'stay' || c === 'photographs') this.beginChoice(c);
       return;
     }
     const i = this.memories.findIndex((m) => m.id === action);
@@ -1240,8 +1253,11 @@ export class RedTestWorld extends LevelWorld {
     const first = this.votes.values().next().value as Choice;
     const tied = order.filter((c) => counts[c] === counts[best]);
     if (tied.length > 1 && tied.includes(first)) best = first;
+    // Host (or solo) decides; clients wait for the broadcast `red_choice` action so every
+    // peer resolves the exact same ending even if their local countdown drifts.
+    if (!this.host.leads) return;
     this.votes.clear();
-    this.beginChoice(best);
+    this.host.act(`red_choice:${best}`);
   }
 
   private vote(c: Choice): void {
@@ -1309,6 +1325,16 @@ export class RedTestWorld extends LevelWorld {
     this.door.position.y = 1.35 - this.doorOpen * 2.85;
     if (this.doorLampMat) this.doorLampMat.color.setHex(open ? 0x4cff88 : 0xff2a14);
     if (open) this.cue('stairs', 'red_stairs');
+
+    // Vote timeout must tick for the host even if the host's own body is dead or outside the
+    // mirror chamber; otherwise a dead host could stall the whole lobby's ending choice.
+    if (this.voteTimer >= 0 && !this.chosen) {
+      this.voteTimer -= dt;
+      if (this.voteTimer <= 0) {
+        this.voteTimer = -1;
+        this.tallyVotes();
+      }
+    }
 
     // Act 2 Setpiece: HIM rises & presses cathedral limbs against the groaning observation glass, then severs carrier!
     if (this.logRead && !this.severed) {
@@ -1737,13 +1763,6 @@ export class RedTestWorld extends LevelWorld {
       this.plinthCards[i].visible = i < h.evidence;
     }
     this.photoPlinthLight.intensity = this.offered && h.evidence > 0 ? 4.5 + Math.sin(elapsed * 2.2) * 0.6 : h.evidence > 0 ? 1.2 : 0.25;
-    if (this.voteTimer >= 0 && !this.chosen) {
-      this.voteTimer -= dt;
-      if (this.voteTimer <= 0) {
-        this.voteTimer = -1;
-        this.tallyVotes();
-      }
-    }
     const voteStatus =
       this.voteTimer >= 0
         ? `VOTES ${this.votes.size}/${this.voteTotal()}`
@@ -1872,7 +1891,100 @@ export class RedTestWorld extends LevelWorld {
   private finish(ending: 'unclean' | 'lost' | 'clean'): void {
     if (this.over) return;
     this.over = true;
+    this.ending = ending;
     this.host.leave(ending);
+  }
+
+  public getSnapshot(tapeTimeSec: number): RedWorldSnapshot {
+    return {
+      memoriesDone: [this.memories[0].done, this.memories[1].done, this.memories[2].done],
+      recall: this.recall,
+      recallIndex: this.recallIndex,
+      pendingTouches: [...this.pendingTouches],
+      doorOpen: this.doorOpen,
+      logRead: this.logRead,
+      logReadTimer: this.logReadTimer,
+      severed: this.severed,
+      himSurge: this.himSurge,
+      agentDocRead: this.agentDocRead,
+      edictDocRead: this.edictDocRead,
+      valveA: this.valveA,
+      valveB: this.valveB,
+      chosen: this.chosen,
+      votes: Array.from(this.votes.entries()),
+      voteTimer: this.voteTimer,
+      resolveTimer: this.resolveTimer,
+      over: this.over,
+      ending: this.ending,
+      tapeTimeSec,
+    };
+  }
+
+  /** Restore shared Red state without replaying memories, sounds, votes or ending cutscenes. */
+  public applySnapshot(snap: RedWorldSnapshot): void {
+    for (let i = 0; i < this.memories.length; i++) {
+      this.memories[i].done = Boolean(snap.memoriesDone[i]);
+    }
+    this.touched = this.memories.filter((m) => m.done).length;
+    // Sync the recall cinematic only while it is actually running. A fresh joiner arriving after
+    // it finished gets recall 0 and never replays the old memory sequence.
+    const prevRecall = this.recall;
+    this.recallIndex = snap.recallIndex;
+    this.pendingTouches = [...snap.pendingTouches];
+    if (snap.recall > 0.001 && prevRecall <= 0) {
+      // Start from the initialization tick so the crowd gets laid out for this vignette; the next
+      // host snapshot (~0.45s) jumps us to the host's actual position in the sequence.
+      this.recall = 0.001;
+    } else {
+      this.recall = snap.recall;
+    }
+    if (prevRecall > 0 && snap.recall <= 0) {
+      // Snapshot ended the local vignette before our own updateRecall could tear it down.
+      this.crowd.group.visible = false;
+      this.crowd.turnRate = 0.03;
+      this.crowd.headLead = 1.0;
+      for (const b of this.beams) (b.material as THREE.ShaderMaterial).uniforms.uPower.value = 0;
+      this.flushPendingTouches();
+    }
+
+    this.doorOpen = Math.max(this.doorOpen, THREE.MathUtils.clamp(snap.doorOpen, 0, 1));
+    this.door.position.y = 1.35 - this.doorOpen * 2.85;
+    if (this.doorLampMat) {
+      this.doorLampMat.color.setHex(snap.doorOpen > 0.01 ? 0x4cff88 : 0xff2a14);
+    }
+
+    this.logRead = snap.logRead;
+    this.logReadTimer = snap.logReadTimer;
+    // Once HIM has severed the carrier on any peer the hatch stays open; never re-close it from a
+    // slightly older host snapshot.
+    this.severed = this.severed || snap.severed;
+    this.himSurge = this.severed ? 0 : snap.himSurge;
+    this.agentDocRead = snap.agentDocRead;
+    this.edictDocRead = snap.edictDocRead;
+    if (this.severed) this.word = 0;
+    this.hallDoor.position.y = DEEP + 1.35 - (this.severed ? 1 : 0) * 2.8;
+    this.paintScreens();
+
+    this.valveA = snap.valveA;
+    this.valveB = snap.valveB;
+    if (this.valveAMesh) {
+      (this.valveAMesh.material as THREE.MeshStandardMaterial).emissive.setHex(this.valveA ? 0x1f8a36 : 0x5c1408);
+    }
+    if (this.valveBMesh) {
+      (this.valveBMesh.material as THREE.MeshStandardMaterial).emissive.setHex(this.valveB ? 0x1f8a36 : 0x5c1408);
+    }
+
+    // Local-only traversal beats (Tube 10 rupture, Harvester chase, sealing the Mirror blast door)
+    // stay driven by each peer's own position; snapshots never skip or rewind them.
+    this.chosen = snap.chosen;
+    this.votes.clear();
+    for (const [id, choice] of snap.votes) this.votes.set(id, choice);
+    this.voteTimer = snap.voteTimer;
+    this.resolveTimer = snap.resolveTimer;
+    if (snap.over && snap.ending) {
+      this.over = true;
+      this.ending = snap.ending;
+    }
   }
 
   public override dispose(): void {
