@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadGLBModel } from '../engine/assetLoader';
 import { BoxCollider, hasLineOfSight, makeBoxFromCenter } from './collision';
 import { Interactable } from './interactable';
 import { slab, speckle, surface, swatch } from './level';
@@ -41,7 +42,12 @@ export class VioletOuterCity {
   private cornerCands: CornerCand[] = [];
   private peekers: Peeker[] = [];
   private peekerFirstSeen = false;
-  private lastPeekerSound = -10;
+  private peekerModel: THREE.Object3D | null = null;
+  private peekerActive: Peeker | null = null;
+  private peekerSightings = 0;
+  private peekerCooldownUntil = 0;
+  private peekerGleamMat = new THREE.MeshBasicMaterial({ color: 0xd8d2f4 });
+  private camDirTmp = new THREE.Vector3();
   private enterables: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; id: string; fired: boolean }> = [];
   private midtownAnnounced = false;
   private coreAnnounced = false;
@@ -52,8 +58,7 @@ export class VioletOuterCity {
   private flickerPanes: THREE.Mesh[] = [];
   private roofGeom: THREE.BufferGeometry | null = null;
 
-  // Shared peeker head prototype geometry / material
-  private porcelainMat!: THREE.MeshStandardMaterial;
+  // Shared peeker materials (the sculpted head itself comes from models/peeker_head.glb)
   private voidBlackMat!: THREE.MeshBasicMaterial;
 
   // Street layout tables
@@ -81,6 +86,7 @@ export class VioletOuterCity {
     this.buildDowntownDistrict();
     this.buildPerimeterAndInfill();
     this.buildPeekers();
+    void this.loadPeekerModel();
     void this.flickerPanes;
   }
 
@@ -217,8 +223,12 @@ export class VioletOuterCity {
     this.mats = {
       asphalt,
       sidewalk,
-      paint: new THREE.MeshStandardMaterial({ color: 0x7d7686, roughness: 0.9 }),
-      paintYellow: new THREE.MeshStandardMaterial({ color: 0x7d6c4b, roughness: 0.9 }),
+      paint: new THREE.MeshStandardMaterial({
+        color: 0x7d7686, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+      }),
+      paintYellow: new THREE.MeshStandardMaterial({
+        color: 0x7d6c4b, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+      }),
       brickRed,
       brickDark,
       limestone,
@@ -275,7 +285,6 @@ export class VioletOuterCity {
       porcelain: tex(312, speckle('#c9c2cf', ['#b5aeba', '#d6d0dc'], 0.5, 2), { roughness: 0.62, metalness: 0.02, emissive: new THREE.Color(0x221c2c), emissiveIntensity: 0.5 }),
     } as OuterMats;
 
-    this.porcelainMat = this.mats.porcelain;
     this.voidBlackMat = new THREE.MeshBasicMaterial({ color: 0x050407 });
   }
 
@@ -466,7 +475,9 @@ export class VioletOuterCity {
     for (const st of this.streets) {
       const za = st.z - st.road - st.walk;
       const zb = st.z + st.road + st.walk;
-      for (const [xa, xb] of xSegments) {
+      // Block intervals only: the corner squares belong exclusively to the N-S strips below, so no
+      // two sidewalk slabs ever cover the same ground (they used to be exactly coplanar at corners).
+      for (const [xa, xb] of blockXs) {
         walkSlab(xa, xb, za, st.z - st.road);
         walkSlab(xa, xb, st.z + st.road, zb);
       }
@@ -490,8 +501,11 @@ export class VioletOuterCity {
     }
 
     // --- Faded lane dashes ---
+    // Painted layers sit 3.8 cm proud of the asphalt (the camera's near plane is 0.06, so a 1.2 cm decal
+    // loses the depth test against the road at 60 m and shimmers); the paint materials also carry a
+    // negative polygon offset so they win the depth test cleanly at any viewing distance.
     const dash = (x: number, z: number, sx: number, sz: number, mat: THREE.Material = m.paint) => {
-      this.wbox(mat, x, 0.006, z, sx, 0.012, sz, 1);
+      this.wbox(mat, x, 0.02, z, sx, 0.036, sz, 1);
     };
     const inEwRoad = (z: number) => this.streets.some((s) => Math.abs(z - s.z) < s.road + 1.6);
     const inNsRoad = (x: number) => this.avenues.some((a) => Math.abs(x - a.x) < a.road + 1.4);
@@ -500,9 +514,9 @@ export class VioletOuterCity {
         if (inEwRoad(z)) continue;
         dash(av.x, z, 0.13, 2.2);
       }
-      // Curb gutter lines
-      this.wbox(m.stoneDark, av.x - av.road + 0.12, 0.004, 178.0, 0.22, 0.01, 191, 2);
-      this.wbox(m.stoneDark, av.x + av.road - 0.12, 0.004, 178.0, 0.22, 0.01, 191, 2);
+      // Curb gutter lines (2.9 cm proud of the road, like the lane paint)
+      this.wbox(m.stoneDark, av.x - av.road + 0.12, 0.015, 178.0, 0.22, 0.028, 191, 2);
+      this.wbox(m.stoneDark, av.x + av.road - 0.12, 0.015, 178.0, 0.22, 0.028, 191, 2);
     }
     for (const st of this.streets) {
       for (let x = -146; x < 148; x += 8.0) {
@@ -1282,12 +1296,12 @@ export class VioletOuterCity {
         const tx = -4.7 + 0.34 + ix * 0.68;
         const tz = -4.3 + 0.34 + iz * 0.68;
         if (tz > 0.2) continue;
-        this.box(g, (ix + iz) % 2 === 0 ? m.intTileLight : m.intTileDark, tx, 0.102, tz, 0.68, 0.006, 0.68, 1);
+        this.box(g, (ix + iz) % 2 === 0 ? m.intTileLight : m.intTileDark, tx, 0.13, tz, 0.68, 0.006, 0.68, 1);
       }
     }
 
     // --- Living room (front half) ---
-    this.box(g, m.intCarpet, 0.1, 0.104, 2.2, 5.2, 0.016, 3.1, 1.5); // rug
+    this.box(g, m.intCarpet, 0.1, 0.142, 2.2, 5.2, 0.016, 3.1, 1.5); // rug
     // Sofa facing +X
     this.box(g, m.intCarpet, -3.55, 0.34, 2.2, 0.94, 0.36, 2.6, 1.5);
     this.box(g, m.intCarpet, -3.95, 0.76, 2.2, 0.24, 0.66, 2.72, 1.5);
@@ -1475,12 +1489,20 @@ export class VioletOuterCity {
     const cx = -82.5, cz = 231.0;
     const X0 = -99.8, X1 = -65.2, Z0 = 221.2, Z1 = 240.8;
 
-    // Lawn + crossing paths + central circle
-    this.wbox(m.lawn, cx, 0.03, cz, 33.2, 0.12, 18.2, 3);
-    this.wbox(m.sidewalk, cx, 0.085, cz, 2.0, 0.03, 18.4, 2);
-    this.wbox(m.sidewalk, cx, 0.085, cz, 33.6, 0.03, 2.0, 2);
-    this.cyl(this.root, m.concrete, cx, 0.08, cz, 3.0, 3.0, 0.06, 20);
-    this.cyl(this.root, m.sidewalk, cx, 0.112, cz, 2.25, 2.25, 0.012, 18);
+    // Ground is stacked in well-separated layers (sidewalk 0.06 -> lawn 0.115 -> paths 0.15 ->
+    // stone circle 0.19 -> inner ring 0.212), and the path arms stop at the circle instead of crossing.
+    // Before, every layer sat only 1-1.6 cm above the next and the two crossing paths were coplanar,
+    // which shimmered from across the street once the camera moved.
+    this.wbox(m.lawn, cx, 0.05, cz, 33.2, 0.13, 18.2, 3); // top 0.115
+    {
+      const half = 9.2, arm = 2.6, reach = 16.8; // the r=3.0 circle pad hides the arm ends (r=2.79 at corner)
+      this.wbox(m.sidewalk, cx, 0.135, cz + (half + arm) / 2, 2.0, 0.03, half - arm, 2);
+      this.wbox(m.sidewalk, cx, 0.135, cz - (half + arm) / 2, 2.0, 0.03, half - arm, 2);
+      this.wbox(m.sidewalk, cx + (reach + arm) / 2, 0.135, cz, reach - arm, 0.03, 2.0, 2);
+      this.wbox(m.sidewalk, cx - (reach + arm) / 2, 0.135, cz, reach - arm, 0.03, 2.0, 2);
+    }
+    this.cyl(this.root, m.concrete, cx, 0.16, cz, 3.0, 3.0, 0.06, 20); // 0.13..0.19
+    this.cyl(this.root, m.sidewalk, cx, 0.202, cz, 2.25, 2.25, 0.02, 18); // 0.192..0.212
 
     // Perimeter iron fence with four gates
     const FX0 = X0 + 0.12, FX1 = X1 - 0.12, FZ0 = Z0 + 0.12, FZ1 = Z1 - 0.12;
@@ -2440,7 +2462,7 @@ export class VioletOuterCity {
     leafR.rotation.y = -1.05;
     g.add(leafR);
     // Lobby threshold mat
-    this.box(g, m.intCarpet, 0, 0.085, zf - 0.05, 2.2, 0.03, 0.6, 1.6);
+    this.box(g, m.intCarpet, 0, 0.10, zf - 0.05, 2.2, 0.03, 0.6, 1.6);
 
     // Lobby interior linings & ceiling
     for (const sx of [-1, 1]) {
@@ -2451,7 +2473,7 @@ export class VioletOuterCity {
     for (const sx of [-3.075, 3.075]) this.box(g, m.intWallRose, sx, 1.995, zf - 0.42, 3.85, 3.79, 0.04, 2);
     this.box(g, m.intWallRose, 0, 3.32, zf - 0.42, 2.3, 1.15, 0.04, 2);
     this.box(g, m.intWhite, 0, 3.97, 4.68, 9.2, 0.12, 3.5, 2.4); // ceiling underside 3.91
-    this.box(g, m.intCarpet, 0, 0.09, 4.72, 9.2, 0.02, 3.3, 1.6);
+    this.box(g, m.intCarpet, 0, 0.095, 4.72, 9.2, 0.02, 3.3, 1.6);
     // Dark double doors to the auditorium (never open)
     for (const dx of [-2.55, 2.55]) {
       this.box(g, m.trim, dx, 1.42, 3.03, 2.26, 2.72, 0.1, 1.6);
@@ -2730,7 +2752,7 @@ export class VioletOuterCity {
       for (let iz3 = 0; iz3 < 10; iz3++) {
         if ((ix3 + iz3) % 2 === 0) continue;
         const tx = -5.5 + 0.46 + ix3 * 0.92, tz = -4.5 + 0.45 + iz3 * 0.9;
-        this.box(g, m.intTileDark, tx, 0.102, tz, 0.84, 0.012, 0.82, 1);
+        this.box(g, m.intTileDark, tx, 0.125, tz, 0.84, 0.012, 0.82, 1);
       }
     }
 
@@ -3084,7 +3106,8 @@ export class VioletOuterCity {
     const cx = -31.5, cz = 129.0;
 
     // --- Paving in 4 pieces around the stairwell opening ---
-    const pave = (x0: number, x1: number, z0: number, z1: number, mat: THREE.Material = m.concrete, topY = 0.078) => {
+    // Layers: sidewalk 0.06 -> plaza paving 0.10 -> stone paths 0.135 -> fountain disc 0.17 -> ring.
+    const pave = (x0: number, x1: number, z0: number, z1: number, mat: THREE.Material = m.concrete, topY = 0.10) => {
       this.box(this.root, mat, (x0 + x1) / 2, topY - 0.02, (z0 + z1) / 2, x1 - x0, 0.04, z1 - z0, 1.8);
     };
     pave(-50.8, -21.2, 120.6, 138.0);
@@ -3093,19 +3116,19 @@ export class VioletOuterCity {
     pave(-21.2, -17.8, 128.8, 138.0);
     // Decorative stone disc + ring around the fountain
     {
-      const disc = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.6, 0.035, 28), m.stoneDark);
-      disc.position.set(cx, 0.085, cz);
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.6, 0.04, 28), m.stoneDark);
+      disc.position.set(cx, 0.15, cz); // 0.13..0.17
       this.root.add(disc);
       const ring = new THREE.Mesh(new THREE.TorusGeometry(5.25, 0.09, 5, 28), m.limestone);
       ring.rotation.x = Math.PI / 2;
-      ring.position.set(cx, 0.105, cz);
+      ring.position.set(cx, 0.175, cz);
       this.root.add(ring);
     }
     // Crossing paths from the fountain to the sidewalks
-    pave(-46.6, -21.2, cz - 1.25, cz + 1.25, m.limestone, 0.098);
-    pave(-17.8, -14.2, cz - 1.25, cz + 1.25, m.limestone, 0.098);
-    pave(cx - 1.25, cx + 1.25, 122.6, cz - 4.6, m.limestone, 0.098);
-    pave(cx - 1.25, cx + 1.25, cz + 4.6, 135.6, m.limestone, 0.098);
+    pave(-46.6, -21.2, cz - 1.25, cz + 1.25, m.limestone, 0.135);
+    pave(-17.8, -14.2, cz - 1.25, cz + 1.25, m.limestone, 0.135);
+    pave(cx - 1.25, cx + 1.25, 122.6, cz - 4.6, m.limestone, 0.135);
+    pave(cx - 1.25, cx + 1.25, cz + 4.6, 135.6, m.limestone, 0.135);
 
     // --- Dry fountain basin ---
     const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.55, 3.72, 0.62, 24), m.stoneDark);
@@ -3189,16 +3212,16 @@ export class VioletOuterCity {
       this.box(this.root, m.trim, midX, 0.09, 123.35, 2.84, 0.09, 0.06, 1);
       // Side walls of the cut (centres on the walk-zone edges; inner faces at -20.9 / -18.1)
       for (const wx of [sx0, sx1]) {
-        this.box(this.root, m.concrete, wx, -1.05, 126.0, 0.3, 2.22, 5.7, 1.8); // -2.16..0.06
-        this.box(this.root, m.limestone, wx, 0.085, 126.0, 0.38, 0.09, 5.8, 1.4);
+        this.box(this.root, m.concrete, wx, -1.03, 126.0, 0.3, 2.26, 5.7, 1.8); // -2.16..0.10 (flush with paving)
+        this.box(this.root, m.limestone, wx, 0.125, 126.0, 0.38, 0.09, 5.8, 1.4);
         const rx = wx + (wx < midX ? 0.12 : -0.12);
         const railLen = Math.hypot(run, depth) + 0.12;
-        const rail = slab(m.iron, rx, 0.255, 126.0, 0.08, 0.09, railLen, 1);
+        const rail = slab(m.iron, rx, 0.275, 126.0, 0.08, 0.09, railLen, 1);
         rail.rotation.x = -Math.atan2(depth, run);
         this.root.add(rail);
         for (let i = 0; i <= 5; i++) {
           const pz = zTop - (i * run) / 5;
-          const gy = 0.06 - (depth * (zTop - pz)) / run;
+          const gy = 0.10 - (depth * (zTop - pz)) / run;
           this.box(this.root, m.iron, rx, gy + 0.44, pz, 0.07, 0.96, 0.07, 1);
         }
       }
@@ -3206,20 +3229,20 @@ export class VioletOuterCity {
       const nSteps = 16, stepRun = run / nSteps, rise = depth / nSteps;
       for (let i = 0; i < nSteps; i++) {
         const zc = zTop - (i + 0.5) * stepRun;
-        const topY = 0.06 - rise * (i + 0.5);
+        const topY = 0.10 - rise * (i + 0.5);
         const bot = -1.78;
         this.box(this.root, m.intTileLight, midX, (topY + bot) / 2, zc, 2.76, topY - bot, stepRun + 0.012, 1.4);
         this.box(this.root, m.trim, midX, topY - 0.012, zc + stepRun / 2 - 0.035, 2.76, 0.035, 0.075, 1.2);
       }
       // Top lip bridging the opening edge + bottom landing
-      this.box(this.root, m.sidewalk, midX, -0.07, 128.7, 2.8, 0.26, 0.2, 2);
+      this.box(this.root, m.sidewalk, midX, -0.03, 128.7, 2.8, 0.26, 0.2, 2);
       this.box(this.root, m.intTileDark, midX, -1.5, 123.36, 2.8, 0.12, 0.2, 1.2);
       // Newel posts with globe lamps at the top of the stairs
       for (const wx of [sx0, sx1]) {
-        this.box(this.root, m.limestone, wx, 0.74, 128.74, 0.44, 1.36, 0.44, 1.6);
-        this.box(this.root, m.limestone, wx, 1.46, 128.74, 0.54, 0.1, 0.54, 1.4);
+        this.box(this.root, m.limestone, wx, 0.78, 128.74, 0.44, 1.36, 0.44, 1.6);
+        this.box(this.root, m.limestone, wx, 1.50, 128.74, 0.54, 0.1, 0.54, 1.4);
         const globe = new THREE.Mesh(new THREE.SphereGeometry(0.155, 10, 7), m.lampGlow);
-        globe.position.set(wx, 1.66, 128.74);
+        globe.position.set(wx, 1.70, 128.74);
         this.root.add(globe);
       }
       // Sign on the plaza-facing (north) side of the headwall
@@ -3767,9 +3790,9 @@ export class VioletOuterCity {
     }
     this.box(g, m.intTileDark, 0, 0.085, 11.75, 3.48, 0.03, 0.54, 1); // threshold strip in the doorway
     // Red carpet runner from the doors to the desk (top ~0.111)
-    this.box(g, m.intCarpet, 0, 0.103, 6.45, 2.3, 0.016, 10.12, 1.6);
-    this.box(g, m.brass, 0, 0.114, 11.42, 2.36, 0.012, 0.06, 1);
-    this.box(g, m.brass, 0, 0.114, 1.46, 2.36, 0.012, 0.06, 1);
+    this.box(g, m.intCarpet, 0, 0.132, 6.45, 2.3, 0.016, 10.12, 1.6);
+    this.box(g, m.brass, 0, 0.152, 11.42, 2.36, 0.012, 0.06, 1);
+    this.box(g, m.brass, 0, 0.152, 1.46, 2.36, 0.012, 0.06, 1);
 
     // Wainscot (wood) + rose upper walls
     for (const sx of [-1, 1]) {
@@ -4248,8 +4271,9 @@ export class VioletOuterCity {
     ]);
 
     // --- Sidewalk patches where the old arrival pavements meet the north boundary ---
-    this.wbox(m.sidewalk, 12.3, -0.07, 83.05, 8.2, 0.26, 2.1, 2);
-    this.wbox(m.sidewalk, -12.3, -0.07, 83.05, 8.2, 0.26, 2.1, 2);
+    // Z 82..84 only: the blocks and avenue sidewalk strips above start at Z = 84 and must not be overlapped.
+    this.wbox(m.sidewalk, 12.3, -0.07, 83.0, 8.2, 0.26, 2.0, 2);
+    this.wbox(m.sidewalk, -12.3, -0.07, 83.0, 8.2, 0.26, 2.0, 2);
 
     // --- North boundary wall at Z = 84.15 (short links either side of Vesper + long walls to the corners) ---
     const northWall = (x0: number, x1: number): void => {
@@ -4326,24 +4350,26 @@ export class VioletOuterCity {
       cands[j] = tmp;
     }
 
+    // Only a handful of favourite corners along the whole route. At most three encounters ever happen
+    // in a walk and each one needs a long gap, so a sighting stays a genuinely rare event.
     const chosen: CornerCand[] = [];
     const bands: Array<[number, number, number]> = [
-      [238, 272, 5],
-      [202, 238, 6],
-      [162, 202, 6],
-      [118, 162, 6],
-      [86, 118, 3],
+      [236, 272, 2],
+      [203, 236, 3],
+      [163, 203, 3],
+      [120, 163, 3],
+      [86, 120, 2],
     ];
     for (const [z0, z1, want] of bands) {
       let got = 0;
       for (const c of cands) {
         if (got >= want) break;
         if (c.z < z0 || c.z > z1) continue;
-        if (Math.abs(c.x) > 126) continue;
-        if (Math.hypot(c.x, c.z - 264) < 26) continue;
+        if (Math.abs(c.x) > 64) continue; // keep them on the main avenues the player walks
+        if (Math.hypot(c.x, c.z - 264) < 22) continue;
         let ok = true;
         for (const q of chosen) {
-          if (Math.hypot(q.x - c.x, q.z - c.z) < 17) {
+          if (Math.hypot(q.x - c.x, q.z - c.z) < 20) {
             ok = false;
             break;
           }
@@ -4354,65 +4380,69 @@ export class VioletOuterCity {
       }
     }
 
-    const sphereGeo = new THREE.SphereGeometry(1, 16, 12);
-    const coneGeo = new THREE.ConeGeometry(1, 1, 6);
-    const neckGeo = new THREE.CylinderGeometry(1, 1, 1, 12);
-    const discGeo = new THREE.CylinderGeometry(1, 1, 1, 12);
-    const skin = this.porcelainMat;
-    const dark = this.voidBlackMat;
-
-    const part = (
-      parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material,
-      x: number, y: number, z: number, sx: number, sy: number, sz: number, rx = 0
-    ): void => {
-      const o = new THREE.Mesh(geo, mat);
-      o.position.set(x, y, z);
-      o.scale.set(sx, sy, sz);
-      o.rotation.x = rx;
-      o.frustumCulled = false;
-      parent.add(o);
-    };
-
     for (let i = 0; i < chosen.length; i++) {
       const c = chosen[i];
       const root = new THREE.Group();
       const tilt = new THREE.Group();
       root.add(tilt);
-
-      // Porcelain head: skull, jaw, sunken sockets, nose, mouth, neck stump + cut disc
-      part(tilt, sphereGeo, skin, 0, 0, 0, 0.205, 0.26, 0.225);
-      part(tilt, sphereGeo, skin, 0, -0.17, 0.035, 0.16, 0.15, 0.17);
-      part(tilt, sphereGeo, dark, -0.083, 0.045, 0.2, 0.052, 0.068, 0.035);
-      part(tilt, sphereGeo, dark, 0.083, 0.045, 0.2, 0.052, 0.068, 0.035);
-      part(tilt, coneGeo, skin, 0, -0.02, 0.228, 0.034, 0.09, 0.034, Math.PI / 2 + 0.28);
-      part(tilt, sphereGeo, dark, 0, -0.115, 0.198, 0.06, 0.036, 0.03);
-      part(tilt, neckGeo, skin, 0, -0.36, -0.02, 0.078, 0.34, 0.078);
-      part(tilt, discGeo, dark, 0, -0.535, -0.02, 0.068, 0.02, 0.068);
-      // Brow ridge + cheekbone hints so the face catches lamplight
-      part(tilt, sphereGeo, skin, 0, 0.095, 0.165, 0.14, 0.04, 0.065);
-      for (const sx of [-1, 1]) part(tilt, sphereGeo, skin, sx * 0.118, -0.06, 0.13, 0.065, 0.08, 0.07);
-
-      const scale = 1.78 + r() * 0.42;
-      const side = r() < 0.5 ? -1 : 1;
-      const noticeR = 40 + r() * 8;
-      const hideR = 7.6 + r() * 1.2;
-      const y = 2.1 + r() * 0.42;
-      const seed = i * 37.7 + r() * 10;
-      root.scale.setScalar(scale);
-      root.position.set(c.x - c.nx * 0.95, y, c.z - c.nz * 0.95);
       root.visible = false;
+      root.position.set(c.x - c.nx * 0.66, 2.1, c.z - c.nz * 0.66);
       this.root.add(root);
+
+      const rPeak = 0.32 + r() * 0.1;
+      const scale = 1.86 + r() * 0.38;
+      const noticeR = 30 + r() * 5;
+      const hideR = 8.6 + r() * 1.2;
+      const y = 2.04 + r() * 0.36;
+      const seed = i * 37.7 + r() * 10;
+      const side = r() < 0.5 ? -1 : 1;
+      root.scale.setScalar(scale);
 
       this.peekers.push({
         root, tilt,
         x: c.x, z: c.z, y,
         nx: c.nx, nz: c.nz,
-        tx: c.x + c.nx * 0.85, tz: c.z + c.nz * 0.85,
-        ext: 0, notified: false, spent: false,
+        tx: c.x + c.nx * rPeak, tz: c.z + c.nz * rPeak,
+        rPeak, ext: 0, dwell: 0, linger: 0,
+        announced: false, spent: false, retreating: false, seen: false,
         side, scale, seed, noticeR, hideR,
       });
     }
     this.cornerCands = [];
+  }
+
+  /** Load the Blender-sculpted porcelain head once and give every peeker corner its own instance. */
+  private async loadPeekerModel(): Promise<void> {
+    try {
+      const proto = await loadGLBModel('./models/peeker_head.glb', true);
+      proto.updateMatrixWorld(true);
+      for (const p of this.peekers) {
+        const inst = proto.clone(true);
+        inst.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.frustumCulled = false;
+          const mat = mesh.material as THREE.MeshStandardMaterial;
+          if (mat && /Gleam/i.test(mat.name)) {
+            mesh.material = this.peekerGleamMat;
+            return;
+          }
+          if (mat) {
+            // Pale porcelain should read as a ghostly pale shape in the violet dark even far from lamps.
+            mat.emissive = new THREE.Color(0x6d6482);
+            mat.emissiveMap = mat.map ?? null;
+            mat.emissiveIntensity = 0.36;
+            mat.roughness = 0.5;
+            mat.metalness = 0.02;
+            mat.side = THREE.FrontSide;
+          }
+        });
+        p.tilt.add(inst);
+      }
+      this.peekerModel = proto;
+    } catch (err) {
+      console.warn('[VioletOuterCity] peeker_head.glb failed to load; corner peekers disabled:', err);
+    }
   }
 
   // =========================================================================
@@ -4424,7 +4454,7 @@ export class VioletOuterCity {
    * fires enterable auto-events and district announcements, runs the peeker emergence/retreat AI, and returns
    * the extra dread contributed by peekers and key landmarks.
    */
-  public update(dt: number, elapsed: number, playerPos: THREE.Vector3, _camera?: THREE.Camera | null): number {
+  public update(dt: number, elapsed: number, playerPos: THREE.Vector3, camera?: THREE.Camera | null): number {
     const step = Math.min(dt, 0.1);
 
     // --- Self-moving park swing, merry-go-round, flickering televisions ---
@@ -4467,63 +4497,138 @@ export class VioletOuterCity {
       this.fire('core_enter', playerPos.clone());
     }
 
-    // --- Peekers: emerge around the corner while the player is at a distance with line of sight, vanish when approached ---
+    // --- Peekers: rare one-at-a-time sightings -------------------------------------------------
+    // A peeker only leans out when the player is at a comfortable distance (roughly 13-35 m), is on
+    // the open side of the corner, has a clear line of sight, and is already facing that way. Once
+    // out, it stares and tilts its head; if the player looks straight at it for a beat (or walks right
+    // up to it) it visibly slides back around the corner instead of popping out of existence. Each
+    // corner is good for one sighting, at most three ever happen in a walk, and each needs a long gap.
     let dread = 0;
-    for (const p of this.peekers) {
-      const dx = playerPos.x - p.x, dz = playerPos.z - p.z;
+    const camOn = !!camera;
+    if (camera) camera.getWorldDirection(this.camDirTmp);
+    const cam = camera ? camera.position : null;
+    const cd = this.camDirTmp;
+    const peekLos = (p: Peeker): boolean =>
+      hasLineOfSight(p.tx, p.tz, playerPos.x, playerPos.z, p.y, this.colliders);
+
+    const activeP = this.peekerActive;
+    if (activeP) {
+      const dx = playerPos.x - activeP.x, dz = playerPos.z - activeP.z;
       const dist = Math.hypot(dx, dz);
-      let target = 0;
-      if (p.ext > 0.0005 || p.spent) {
-        if (dist < p.hideR) {
-          // The player got close: it is simply gone.
-          p.ext = 0;
-          p.spent = true;
-          p.notified = false;
-        } else if (dist > p.noticeR + 5) {
-          p.spent = false;
-          p.ext = Math.max(0, p.ext - step * 2.8);
+      const los = dist < activeP.noticeR + 10 && peekLos(activeP);
+      if (!activeP.retreating) {
+        // Too close, or it lost sight of the player (duck back before it is ever really noticed)
+        if (dist < activeP.hideR) activeP.retreating = true;
+        else if (!los && (activeP.ext < 0.6 || dist > activeP.hideR * 1.15)) activeP.retreating = true;
+        // Caught under the player's gaze once it is really out: dwell on it, then it slips back around the corner
+        if (camOn && cam && activeP.ext > 0.78) {
+          const gx = activeP.root.position.x - cam.x;
+          const gy = activeP.root.position.y - cam.y;
+          const gz = activeP.root.position.z - cam.z;
+          const gl = Math.hypot(gx, gy, gz) || 1;
+          const dot = (gx * cd.x + gy * cd.y + gz * cd.z) / gl;
+          if (dot > 0.97) activeP.dwell += step;
+          else activeP.dwell = Math.max(0, activeP.dwell - step * 2.2);
+        } else {
+          activeP.dwell = Math.max(0, activeP.dwell - step * 2.2);
+        }
+        activeP.linger += step;
+        if (activeP.ext > 0.62 && activeP.dwell > 0.55) activeP.retreating = true;
+        else if (activeP.ext > 0.92 && activeP.linger > 8.0) activeP.retreating = true;
+        // Announce the sighting the moment it starts slipping back around the corner ("...it isn't there now")
+        if (activeP.retreating && activeP.seen && !activeP.announced) {
+          activeP.announced = true;
+          if (!this.peekerFirstSeen) {
+            this.peekerFirstSeen = true;
+            this.fire('peeker_first', activeP.root.position.clone());
+          } else {
+            this.fire('peeker', activeP.root.position.clone());
+          }
         }
       }
-      if (dist > p.hideR && dist < p.noticeR && !p.spent) {
-        const los = hasLineOfSight(p.tx, p.tz, playerPos.x, playerPos.z, p.y + 0.2, this.colliders);
-        if (los) target = 1;
+      if (activeP.retreating) {
+        activeP.ext = Math.max(0, activeP.ext - step * 2.2);
+        if (activeP.ext <= 0.0005) {
+          activeP.ext = 0;
+          activeP.retreating = false;
+          activeP.root.visible = false;
+          if (activeP.seen) activeP.spent = true; // once it has been seen, that corner never peeks again
+          activeP.seen = false;
+          activeP.announced = false;
+          activeP.dwell = 0;
+          activeP.linger = 0;
+          this.peekerActive = null;
+          this.peekerCooldownUntil = elapsed + 28;
+        }
+      } else {
+        activeP.ext = Math.min(1, activeP.ext + step * 0.78);
       }
-      if (target > p.ext) p.ext = Math.min(target, p.ext + step * 0.72);
-      else if (target < p.ext) p.ext = Math.max(target, p.ext - step * 2.8);
+    } else if (
+      this.peekerModel && camOn && cam && elapsed > 3 && elapsed >= this.peekerCooldownUntil &&
+      this.peekerSightings < 3
+    ) {
+      let best: Peeker | null = null;
+      let bestScore = -Infinity;
+      for (const q of this.peekers) {
+        if (q.spent || q.ext > 0.001) continue;
+        const dx = playerPos.x - q.x, dz = playerPos.z - q.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < q.hideR + 4.0 || dist > q.noticeR) continue;
+        // The player has to be on the open side of the corner, never behind the buildings
+        if (dx * q.nx < 1.0 && dz * q.nz < 1.0) continue;
+        // It must lean out inside the player's forward view, never behind their back
+        const tx = q.tx - cam.x, ty = q.y - 0.45 - cam.y, tz = q.tz - cam.z;
+        const tl = Math.hypot(tx, ty, tz) || 1;
+        const dot = (tx * cd.x + ty * cd.y + tz * cd.z) / tl;
+        if (dot < 0.5) continue;
+        if (!peekLos(q)) continue;
+        const score = dot * 12 - dist * 0.35;
+        if (score > bestScore) {
+          bestScore = score;
+          best = q;
+        }
+      }
+      if (best) {
+        best.ext = 0.0001;
+        best.retreating = false;
+        best.dwell = 0;
+        best.linger = 0;
+        best.announced = false;
+        best.seen = false;
+        this.peekerActive = best;
+      }
+    }
 
+    for (const p of this.peekers) {
+      if (p.ext <= 0.004) {
+        p.root.visible = false;
+        continue;
+      }
       const e = p.ext * p.ext * (3 - 2 * p.ext); // smoothstep
-      const o = -0.95 + e * 1.45; // tucked inside the corner -> leaning out past it
+      const o = -0.66 + e * (p.rPeak + 0.66); // tucked inside the corner -> leaning out past it
+      p.root.visible = true;
       p.root.position.set(
         p.x + p.nx * o,
-        p.y + Math.sin(elapsed * 1.6 + p.seed) * 0.035 * e,
+        p.y + Math.sin(elapsed * 1.5 + p.seed) * 0.022 * e,
         p.z + p.nz * o
       );
-      const visible = p.ext > 0.004;
-      p.root.visible = visible;
-      if (!visible) continue;
 
-      // Face the player, tilting its head down toward them and leaning on one side
+      // Face the player; once out, crane its head down toward them and lean on one side
       const yaw = Math.atan2(playerPos.x - p.root.position.x, playerPos.z - p.root.position.z);
-      p.root.rotation.y = yaw + Math.sin(elapsed * 0.7 + p.seed) * 0.06;
+      p.root.rotation.y = yaw + Math.sin(elapsed * 0.6 + p.seed) * 0.06;
+      const dist = Math.hypot(playerPos.x - p.root.position.x, playerPos.z - p.root.position.z);
       const tiltX = THREE.MathUtils.clamp(
-        Math.atan2(p.y - 1.56, Math.max(2.0, dist)) + Math.sin(elapsed * 0.9 + p.seed * 2.3) * 0.03,
-        -0.38, 0.38
+        Math.atan2(p.root.position.y + 0.02 - 1.56, Math.max(2.5, dist)) +
+          Math.sin(elapsed * 1.05 + p.seed * 2.3) * 0.025,
+        -0.3, 0.3
       );
-      p.tilt.rotation.x = tiltX;
-      p.tilt.rotation.z = p.side * (0.2 + 0.2 * e) + Math.sin(elapsed * 0.85 + p.seed) * 0.045;
-      p.tilt.position.x = Math.sin(elapsed * 0.6 + p.seed) * 0.025 * e;
+      p.tilt.rotation.x = tiltX * (0.35 + 0.65 * e);
+      p.tilt.rotation.z = p.side * (0.06 + 0.26 * e) + Math.sin(elapsed * 0.85 + p.seed) * 0.04 * e;
+      p.tilt.position.x = Math.sin(elapsed * 0.55 + p.seed) * 0.02 * e;
 
-      if (e > 0.6 && !p.notified) {
-        p.notified = true;
-        if (!this.peekerFirstSeen) {
-          this.peekerFirstSeen = true;
-          this.fire('peeker_first', p.root.position.clone());
-        } else if (elapsed - this.lastPeekerSound > 6.5) {
-          this.lastPeekerSound = elapsed;
-          this.fire('peeker', p.root.position.clone());
-        }
-      } else if (e < 0.15 && p.notified) {
-        p.notified = false;
+      if (e > 0.6 && !p.seen) {
+        p.seen = true;
+        this.peekerSightings++;
       }
 
       if (e > 0.4 && dist < p.noticeR) {
@@ -4617,9 +4722,14 @@ interface Peeker {
   nz: number;
   tx: number;
   tz: number;
+  rPeak: number;
   ext: number;
-  notified: boolean;
+  dwell: number;
+  linger: number;
+  announced: boolean;
   spent: boolean;
+  retreating: boolean;
+  seen: boolean;
   side: number;
   scale: number;
   seed: number;
