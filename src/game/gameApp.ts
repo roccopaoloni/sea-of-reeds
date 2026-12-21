@@ -2836,7 +2836,157 @@ export class GameApp {
   }
 
   private createVioletWorld(): VioletTestWorld {
+    const citySeen = new Set<string>();
+    const onCityEvent = (id: string, pos?: THREE.Vector3): void => {
+      if (this.activeArea !== 'violet' || this.spectating) return;
+      if (id === 'peeker') {
+        // Recurring (already throttled by the city): only a quiet swell so it never spams.
+        this.audio.playSubDrop(0.2, 0.9, pos);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.12);
+        return;
+      }
+      if (citySeen.has(id)) return;
+      citySeen.add(id);
+      switch (id) {
+        case 'peeker_first':
+          this.audio.playSubDrop(0.42, 1.3);
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.3, lowpassHz: 1700, maxDuration: 0.3 });
+          this.glitchLevel = Math.max(this.glitchLevel, 0.24);
+          this.ui.showToast('SOMETHING PALE LEANED AROUND THE CORNER — THEN IT WAS GONE', 4.4);
+          this.voice.line('violet_city_peeker', true);
+          break;
+        case 'midtown_enter':
+          this.audio.playSubDrop(0.46, 1.3);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.22);
+          this.ui.showToast('MIDTOWN · THE STREETS NARROW BETWEEN TALLER BUILDINGS', 4.2);
+          this.voice.line('violet_city_midtown', true);
+          break;
+        case 'core_enter':
+          this.audio.playSubDrop(0.54, 1.5);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.26);
+          this.ui.showToast('DOWNTOWN CORE · VESPER SQUARE', 4.2);
+          this.voice.line('violet_city_core', true);
+          break;
+        case 'home_interior':
+          this.audio.playSubDrop(0.38, 1.2);
+          this.horror.holdBreath(3.1);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.2);
+          this.ui.showToast('FAMILY HOME · THE ROOMS WERE NEVER FINISHED INSIDE', 4.2);
+          this.voice.line('violet_city_home2', true);
+          break;
+        case 'icecream_truck':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.4, rate: 1.7, maxDuration: 0.4 });
+          this.audio.playSubDrop(0.3, 1.1);
+          this.ui.showToast('FROSTEE TRUCK · THE BELL RINGS ON ITS OWN', 3.8);
+          this.voice.line('violet_city_icecream', true);
+          break;
+        case 'park_swing':
+          this.audio.playOneShot('sfx_creak', { volume: 0.42, rate: 1.35, maxDuration: 0.8 });
+          this.audio.playSubDrop(0.34, 1.1);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.18);
+          this.ui.showToast('THE SWING IS MOVING · THERE IS NO WIND', 3.8);
+          this.voice.line('violet_city_park', true);
+          break;
+        case 'cemetery':
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.28, lowpassHz: 1500, maxDuration: 0.3 });
+          this.audio.playSubDrop(0.36, 1.2);
+          this.ui.showToast('EVERY NAME ON THE STONES IS WORN CLEAN OFF', 4.0);
+          this.voice.line('violet_city_cemetery', true);
+          break;
+        case 'diner':
+          this.audio.playOneShot('sfx_switch', { volume: 0.34 });
+          this.audio.playSubDrop(0.3, 1.1);
+          this.ui.showToast('THE DINER · COFFEE STILL WARM, NO PRICES ON THE MENU', 4.0);
+          this.voice.line('violet_city_diner', true);
+          break;
+        case 'diner_menu':
+          this.audio.playOneShot('sfx_switch', { volume: 0.26, rate: 1.4 });
+          this.audio.playSubDrop(0.26, 1.0);
+          this.ui.showToast('THE MENU · ONE LINE AT THE TOP: WE ARE STILL OPEN', 4.0);
+          this.voice.line('violet_city_menu', true);
+          break;
+        case 'marquee':
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.26, lowpassHz: 1800, maxDuration: 0.28 });
+          this.audio.playSubDrop(0.32, 1.1);
+          this.ui.showToast('THE ORPHEUM · ONE PICTURE, HELD OVER TOO LONG', 4.0);
+          this.voice.line('violet_city_marquee', true);
+          break;
+        case 'cinema_lobby':
+          this.audio.playOneShot('sfx_creak', { volume: 0.36, rate: 0.9, maxDuration: 0.8 });
+          this.audio.playSubDrop(0.28, 1.0);
+          this.ui.showToast('CINEMA LOBBY · A MATINEE THAT NEVER STARTED', 3.8);
+          this.voice.line('violet_city_cinema', true);
+          break;
+        case 'tv_wall':
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.42, lowpassHz: 2100, maxDuration: 0.42 });
+          this.audio.playSubDrop(0.38, 1.2);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.3);
+          this.ui.showToast('EVERY TELEVISION IS SHOWING THE SAME EMPTY ROOM', 4.2);
+          this.voice.line('violet_city_tvwall', true);
+          break;
+        case 'laundromat':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.42, rate: 1.2, maxDuration: 0.4 });
+          this.audio.playSubDrop(0.3, 1.0);
+          this.ui.showToast('WASH-O-MAT · THE WASHERS RUN WITH NOTHING IN THEM', 3.8);
+          this.voice.line('violet_city_laundromat', true);
+          break;
+        case 'laundromat_change':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.38, rate: 1.75, maxDuration: 0.45 });
+          this.audio.playSubDrop(0.28, 1.0);
+          this.ui.showToast('THE CHANGE MACHINE PAYS OUT WARM, BLANK SLUGS', 4.0);
+          this.voice.line('violet_city_change', true);
+          break;
+        case 'statue':
+          this.audio.playSubDrop(0.5, 1.4);
+          this.audio.playOneShot('sfx_wire_twang', { volume: 0.22, rate: 0.6 });
+          this.glitchLevel = Math.max(this.glitchLevel, 0.26);
+          this.ui.showToast('THE STATUE HAS NO FACE', 3.8);
+          this.voice.line('violet_city_statue', true);
+          break;
+        case 'plaza_subway':
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.3, lowpassHz: 1500, maxDuration: 0.32 });
+          this.audio.playSubDrop(0.36, 1.2);
+          this.ui.showToast('VESPER SQUARE STATION · SEALED WITH BLANK CONCRETE', 4.0);
+          this.voice.line('violet_city_subway2', true);
+          break;
+        case 'mannequins':
+          this.audio.playSubDrop(0.56, 1.5);
+          this.audio.playOneShot('sfx_whisper', { volume: 0.4, rate: 0.85, maxDuration: 0.8 });
+          this.glitchLevel = Math.max(this.glitchLevel, 0.32);
+          this.ui.showToast('HALVORSEN\'S · THE MANNEQUINS ARE NOT WHERE THEY WERE', 4.2);
+          this.voice.line('violet_city_mannequins', true);
+          break;
+        case 'ticker':
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.3, lowpassHz: 1600, maxDuration: 0.3 });
+          this.audio.playSubDrop(0.3, 1.0);
+          this.ui.showToast('VESPER TICKER · ALL IS WELL · NO TRAINS TODAY', 4.0);
+          this.voice.line('violet_city_ticker', true);
+          break;
+        case 'mercer':
+          this.audio.playOneShot('sfx_creak', { volume: 0.44, rate: 0.74, maxDuration: 0.9 });
+          this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 0.82 });
+          this.audio.playSubDrop(0.34, 1.2);
+          this.ui.showToast('MERCER TRUST · THE BRASS DOORS DO NOT MOVE', 3.8);
+          this.voice.line('violet_city_mercer', true);
+          break;
+        case 'hotel_lobby':
+          this.audio.playSubDrop(0.42, 1.3);
+          this.audio.playOneShot('sfx_switch', { volume: 0.3, rate: 0.82 });
+          this.glitchLevel = Math.max(this.glitchLevel, 0.2);
+          this.ui.showToast('THE GRAND MERIDIAN · THE LOBBY LIGHTS ARE ON', 4.0);
+          this.voice.line('violet_city_hotel', true);
+          break;
+        case 'hotel_bell':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 1.65, maxDuration: 0.45 });
+          this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 1.9, maxDuration: 0.45 });
+          this.audio.playSubDrop(0.32, 1.1);
+          this.ui.showToast('THE DESK BELL RINGS · NOBODY IS BEHIND THE DESK', 4.0);
+          this.voice.line('violet_city_hotelbell', true);
+          break;
+      }
+    };
     return new VioletTestWorld({
+      onCityEvent,
       onWipeDirtyCar: () => {
         this.audio.playOneShot('sfx_cough', { volume: 0.72, rate: 0.96 });
         this.audio.playWetDrag(0.32, 0.75);

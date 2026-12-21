@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BoxCollider, makeBoxFromCenter } from './collision';
 import { Interactable } from './interactable';
 import { slab, speckle, surface, swatch } from './level';
+import { OuterDistrict, VioletOuterCity } from './violetOuterCity';
 
 export interface BlankCityCallbacks {
   onDiscoverBlankHouse: () => void;
@@ -14,6 +15,7 @@ export interface BlankCityCallbacks {
   onBlankWallKnock: (pos: THREE.Vector3) => void;
   onEnterXeaPlaza: () => void;
   onEnterDowntown?: () => void;
+  onCityEvent?: (id: string, pos?: THREE.Vector3) => void;
 }
 
 /**
@@ -50,7 +52,9 @@ export class VioletBlankCity {
   private noticeRead = false;
   private xeaPlazaReached = false;
   private downtownReached = false;
-  public district: 'residential' | 'downtown' | 'plaza' = 'residential';
+  public district: OuterDistrict | 'plaza' = 'residential';
+  /** New vast outer city south of the old arrival block (Z 84..274): residential -> midtown -> downtown. */
+  public outerCity!: VioletOuterCity;
   private shopFigure: THREE.Group | null = null;
   private lobbyFigure: THREE.Group | null = null;
 
@@ -152,17 +156,14 @@ export class VioletBlankCity {
       blankPropMat,
       blankShadowMat
     );
-    this.buildResidentialDistrict(
-      alleyAsphaltMat,
-      sidewalkMat,
-      darkTrimMat,
-      brassMat,
-      windowGlassMat,
-      blankWallMat,
-      blankFloorMat,
-      blankPropMat,
-      blankShadowMat
-    );
+    // Vast new outer city south of the arrival block: residential -> midtown -> downtown core.
+    // (Replaces the old single residential row; the arrival block above stays untouched.)
+    this.outerCity = new VioletOuterCity({
+      onCityEvent: (id, pos) => this.cb.onCityEvent?.(id, pos),
+    });
+    this.root.add(this.outerCity.root);
+    for (const c of this.outerCity.colliders) this.colliders.push(c);
+    for (const it of this.outerCity.interactables) this.interactables.push(it);
     this.buildWestFourthStreetAndBuildings(
       limestoneMat,
       brownstoneMat,
@@ -206,6 +207,8 @@ export class VioletBlankCity {
 
   /** Smooth ground height for the Outer City & X.E.A. Avenue (prevents floor clipping & supports subway stairs). */
   public getGroundHeight(x: number, z: number): number {
+    // New outer city (Z > 82.5): roads 0.0, sidewalks 0.06, enterable interiors 0.10, plaza subway stairwell slope.
+    if (z > 82.5) return this.outerCity.groundHeightAt(x, z);
     // East 4th St Subway Staircase descends smoothly from y=0.0 at X=46.4 down to y=-1.45 at X=51.8
     if (x > 46.2 && x < 54.5 && z > 51.6 && z < 56.4) {
       const t = THREE.MathUtils.clamp((x - 46.4) / 5.2, 0, 1);
@@ -228,243 +231,6 @@ export class VioletBlankCity {
       return 0.065;
     }
     return 0.0;
-  }
-
-  // -------------------------------------------------------------------------
-  // 1A. SOUTH RESIDENTIAL ROW (Z = +82 .. +145): detached 1950s houses,
-  //     hedges, streetlamps and one real enterable mid-century family home.
-  //     This is the mandatory first leg of the crossing.
-  // -------------------------------------------------------------------------
-  private buildResidentialDistrict(
-    _asphalt: THREE.Material,
-    sidewalk: THREE.Material,
-    trim: THREE.Material,
-    brass: THREE.Material,
-    glass: THREE.Material,
-    bWall: THREE.Material,
-    bFloor: THREE.Material,
-    bProp: THREE.Material,
-    bShadow: THREE.Material
-  ): void {
-    const g = this.root;
-    const road = new THREE.MeshStandardMaterial({ color: 0x26232e, roughness: 0.93, metalness: 0.04 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x342c35, roughness: 0.84 });
-    const windowDark = new THREE.MeshStandardMaterial({ color: 0x1d202b, roughness: 0.24, metalness: 0.22 });
-    const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x344436, roughness: 0.95 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x4a3225, roughness: 0.74 });
-    const warmPaper = new THREE.MeshStandardMaterial({ color: 0xb39d78, roughness: 0.9 });
-    const mintWall = new THREE.MeshStandardMaterial({ color: 0x708a7c, roughness: 0.93 });
-    const roseWall = new THREE.MeshStandardMaterial({ color: 0x82666d, roughness: 0.93 });
-    const tealProp = new THREE.MeshStandardMaterial({ color: 0x3e6468, roughness: 0.7 });
-    const mustardProp = new THREE.MeshStandardMaterial({ color: 0x9c7e43, roughness: 0.78 });
-    const siding = [
-      new THREE.MeshStandardMaterial({ color: 0x647568, roughness: 0.86 }), // sage clapboard
-      new THREE.MeshStandardMaterial({ color: 0x8a7a5f, roughness: 0.86 }), // faded butter
-      new THREE.MeshStandardMaterial({ color: 0x75565b, roughness: 0.86 }), // dusty rose brick
-      new THREE.MeshStandardMaterial({ color: 0x586670, roughness: 0.86 }), // slate blue
-    ];
-
-    // Continue Vesper Avenue south from the old Z=82 road edge through the new residential row
-    g.add(slab(road, 0, -0.12, 113.9, 16.4, 0.24, 64.2, 2));
-    for (const sx of [-12.3, 12.3]) {
-      g.add(slab(sidewalk, sx, -0.07, 113.9, 8.2, 0.26, 64.2, 2));
-    }
-    // Faded lane dashes down the residential street
-    for (let lz = 87; lz < 143; lz += 7.5) {
-      g.add(slab(warmPaper, 0, 0.012, lz, 0.14, 0.02, 2.2, 1));
-    }
-
-    // Close the far south end with a fog-bound boundary wall & colliders
-    g.add(slab(trim, 0, 1.35, 146.0, 36.0, 2.7, 1.0, 2));
-    this.colliders.push(
-      makeBoxFromCenter(-32.2, 2.5, 114, 0.9, 6, 66),
-      makeBoxFromCenter(32.2, 2.5, 114, 0.9, 6, 66),
-      makeBoxFromCenter(0, 2.5, 146.2, 48, 6, 1.2)
-    );
-
-    // Hedges seal the gaps between houses (and the seam behind the old arrival block)
-    const hedgeSpans: Array<[number, number]> = [
-      [75.2, 84.8],
-      [96.2, 99.3],
-      [110.7, 113.8],
-      [125.2, 128.3],
-      [139.7, 145.2],
-    ];
-    for (const sgn of [-1, 1]) {
-      for (const [z0, z1] of hedgeSpans) {
-        const len = z1 - z0;
-        const mid = (z0 + z1) * 0.5;
-        g.add(slab(hedgeMat, sgn * 16.8, 0.9, mid, 0.75, 1.8, len, 2));
-        this.colliders.push(makeBoxFromCenter(sgn * 16.8, 1.5, mid, 1.05, 3.0, len + 0.2));
-      }
-    }
-
-    const houseCenters = [90.5, 105.0, 119.5, 134.0];
-    const baseH = 5.8;
-
-    for (const sgn of [-1, 1]) {
-      for (let hi = 0; hi < houseCenters.length; hi++) {
-        const hz = houseCenters[hi];
-        const hx = sgn * 23.5;
-        const sMat = siding[(hi + (sgn > 0 ? 1 : 0)) % siding.length];
-        const enterable = sgn < 0 && hi === 1;
-
-        if (!enterable) {
-          // Solid clapboard house body
-          g.add(slab(sMat, hx, baseH * 0.5, hz, 13.95, baseH, 11.15, 2));
-          // Gabled/hip roof cap
-          const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 8.4, 2.6, 4), roofMat);
-          roof.rotation.y = Math.PI / 4;
-          roof.scale.set(1.18, 1.0, 0.96);
-          roof.position.set(hx, baseH + 1.25, hz);
-          g.add(roof);
-          this.colliders.push(makeBoxFromCenter(hx, 2.7, hz, 14.3, 5.6, 11.5));
-
-          // Facade windows + trim on the avenue-facing side
-          const faceX = sgn * 16.49;
-          for (const wz of [hz - 2.9, hz + 2.9]) {
-            for (const wy of [1.75, 4.05]) {
-              g.add(slab(windowDark, faceX, wy, wz, 0.10, 1.15, 1.85, 1));
-              g.add(slab(trim, sgn * 16.42, wy + 0.63, wz, 0.14, 0.12, 2.08, 1));
-              g.add(slab(trim, sgn * 16.42, wy - 0.63, wz, 0.14, 0.12, 2.08, 1));
-            }
-          }
-          // Front door, stoop, canopy and dim porch lamp
-          g.add(slab(woodMat, sgn * 16.47, 1.25, hz, 0.12, 2.35, 1.08, 1));
-          g.add(slab(brass, sgn * 16.38, 1.22, hz + 0.34, 0.06, 0.10, 0.10, 1));
-          g.add(slab(warmPaper, sgn * 15.5, 0.14, hz, 1.75, 0.26, 2.75, 1));
-          g.add(slab(trim, sgn * 15.55, 2.66, hz, 1.9, 0.13, 2.75, 1));
-          const porch = new THREE.PointLight(0xffc68c, 1.15, 7.5, 1.6);
-          porch.position.set(sgn * 15.1, 2.42, hz);
-          g.add(porch);
-        } else {
-          // === ENTERABLE FAMILY HOME (West side, Z 99.4..110.6): REAL COLORED 1950s ROOMS ===
-          const openHalf = 4.75;
-          const doorHalf = 0.86;
-          // Floor + shell
-          g.add(slab(woodMat, hx, -0.015, hz, 13.95, 0.16, 11.15, 2));
-          g.add(slab(sMat, -30.5, baseH * 0.5, hz, 0.34, baseH, 11.2, 2));
-          g.add(slab(sMat, hx, baseH * 0.5, hz - 5.6, 13.95, baseH, 0.34, 2));
-          g.add(slab(sMat, hx, baseH * 0.5, hz + 5.6, 13.95, baseH, 0.34, 2));
-          g.add(slab(sMat, -16.52, baseH * 0.5, hz - (doorHalf + openHalf * 0.5), 0.32, baseH, openHalf, 2));
-          g.add(slab(sMat, -16.52, baseH * 0.5, hz + (doorHalf + openHalf * 0.5), 0.32, baseH, openHalf, 2));
-          g.add(slab(sMat, -16.52, 4.15, hz, 0.32, 3.3, doorHalf * 2.0, 2));
-          const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 8.4, 2.6, 4), roofMat);
-          roof.rotation.y = Math.PI / 4;
-          roof.scale.set(1.18, 1.0, 0.96);
-          roof.position.set(hx, baseH + 1.25, hz);
-          g.add(roof);
-
-          // Interior colored walls (sage + dusty-rose wallpaper feature), ceiling and warm dim lamps
-          g.add(slab(mintWall, -30.29, 1.55, hz, 0.06, 3.05, 10.75, 2));
-          g.add(slab(roseWall, -30.23, 1.42, hz + 1.4, 0.04, 2.8, 3.6, 2));
-          g.add(slab(mintWall, hx, 1.55, hz - 5.42, 13.45, 3.05, 0.06, 2));
-          g.add(slab(mintWall, hx, 1.55, hz + 5.42, 13.45, 3.05, 0.06, 2));
-          g.add(slab(warmPaper, hx, 3.08, hz, 13.7, 0.12, 10.9, 1));
-          const homeL1 = new THREE.PointLight(0xffd7a2, 2.2, 10, 1.45);
-          homeL1.position.set(-21.0, 2.55, 102.0);
-          const homeL2 = new THREE.PointLight(0xffc78e, 1.7, 8.5, 1.5);
-          homeL2.position.set(-26.0, 2.3, 108.0);
-          g.add(homeL1, homeL2);
-
-          // Ajar wooden front door + brass handle
-          const fdoor = slab(woodMat, -16.16, 1.25, hz + 0.74, 0.10, 2.45, 1.05, 1);
-          fdoor.rotation.y = -0.92;
-          g.add(fdoor);
-          g.add(slab(brass, -15.62, 1.22, hz + 0.72, 0.08, 0.10, 0.10, 1));
-          g.add(slab(warmPaper, -15.5, 0.14, hz, 1.75, 0.26, 2.75, 1));
-          g.add(slab(trim, -15.55, 2.68, hz, 1.9, 0.13, 2.75, 1));
-          const homePorch = new THREE.PointLight(0xffc68c, 1.35, 8, 1.55);
-          homePorch.position.set(-14.9, 2.4, hz);
-          g.add(homePorch);
-          // Upper-storey + lower front windows of the family home
-          for (const wz of [hz - 2.9, hz + 2.9]) {
-            g.add(slab(windowDark, -16.36, 4.05, wz, 0.10, 1.15, 1.85, 1));
-            g.add(slab(trim, -16.30, 4.68, wz, 0.14, 0.12, 2.08, 1));
-          }
-          for (const wz of [hz - 3.35, hz + 3.35]) {
-            g.add(slab(windowDark, -16.36, 1.75, wz, 0.10, 1.15, 1.55, 1));
-            g.add(slab(trim, -16.30, 2.38, wz, 0.14, 0.12, 1.78, 1));
-          }
-          g.add(slab(trim, -16.30, 2.72, hz, 0.14, 0.14, 2.1, 1));
-
-          // Retro kitchen along the back (west) wall, north half
-          g.add(slab(warmPaper, -29.8, 0.48, 101.0, 0.72, 0.94, 3.25, 2));
-          g.add(slab(mustardProp, -29.74, 0.98, 101.0, 0.82, 0.08, 3.35, 1));
-          g.add(slab(bShadow, -29.40, 1.16, 100.6, 0.08, 0.14, 1.0, 1)); // sink basin strip
-          g.add(slab(trim, -29.40, 1.36, 101.1, 0.08, 0.20, 0.36, 1)); // faucet
-          g.add(slab(tealProp, -29.78, 1.12, 102.9, 0.82, 1.92, 0.86, 2)); // vintage teal refrigerator
-          g.add(slab(brass, -29.35, 1.30, 103.24, 0.06, 0.34, 0.06, 1));
-          g.add(slab(woodMat, -21.4, 0.78, 101.15, 1.85, 0.08, 1.05, 1)); // kitchen table
-          for (const [tx, tz] of [[-22.1, 100.35], [-20.7, 100.35], [-22.1, 101.95], [-20.7, 101.95]]) {
-            g.add(slab(woodMat, tx, 0.32, tz, 0.42, 0.62, 0.42, 1));
-            g.add(slab(mustardProp, tx, 0.70, tz + (tz < 101.15 ? -0.18 : 0.18), 0.42, 0.5, 0.07, 1));
-          }
-          const kitchenPendant = new THREE.PointLight(0xffd69a, 1.3, 7, 1.6);
-          kitchenPendant.position.set(-21.4, 2.35, 101.15);
-          g.add(kitchenPendant);
-
-          // Living room: dusty-rose rug, teal couch, walnut coffee table, dead TV console
-          g.add(slab(roseWall, -23.8, 0.085, 107.6, 3.4, 0.03, 2.5, 1));
-          g.add(slab(tealProp, -24.0, 0.42, 109.65, 2.65, 0.52, 0.88, 2));
-          g.add(slab(tealProp, -24.0, 0.79, 109.99, 2.65, 0.52, 0.20, 2));
-          g.add(slab(mustardProp, -25.0, 0.64, 109.55, 0.42, 0.34, 0.42, 1)); // throw cushion
-          g.add(slab(woodMat, -24.0, 0.40, 107.55, 1.55, 0.08, 0.75, 1));
-          for (const [lx, lz] of [[-24.65, 107.25], [-23.35, 107.25], [-24.65, 107.85], [-23.35, 107.85]]) {
-            g.add(slab(bShadow, lx, 0.20, lz, 0.06, 0.34, 0.06, 1));
-          }
-          g.add(slab(tealProp, -23.75, 0.50, 107.5, 0.34, 0.12, 0.5, 1)); // magazine
-          g.add(slab(woodMat, -29.9, 0.42, 107.5, 0.55, 0.74, 1.7, 2)); // TV console
-          g.add(slab(bShadow, -29.85, 1.12, 107.5, 0.55, 0.86, 1.32, 2)); // dead CRT TV
-          g.add(slab(windowDark, -29.56, 1.14, 107.5, 0.06, 0.64, 1.04, 1));
-          // Floor lamp beside couch
-          g.add(slab(trim, -28.7, 0.72, 109.25, 0.08, 1.44, 0.08, 1));
-          g.add(slab(warmPaper, -28.7, 1.54, 109.25, 0.46, 0.36, 0.46, 1));
-
-          // House colliders (door gap stays open at Z 104.15..105.85 on X=-16.5)
-          this.colliders.push(
-            makeBoxFromCenter(-30.5, 2.5, hz, 0.58, 5, 11.4),
-            makeBoxFromCenter(hx, 2.5, hz - 5.6, 14.2, 5, 0.58),
-            makeBoxFromCenter(hx, 2.5, hz + 5.6, 14.2, 5, 0.58),
-            makeBoxFromCenter(-16.52, 2.5, hz - (doorHalf + openHalf * 0.5), 0.58, 5, openHalf),
-            makeBoxFromCenter(-16.52, 2.5, hz + (doorHalf + openHalf * 0.5), 0.58, 5, openHalf),
-            makeBoxFromCenter(-29.8, 1.0, 101.0, 0.92, 2.0, 3.45),
-            makeBoxFromCenter(-29.78, 1.2, 102.9, 0.95, 2.2, 0.98),
-            makeBoxFromCenter(-24.0, 0.62, 109.65, 2.8, 1.25, 1.0),
-            makeBoxFromCenter(-24.0, 0.42, 107.55, 1.65, 0.8, 0.85),
-            makeBoxFromCenter(-21.4, 0.55, 101.15, 1.95, 1.05, 1.25)
-          );
-        }
-      }
-    }
-
-    // Streetlamps, trees and a few mailboxes along the residential row
-    for (const [lx, lz] of [[-9.2, 92.0], [9.2, 108.5], [-9.2, 124.0], [9.2, 140.0]]) {
-      g.add(slab(trim, lx, 2.85, lz, 0.14, 5.7, 0.14, 1));
-      const armDir = lx < 0 ? 1 : -1;
-      g.add(slab(trim, lx + armDir * 0.65, 5.55, lz, 1.5, 0.12, 0.12, 1));
-      g.add(slab(warmPaper, lx + armDir * 1.2, 5.43, lz, 0.42, 0.12, 0.28, 1));
-      const sl = new THREE.PointLight(0xffc98c, 2.0, 16, 1.5);
-      sl.position.set(lx + armDir * 1.2, 5.2, lz);
-      g.add(sl);
-    }
-    for (const sgn of [-1, 1]) {
-      for (const tz of [97.75, 112.25, 126.75, 142.45]) {
-        const tx = sgn * 15.0;
-        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 4.2, 8), woodMat);
-        trunk.position.set(tx, 2.1, tz);
-        const crown = new THREE.Mesh(new THREE.SphereGeometry(1.65, 9, 7), hedgeMat);
-        crown.scale.set(0.9, 1.15, 0.95);
-        crown.position.set(tx, 4.9, tz);
-        g.add(trunk, crown);
-      }
-      for (const mz of [88.2, 106.0, 121.0, 136.0]) {
-        g.add(slab(bShadow, sgn * 13.9, 0.92, mz, 0.22, 0.26, 0.42, 1));
-        g.add(slab(trim, sgn * 13.9, 0.39, mz, 0.09, 1.0, 0.09, 1));
-      }
-      // Scattered bench / stoop clutter uses already-varied interior colors, never chalk white.
-      g.add(slab(trim, sgn * 14.6, 0.24, 116.2, 0.8, 0.36, 2.2, 1));
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1247,8 +1013,8 @@ export class VioletBlankCity {
   }
 
   public update(
-    _dt: number,
-    _elapsed: number,
+    dt: number,
+    elapsed: number,
     playerPos: THREE.Vector3,
     camera: THREE.Camera,
     opts: { active: boolean; climaxActive: boolean; escortDeployed: boolean }
@@ -1303,16 +1069,23 @@ export class VioletBlankCity {
       extraDread = Math.max(extraDread, 0.36);
     }
 
-    // 4. Mandatory district progression: Residential (Z >= 49) -> Downtown (Z 18..49) -> X.E.A. Plaza (Z < 18)
+    // 4b. Vast outer city (residential -> midtown -> downtown): animated props, enterables, peekers, city events
+    const outerDread = this.outerCity.update(dt, elapsed, playerPos, camera);
+    if (outerDread > extraDread) extraDread = outerDread;
+
+    // 5. Mandatory district progression: Residential (Z >= 49) -> Downtown (Z 18..49) -> X.E.A. Plaza (Z < 18)
     if (!this.downtownReached && playerPos.z < 49.0 && playerPos.z > 17.0 && Math.abs(playerPos.x) < 16.4) {
       this.downtownReached = true;
       this.cb.onEnterDowntown?.();
     }
-    this.district = playerPos.z < 18.0 && Math.abs(playerPos.x) < 16.4
-      ? 'plaza'
-      : playerPos.z < 49.0
-        ? 'downtown'
-        : 'residential';
+    this.district =
+      playerPos.z >= 186.0
+        ? 'residential'
+        : playerPos.z >= 138.0
+          ? 'midtown'
+          : playerPos.z < 18.0 && Math.abs(playerPos.x) < 16.4
+            ? 'plaza'
+            : 'downtown';
 
     // 5. Notify once player emerges from under the raised expressway into X.E.A. Plaza with the 4 streamlined cars!
     if (!this.xeaPlazaReached && !opts.climaxActive && playerPos.z < 18.0 && Math.abs(playerPos.x) < 16.0) {

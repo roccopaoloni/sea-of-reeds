@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import './engine/ps1Materials';
 import './style.css';
 import { GameApp } from './game/gameApp';
@@ -10,6 +11,9 @@ if (!viewport || !uiRoot) {
 }
 
 const app = new GameApp(viewport, uiRoot);
+if (import.meta.env.DEV) {
+  (window as unknown as { __app?: GameApp }).__app = app;
+}
 app.init().catch((err) => {
   console.error('Fatal init error:', err);
   uiRoot.innerHTML = `

@@ -24,8 +24,8 @@ import { animateGiantCrawl, animateGiantExpresswayClimax } from './giantAnimator
 
 export type VioletZone = 'street' | 'lobby' | 'floor114' | 'floor74';
 
-export const VIOLET_SPAWN_POS = new THREE.Vector3(0, 0, 135.0);
-export const VIOLET_RIFT_POS = new THREE.Vector3(0, 1.38, 140.2);
+export const VIOLET_SPAWN_POS = new THREE.Vector3(0, 0, 264.0);
+export const VIOLET_RIFT_POS = new THREE.Vector3(0, 1.38, 269.2);
 export const VIOLET_LOBBY_Y = 0.16;
 export const VIOLET_F114_Y = 82.0;
 export const VIOLET_F74_Y = 40.0;
@@ -76,6 +76,7 @@ export interface VioletTestCallbacks {
   onInspectRouteMap?: () => void;
   onEnterXeaPlaza?: () => void;
   onEnterDowntown?: () => void;
+  onCityEvent?: (id: string, pos?: THREE.Vector3) => void;
   onBlankWallKnock?: (pos: THREE.Vector3) => void;
   onClimaxGuardMauled?: (guardNum: 1 | 2 | 3 | 4, pos: THREE.Vector3) => void;
   onClimaxSlamImpact?: (pos: THREE.Vector3, nearPlayer: boolean) => void;
@@ -391,6 +392,7 @@ export class VioletTestWorld {
       onBlankWallKnock: (p) => this.cb.onBlankWallKnock?.(p),
       onEnterXeaPlaza: () => this.cb.onEnterXeaPlaza?.(),
       onEnterDowntown: () => this.cb.onEnterDowntown?.(),
+      onCityEvent: (id, pos) => this.cb.onCityEvent?.(id, pos),
     });
     this.streetRoot.add(this.blankCity.root);
 
@@ -893,9 +895,16 @@ export class VioletTestWorld {
     this.scene.add(this.entryRiftBeacon);
 
     // Physical steel tether cable trailing cleanly along the full Vesper Avenue route from the Mirror Rift
-    // behind the residential row (Z=140.2), through downtown and the underpass, to the clean car.
+    // behind the residential district (Z=269.2), through residential, midtown, downtown and the underpass,
+    // to the clean car.
     const cableCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0.0, 0.85, VIOLET_RIFT_POS.z),
+      new THREE.Vector3(0.4, 0.04, 252.0),
+      new THREE.Vector3(-0.3, 0.04, 232.0),
+      new THREE.Vector3(0.35, 0.04, 210.0),
+      new THREE.Vector3(-0.45, 0.04, 188.0),
+      new THREE.Vector3(0.3, 0.04, 164.0),
+      new THREE.Vector3(-0.35, 0.04, 140.0),
       new THREE.Vector3(0.4, 0.04, 122.0),
       new THREE.Vector3(-0.3, 0.04, 98.0),
       new THREE.Vector3(0.35, 0.04, 78.0),
@@ -906,7 +915,7 @@ export class VioletTestWorld {
       new THREE.Vector3(3.4, 0.04, -3.9),
     ]);
     this.tetherCableMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(cableCurve, 44, 0.024, 6, false),
+      new THREE.TubeGeometry(cableCurve, 110, 0.024, 6, false),
       new THREE.MeshStandardMaterial({ color: 0x3b3d42, roughness: 0.55, metalness: 0.65 })
     );
     this.scene.add(this.tetherCableMesh);
@@ -1152,6 +1161,22 @@ export class VioletTestWorld {
       // 1. Street + Cars + Wireless Receiver + Skyscrapers + Expressways
       enhanceWetBrown(street);
       this.streetRoot.add(street);
+
+      // Hide the GLB's old "South" skyline/shatter band: it overlapped the short residential row that the
+      // new huge outer city (Z 84..274) replaces, and would sit in the middle of the new blocks.
+      street.traverse((o) => {
+        const n = o.name;
+        if (
+          n.startsWith('V_Skyline_South_') ||
+          n.startsWith('V_SkylinePent_South_') ||
+          n.startsWith('V_ShatteredBand_South_') ||
+          n.startsWith('V_ShatOoze_South_') ||
+          n.startsWith('V_ShatMull_South_') ||
+          n.startsWith('V_BrownGrowth_South_')
+        ) {
+          o.visible = false;
+        }
+      });
 
       const receiverMeshes: THREE.Object3D[] = [];
       street.traverse((o) => {
@@ -2640,6 +2665,7 @@ export class VioletTestWorld {
       }
       if (!this.wirelessActive) {
         if (this.blankCity.district === 'residential') return 'FOLLOW VESPER AVE NORTH THROUGH THE HOUSES';
+        if (this.blankCity.district === 'midtown') return 'KEEP NORTH THROUGH MIDTOWN';
         if (!this.blankCity.hasReachedXeaPlaza) return 'KEEP NORTH THROUGH DOWNTOWN TO THE TOWER';
         return this.dirtyCarWiped ? 'ONE OF THEM IS CLEAN' : 'CHECK THE FOUR CARS';
       }
@@ -3434,8 +3460,10 @@ export class VioletTestWorld {
         return;
       }
 
-      // Only hard-catch players who literally stand still refusing to run for > 46 seconds
-      if (!isSpectating && zone === 'street' && this.southUncleanLungeTimer > 46.0 && distToRift > 4.0) {
+      // Only hard-catch players who literally stand still refusing to run for too long.
+      // The escape run is now far longer (old plaza -> rift at Z=269.2), so the stall budget scales with distance.
+      const climaxStallTimeout = Math.max(46.0, (VIOLET_RIFT_POS.z + 30.0) / 4.2 + 14.0);
+      if (!isSpectating && zone === 'street' && this.southUncleanLungeTimer > climaxStallTimeout && distToRift > 4.0) {
         this.climaxKilledPlayer = true;
         this.cb.onUncleanCaughtPlayer();
       }
