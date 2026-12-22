@@ -1,8 +1,19 @@
 import { DOCUMENTS, GameDocument } from '../content/documents';
 import { DISC_COLORS, DiscColor, MAX_LOBBY_PLAYERS, getRequiredCanonColor } from '../content/intake';
-import { GameSettings, ResolutionPreset, VoiceMode, settingsManager } from '../engine/settings';
+import { GameSettings, ResolutionPreset, TouchControlsMode, VoiceMode, settingsManager } from '../engine/settings';
 import { LobbySnapshot } from '../net/protocol';
 import { MicState } from '../net/voiceAudio';
+
+const TOUCH_KEY_LABELS: Record<string, string> = {
+  E: 'USE',
+  R: 'GUN',
+  F: 'LAMP',
+  SPACE: 'JUMP',
+  SHIFT: 'RUN',
+  C: 'CROUCH',
+  LMB: 'FIRE',
+  RMB: 'AIM',
+};
 
 export type ScreenMode =
   | 'title'
@@ -113,6 +124,9 @@ export class UIManager {
   private lastMpLobbyHtml = '';
   private lastMpVoiceHtml = '';
   private lastInHub = false;
+
+  private touchMode = false;
+  private promptLabel: string | null = null;
 
   private modalClose: (() => void) | null = null;
   private modalTimers: number[] = [];
@@ -242,11 +256,40 @@ export class UIManager {
   }
 
   public setPointerLockVisible(visible: boolean): void {
-    const show = visible && this.mode === 'playing';
+    const show = visible && this.mode === 'playing' && !this.touchMode;
     this.lockBannerEl.classList.toggle('hidden', !show);
   }
 
+  /** Switch HUD text hints between keyboard/mouse and on-screen touch controls. */
+  public setTouchMode(on: boolean): void {
+    if (this.touchMode === on) return;
+    this.touchMode = on;
+    this.lastPrompt = '__init__';
+    this.setPrompt(this.promptLabel);
+    this.lastObj = '__init__';
+    this.lastKitKey = '';
+    this.lastAmmoKey = '';
+    this.lastMpVoiceHtml = '';
+    if (on) this.lockBannerEl.classList.add('hidden');
+  }
+
+  /** Rewrite keyboard keycap hints (e.g. "[SPACE]") to on-screen button names on touch devices. */
+  private touchify(text: string): string {
+    if (!this.touchMode) return text;
+    return text.replace(/\[(SPACE|SHIFT|LMB|RMB|ESC|E|F|R|C|V|M)\]/g, (whole, key: string) => TOUCH_KEY_LABELS[key] ?? whole);
+  }
+
+  public isPromptActive(): boolean {
+    return this.promptLabel !== null;
+  }
+
+  /** Desktop-only and touch-only labels rendered side by side; CSS reveals the right one. */
+  private hint(desktop: string, touch: string): string {
+    return `<span class="touch-desktop">${desktop}</span><span class="touch-mobile">${touch}</span>`;
+  }
+
   public setPrompt(label: string | null): void {
+    this.promptLabel = label;
     if (label === this.lastPrompt) return;
     this.lastPrompt = label;
     if (!label) {
@@ -260,7 +303,9 @@ export class UIManager {
     if (m) {
       const key = m[1] || m[2];
       const text = m[3];
-      this.promptEl.innerHTML = `<kbd>${this.esc(key.toUpperCase())}</kbd><span>${this.esc(text)}</span>`;
+      const upper = key.toUpperCase();
+      const shown = this.touchMode ? (TOUCH_KEY_LABELS[upper] ?? upper) : upper;
+      this.promptEl.innerHTML = `<kbd>${this.esc(shown)}</kbd><span>${this.esc(text)}</span>`;
     } else {
       this.promptEl.innerHTML = `<span>${this.esc(label)}</span>`;
     }
@@ -320,18 +365,19 @@ export class UIManager {
   }
 
   public setObjectiveHint(text: string | null): void {
-    if (text === this.lastObj) return;
-    this.lastObj = text;
-    if (!text) {
+    const shown = text ? this.touchify(text) : null;
+    if (shown === this.lastObj) return;
+    this.lastObj = shown;
+    if (!shown) {
       this.objectiveEl.classList.add('hidden');
       return;
     }
-    this.objectiveEl.textContent = text;
+    this.objectiveEl.textContent = shown;
     this.objectiveEl.classList.remove('hidden');
   }
 
   public showToast(text: string, durationSec = 3.2): void {
-    this.toastEl.textContent = text;
+    this.toastEl.textContent = this.touchify(text);
     this.toastEl.classList.remove('hidden');
     this.toastTimer = durationSec;
   }
@@ -414,6 +460,9 @@ export class UIManager {
     } else {
       micLabel = voiceMode === 'ptt' ? 'HOLD [V] · [M] MUTE' : 'MIC READY [M]';
     }
+    if (this.touchMode) {
+      micLabel = micLabel.replace(/\s*\[[VM]\]/g, '').replace('HOLD · MUTE', 'HOLD MIC');
+    }
 
     const speakersText =
       speakingPeers.length > 0
@@ -437,27 +486,34 @@ export class UIManager {
       }
       return;
     }
-    const key = `${kit.lanternOn ? 1 : 0}|${kit.pistolDrawn ? 1 : 0}|${kit.ammo}|${kit.maxAmmo}|${kit.strange ? 1 : 0}|${kit.film}|${kit.discColor ?? ''}|${kit.inHub ? 1 : 0}`;
+    const tk = this.touchMode ? 1 : 0;
+    const key = `${kit.lanternOn ? 1 : 0}|${kit.pistolDrawn ? 1 : 0}|${kit.ammo}|${kit.maxAmmo}|${kit.strange ? 1 : 0}|${kit.film}|${kit.discColor ?? ''}|${kit.inHub ? 1 : 0}|${tk}`;
     if (key === this.lastKitKey) return;
     this.lastKitKey = key;
 
     const discHtml = kit.discColor
       ? `<span class="kit-chip disc"><i class="kit-disc-dot" style="background:${DISC_COLORS[kit.discColor].css}"></i>093</span>`
       : '';
-    const lampHtml = `<span class="kit-chip ${kit.lanternOn ? 'on' : ''}"><kbd>F</kbd>LAMP</span>`;
+    const lampHtml = this.touchMode
+      ? `<span class="kit-chip ${kit.lanternOn ? 'on' : ''}">LAMP</span>`
+      : `<span class="kit-chip ${kit.lanternOn ? 'on' : ''}"><kbd>F</kbd>LAMP</span>`;
     const filmHtml = kit.inHub
       ? ''
-      : `<span class="kit-chip ${kit.film > 0 ? '' : 'empty'}"><kbd>RMB</kbd>FILM ${kit.film}</span>`;
+      : this.touchMode
+        ? `<span class="kit-chip ${kit.film > 0 ? '' : 'empty'}">FILM ${kit.film}</span>`
+        : `<span class="kit-chip ${kit.film > 0 ? '' : 'empty'}"><kbd>RMB</kbd>FILM ${kit.film}</span>`;
     const gunHtml = kit.inHub
       ? ''
-      : `<span class="kit-chip ${kit.pistolDrawn ? 'on' : ''} ${kit.ammo === 0 ? 'empty' : ''}"><kbd>R</kbd>${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`;
+      : this.touchMode
+        ? `<span class="kit-chip ${kit.pistolDrawn ? 'on' : ''} ${kit.ammo === 0 ? 'empty' : ''}">${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`
+        : `<span class="kit-chip ${kit.pistolDrawn ? 'on' : ''} ${kit.ammo === 0 ? 'empty' : ''}"><kbd>R</kbd>${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`;
 
     this.kitEl.innerHTML = `${discHtml}${lampHtml}${filmHtml}${gunHtml}`;
     this.kitEl.classList.remove('hidden');
   }
 
   public setAmmoDisplay(visible: boolean, rounds: number, maxRounds = 5, strange = false): void {
-    const key = visible ? `1|${rounds}|${maxRounds}|${strange ? 1 : 0}` : '0';
+    const key = visible ? `1|${rounds}|${maxRounds}|${strange ? 1 : 0}|${this.touchMode ? 1 : 0}` : '0';
     if (key === this.lastAmmoKey) return;
     this.lastAmmoKey = key;
     if (!visible) {
@@ -468,7 +524,13 @@ export class UIManager {
     for (let i = 0; i < maxRounds; i++) {
       pips += `<span class="ammo-pip ${strange ? 'rail' : ''} ${i < rounds ? 'loaded' : 'spent'}"></span>`;
     }
-    const label = strange ? 'RECOVERED RAIL · LMB' : '.38 SERVICE · LMB';
+    const label = strange
+      ? this.touchMode
+        ? 'RECOVERED RAIL · FIRE'
+        : 'RECOVERED RAIL · LMB'
+      : this.touchMode
+        ? '.38 SERVICE · FIRE'
+        : '.38 SERVICE · LMB';
     this.ammoEl.innerHTML = `<span class="ammo-lbl">${label}</span><div class="ammo-pips">${pips}</div>`;
     this.ammoEl.classList.remove('hidden');
   }
@@ -539,7 +601,8 @@ export class UIManager {
           ${p.endings.length ? `<div class="ends">${ends}</div>` : ''}
         </div>
         <div class="title-foot">
-          WASD MOVE · SHIFT SPRINT · C CROUCH · E INTERACT · F LANTERN · R/1 REVOLVER · LMB FIRE/EXPOSE · HOLD RMB CAMERA · ESC PAUSE<br>
+          <span class="touch-desktop">WASD MOVE · SHIFT SPRINT · C CROUCH · E INTERACT · F LANTERN · R/1 REVOLVER · LMB FIRE/EXPOSE · HOLD RMB CAMERA · ESC PAUSE</span>
+          <span class="touch-mobile">LEFT THUMB MOVE · RIGHT THUMB LOOK · USE / JUMP / RUN / CROUCH · FIRE / AIM · LAMP / GUN · PAUSE</span><br>
           HEADPHONES RECOMMENDED. LISTEN FOR THE CARRIER TONE.
         </div>
       </div>
@@ -582,7 +645,7 @@ export class UIManager {
             <ul>${files.map((f, i) => `<li><button data-i="${i}">${this.esc(f.name)}</button></li>`).join('')}</ul>
             <pre></pre>
           </div>
-          <button class="crt-exit" id="crt-exit">STEP AWAY [E]</button>
+          <button class="crt-exit" id="crt-exit">${this.hint('STEP AWAY [E]', 'STEP AWAY')}</button>
         </div>
       </div>
     `;
@@ -716,11 +779,11 @@ export class UIManager {
           </div>
 
           <div class="lobby-note">
-            Two to five subjects. Hold <strong>V</strong> to talk: nearby it is your voice, far off it bleeds through the tether radio. <strong>M</strong> mutes. Count heads now and then.
+            Two to five subjects. ${this.hint('Hold <strong>V</strong> to talk', 'Hold <strong>MIC</strong> to talk')}: nearby it is your voice, far off it bleeds through the tether radio. ${this.hint('<strong>M</strong> mutes.', 'Mute from Settings.')} Count heads now and then.
           </div>
 
           <div class="modal-actions">
-            <button class="btn" id="mp-back">BACK [ESC]</button>
+            <button class="btn" id="mp-back">${this.hint('BACK [ESC]', 'BACK')}</button>
           </div>
         </div>
       </div>
@@ -830,7 +893,7 @@ export class UIManager {
           <div class="modal-title">${lobby ? 'FEED LIVE · MENU' : 'TAPE PAUSED'}</div>
           ${rosterHtml}
           <div style="display:flex; flex-direction:column; gap:10px;">
-            <button class="btn primary" id="p-resume">RESUME [ESC]</button>
+            <button class="btn primary" id="p-resume">${this.hint('RESUME [ESC]', 'RESUME')}</button>
             <button class="btn" id="p-settings">SETTINGS</button>
             ${showHubBtn ? `<button class="btn" id="p-hub">BACK TO THE ANNEX</button>` : ''}
             ${lobby ? `<button class="btn" id="p-leave">LEAVE LOBBY</button>` : `<button class="btn" id="p-title">TITLE SCREEN</button>`}
@@ -923,11 +986,19 @@ export class UIManager {
               <input type="range" id="s-fov" min="50" max="95" step="1" value="${s.fov}">
             </div>
             <div class="setting-row">
-              <label>Mouse Sensitivity <span id="v-sens">${s.mouseSensitivity.toFixed(2)}</span></label>
+              <label>Look Sensitivity <span id="v-sens">${s.mouseSensitivity.toFixed(2)}</span></label>
               <input type="range" id="s-sens" min="0.2" max="3.0" step="0.05" value="${s.mouseSensitivity}">
             </div>
             <label class="toggle-row"><span>Head Bob</span><input type="checkbox" id="s-bob" ${s.headBob ? 'checked' : ''}></label>
             <label class="toggle-row"><span>Invert Y Axis</span><input type="checkbox" id="s-inv" ${s.invertY ? 'checked' : ''}></label>
+            <div class="setting-row">
+              <label>Touch Controls</label>
+              <select id="s-touch">
+                <option value="auto" ${s.touchControls === 'auto' ? 'selected' : ''}>Auto (Touch Devices)</option>
+                <option value="on" ${s.touchControls === 'on' ? 'selected' : ''}>On (On-Screen Controls)</option>
+                <option value="off" ${s.touchControls === 'off' ? 'selected' : ''}>Off (Keyboard &amp; Mouse)</option>
+              </select>
+            </div>
           </div>
 
           <div class="set-sec-title">CO-OP VOICE CHAT</div>
@@ -939,16 +1010,16 @@ export class UIManager {
             <div class="setting-row">
               <label>Voice Mode</label>
               <select id="s-vmode">
-                <option value="ptt" ${s.voiceMode === 'ptt' ? 'selected' : ''}>Push-to-Talk [V]</option>
+                <option value="ptt" ${s.voiceMode === 'ptt' ? 'selected' : ''}>${this.touchMode ? 'Push-to-Talk' : 'Push-to-Talk [V]'}</option>
                 <option value="open" ${s.voiceMode === 'open' ? 'selected' : ''}>Open Mic</option>
               </select>
             </div>
-            <label class="toggle-row"><span>Mute Microphone [M]</span><input type="checkbox" id="s-mute" ${s.micMuted ? 'checked' : ''}></label>
+            <label class="toggle-row"><span>${this.hint('Mute Microphone [M]', 'Mute Microphone')}</span><input type="checkbox" id="s-mute" ${s.micMuted ? 'checked' : ''}></label>
           </div>
 
           <div class="modal-actions">
             <button class="btn" id="set-reset">RESET DEFAULTS</button>
-            <button class="btn primary" id="set-back">BACK [ESC]</button>
+            <button class="btn primary" id="set-back">${this.hint('BACK [ESC]', 'BACK')}</button>
           </div>
         </div>
       </div>
@@ -1011,6 +1082,11 @@ export class UIManager {
       settingsManager.update({ resolutionHeight: Number(resSel.value) as ResolutionPreset });
     });
 
+    const touchSel = this.modalEl.querySelector('#s-touch') as HTMLSelectElement;
+    touchSel?.addEventListener('change', () => {
+      settingsManager.update({ touchControls: touchSel.value as TouchControlsMode });
+    });
+
     this.modalEl.querySelector('#set-reset')?.addEventListener('click', () => {
       this.actions.onClickSound();
       settingsManager.reset();
@@ -1042,7 +1118,7 @@ export class UIManager {
           </div>
           <div class="modal-actions">
             <button class="btn" id="doc-turn">TURN OVER</button>
-            <button class="btn primary" id="doc-close">${onBackToArchive ? 'BACK TO BOARD' : 'KEEP IT [E]'}</button>
+            <button class="btn primary" id="doc-close">${onBackToArchive ? 'BACK TO BOARD' : this.hint('KEEP IT [E]', 'KEEP IT')}</button>
           </div>
         </div>
       </div>
@@ -1081,7 +1157,7 @@ export class UIManager {
           <div class="crt-head"><span>FAITHFUL OS · ACCESS</span><span class="crt-cursor">READY</span></div>
           <label>WHO ARE YOU<input id="fos-login" autocomplete="off" spellcheck="false" maxlength="24" /></label>
           <div id="fos-status"></div>
-          <button class="crt-exit" id="crt-exit">STEP AWAY [ESC]</button>
+          <button class="crt-exit" id="crt-exit">${this.hint('STEP AWAY [ESC]', 'STEP AWAY')}</button>
         </div>
       </div>
     `;
@@ -1169,7 +1245,7 @@ export class UIManager {
           <div class="set-sec-title">RECOVERED DOCUMENTS (${docs.length})</div>
           <div class="archive-docs">${docList}</div>
           <div class="modal-actions">
-            <button class="btn primary" id="arch-close">STEP BACK [E]</button>
+            <button class="btn primary" id="arch-close">${this.hint('STEP BACK [E]', 'STEP BACK')}</button>
           </div>
         </div>
       </div>
@@ -1253,7 +1329,7 @@ export class UIManager {
               .join('')}
           </div>
           <div id="elev-status" class="lift-status"></div>
-          <button id="elev-cancel" class="lift-out">STEP BACK [ESC]</button>
+          <button id="elev-cancel" class="lift-out">${this.hint('STEP BACK [ESC]', 'STEP BACK')}</button>
         </div>
       </div>
     `;
@@ -1299,7 +1375,7 @@ export class UIManager {
             3D Low-Poly PS1 Models: Custom Blender + SDF sculpt pipeline.
           </p>
           <div class="modal-actions">
-            <button class="btn primary" id="cr-back">BACK [ESC]</button>
+            <button class="btn primary" id="cr-back">${this.hint('BACK [ESC]', 'BACK')}</button>
           </div>
         </div>
       </div>

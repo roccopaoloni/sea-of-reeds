@@ -1,5 +1,6 @@
 export type ResolutionPreset = 240 | 270 | 360 | 0;
 export type VoiceMode = 'ptt' | 'open';
+export type TouchControlsMode = 'auto' | 'on' | 'off';
 
 export interface GameSettings {
   masterVolume: number;
@@ -22,6 +23,7 @@ export interface GameSettings {
   invertY: boolean;
   headBob: boolean;
   subtitles: boolean;
+  touchControls: TouchControlsMode;
 }
 
 const STORAGE_KEY = 'sea_of_reeds_settings_v2';
@@ -47,6 +49,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   invertY: false,
   headBob: true,
   subtitles: true,
+  touchControls: 'auto',
 };
 
 function clampNum(v: unknown, fallback: number, min: number, max: number): number {
@@ -84,6 +87,10 @@ function sanitizeSettings(raw: Record<string, unknown>): GameSettings {
     invertY: asBool(raw.invertY, DEFAULT_SETTINGS.invertY),
     headBob: asBool(raw.headBob, DEFAULT_SETTINGS.headBob),
     subtitles: asBool(raw.subtitles, DEFAULT_SETTINGS.subtitles),
+    touchControls:
+      raw.touchControls === 'on' || raw.touchControls === 'off' || raw.touchControls === 'auto'
+        ? raw.touchControls
+        : DEFAULT_SETTINGS.touchControls,
   };
 }
 

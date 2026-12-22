@@ -13,6 +13,7 @@ import { InputManager } from '../engine/input';
 import { PS1Pipeline } from '../engine/ps1Pipeline';
 import { RadioVoiceEngine } from '../engine/radioVoice';
 import { GameSettings, settingsManager } from '../engine/settings';
+import { TouchControls, shouldUseTouchControls } from '../engine/touchControls';
 import { NetworkManager, buildInviteLink, sanitizeRoomCode } from '../net/networkManager';
 import {
   BlueActionPayload,
@@ -213,6 +214,7 @@ export class GameApp {
   private net: NetworkManager;
   private input: InputManager;
   private ui: UIManager;
+  private touch: TouchControls;
   private store = new GameStateStore();
   private violetHuskHits = 0;
 
@@ -465,6 +467,9 @@ export class GameApp {
       },
       onDiscoverDoc: (docId) => this.store.discoverDoc(docId),
     });
+    this.touch = new TouchControls(uiRoot, this.input, {
+      onPause: () => this.openPause(),
+    });
 
     this.photos = new PhotoSystem(this.pipeline.renderer, this.horror, this.voice, uiRoot);
     this.director = new HorrorDirector(this.audio, this.horror, this.voice, {
@@ -542,6 +547,7 @@ export class GameApp {
     this.violetWorld = this.createVioletWorld();
 
     settingsManager.subscribe((s) => this.applySettings(s));
+    this.applySettings(settingsManager.get());
     // Single-Escape pause flow: exiting pointer lock while playing opens Pause directly,
     // except during protected cinematics/endings where a click-to-resume banner handles re-lock.
     this.input.onPointerLockChange((locked) => {
@@ -560,7 +566,7 @@ export class GameApp {
     });
     // Clicking the canvas while playing (e.g. if browser rejected an automatic lock request) re-acquires pointer lock
     this.pipeline.renderer.domElement.addEventListener('click', () => {
-      if (this.ui.getMode() === 'playing' && !this.inTitle && !this.input.isPointerLocked) {
+      if (this.ui.getMode() === 'playing' && !this.inTitle && !this.input.isPointerLocked && !this.input.touchMode) {
         this.audio.unlock();
         this.input.requestPointerLock();
       }
@@ -1800,6 +1806,21 @@ export class GameApp {
     applyPs1ModeToScene(this.currentScene(), s.ps1Enabled);
     this.camera.fov = s.fov;
     this.camera.updateProjectionMatrix();
+
+    // Mobile / touch controls (auto-detected on phones/tablets, or forced from Settings).
+    const useTouch = shouldUseTouchControls(s.touchControls);
+    if (useTouch !== this.input.touchMode) {
+      if (!useTouch) this.touch.setActive(false);
+      this.input.setTouchMode(useTouch);
+      this.touch.setActive(false);
+      this.ui.setTouchMode(useTouch);
+      this.ui.setPointerLockVisible(false);
+      document.body.classList.toggle('touch-controls', useTouch);
+      if (!useTouch) {
+        // Returning to mouse play: re-acquire pointer lock if we are mid-run.
+        if (this.ui.getMode() === 'playing' && !this.inTitle) this.input.requestPointerLock();
+      }
+    }
   }
 
   public async init(): Promise<void> {
@@ -4337,7 +4358,7 @@ export class GameApp {
   private updatePlayer(dt: number): void {
     const s = settingsManager.get();
     const { dx, dy } = this.input.consumeMouseDelta();
-    if (this.input.isPointerLocked) {
+    if (this.input.isPointerLocked || this.input.touchMode) {
       const sens = 0.002 * s.mouseSensitivity;
       this.yaw -= dx * sens;
       this.pitch -= dy * sens * (s.invertY ? -1 : 1);
@@ -4417,10 +4438,15 @@ export class GameApp {
     if (this.input.isDown('KeyS') || this.input.isDown('ArrowDown')) fwd -= 1;
     if (this.input.isDown('KeyD') || this.input.isDown('ArrowRight')) right += 1;
     if (this.input.isDown('KeyA') || this.input.isDown('ArrowLeft')) right -= 1;
+    // Analog thumbstick (touch layer); magnitude scales walk speed for fine control.
+    fwd += this.input.touchMoveY;
+    right += this.input.touchMoveX;
+    const moveMag = Math.hypot(fwd, right);
+    const analogScale = Math.min(1, moveMag);
 
     // Sprint costs breath. Once winded you must slow down until you have recovered a little.
     if (this.staminaExhausted && this.stamina >= 0.28) this.staminaExhausted = false;
-    const movingInput = fwd !== 0 || right !== 0;
+    const movingInput = moveMag > 0.001;
     let sprint =
       wantSprint &&
       movingInput &&
@@ -4452,7 +4478,7 @@ export class GameApp {
     );
 
     const moveDir = new THREE.Vector3();
-    if (fwd !== 0 || right !== 0) {
+    if (moveMag > 0.001) {
       const sy = Math.sin(this.yaw);
       const cy = Math.cos(this.yaw);
       moveDir.set(-sy * fwd + cy * right, 0, -cy * fwd - sy * right).normalize();
@@ -4470,7 +4496,7 @@ export class GameApp {
     const WALK_SPEED = 2.35;
     const SPRINT_SPEED = 4.1;
     const climaxBoost = this.activeArea === 'violet' && this.violetWorld.climaxActive ? 5.2 : SPRINT_SPEED;
-    const speed = (crouch ? 1.3 : sprint ? climaxBoost : WALK_SPEED) * (this.level?.speedScale ?? 1) * worldSlow;
+    const speed = (crouch ? 1.3 : sprint ? climaxBoost : WALK_SPEED) * analogScale * (this.level?.speedScale ?? 1) * worldSlow;
     const before = this.playerPos.clone();
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
@@ -4727,7 +4753,21 @@ export class GameApp {
       this.input.clearMouseDelta();
       this.ui.setPointerLockVisible(false);
     } else if (!this.inTitle && this.activeArea !== 'ending') {
-      this.ui.setPointerLockVisible(!this.input.isPointerLocked && this.dropoutBlackTimer <= 0.1);
+      this.ui.setPointerLockVisible(!this.input.isPointerLocked && !this.input.touchMode && this.dropoutBlackTimer <= 0.1);
+    }
+
+    // On-screen mobile controls: only while actively playing, never over menus/cinematics.
+    const touchPlaying =
+      this.input.touchMode &&
+      mode === 'playing' &&
+      !this.inTitle &&
+      this.activeArea !== 'ending' &&
+      this.dropoutBlackTimer <= 0.1;
+    this.touch.setActive(touchPlaying);
+    if (this.input.touchMode) {
+      this.touch.setSpectating(this.spectating);
+      this.touch.setOnline(isOnline);
+      this.touch.setPromptActive(touchPlaying && this.ui.isPromptActive());
     }
 
     // Voice Push-to-Talk (V) & Mute toggle (M) whenever online and not typing a lobby code
@@ -4737,7 +4777,7 @@ export class GameApp {
         const cur = settingsManager.get();
         const nextMuted = !cur.micMuted;
         settingsManager.update({ micMuted: nextMuted });
-        this.ui.showToast(nextMuted ? 'MICROPHONE MUTED [M]' : 'MICROPHONE ACTIVE [M]', 2.0);
+        this.ui.showToast(nextMuted ? 'MICROPHONE MUTED' : 'MICROPHONE ACTIVE', 2.0);
       }
     } else {
       this.voiceAudio.setPttHeld(false);
@@ -6479,8 +6519,10 @@ export class GameApp {
 
     const unitLbl = `UNIT-${String(av.slot).padStart(2, '0')}`;
     const prefix = this.spectateReason === 'dead' ? 'SIGNAL LOST · SPECTATING' : 'EXTRACTED · SPECTATING';
-    const switchHint = runners.length > 1 ? ' · [A/D] SWITCH' : '';
-    this.ui.setSpectatorBanner(`${prefix} ${unitLbl}${switchHint} · [ESC] MENU`, this.spectateReason === 'dead');
+    const banner = this.input.touchMode
+      ? `${prefix} ${unitLbl}${runners.length > 1 ? ' · PREV / NEXT' : ''}`
+      : `${prefix} ${unitLbl}${runners.length > 1 ? ' · [A/D] SWITCH' : ''} · [ESC] MENU`;
+    this.ui.setSpectatorBanner(banner, this.spectateReason === 'dead');
   }
 
   private collectSurfaceTargets(): SurfacePlayerTarget[] {

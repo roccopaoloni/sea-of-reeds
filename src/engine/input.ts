@@ -9,8 +9,15 @@ export class InputManager {
   public rightMouseDown = false;
   public leftMouseJustClicked = false;
   public isPointerLocked = false;
+  /** True while the on-screen mobile control layer drives the player (no pointer lock needed). */
+  public touchMode = false;
+  /** Analog thumbstick axes from the touch overlay: x = strafe right, y = forward. */
+  public touchMoveX = 0;
+  public touchMoveY = 0;
   /** When true (active game session), intercepts accidental tab-close / reload shortcuts like Ctrl+W / Ctrl+Shift+W. */
   public guardUnload = false;
+  private vKeys: Set<string> = new Set();
+  private vPresses: Set<string> = new Set();
   private targetEl: HTMLElement;
   private lockListeners: Set<(locked: boolean) => void> = new Set();
 
@@ -75,12 +82,10 @@ export class InputManager {
       this.keys.delete(e.code);
     });
 
-    window.addEventListener('blur', () => {
-      this.keys.clear();
-      this.justPressed.clear();
-      this.rightMouseDown = false;
-      this.leftMouseJustClicked = false;
-      this.clearMouseDelta();
+    window.addEventListener('blur', () => this.resetAllInput());
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.resetAllInput();
     });
 
     document.addEventListener('pointerlockchange', () => {
@@ -135,6 +140,8 @@ export class InputManager {
   }
 
   public requestPointerLock(): void {
+    // Touch play uses a virtual look area instead; pointer lock is unavailable/undesirable there.
+    if (this.touchMode) return;
     try {
       const el = this.targetEl as HTMLElement & {
         requestPointerLock: (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void;
@@ -170,7 +177,7 @@ export class InputManager {
   }
 
   public isDown(code: string): boolean {
-    return this.keys.has(code);
+    return this.keys.has(code) || this.vKeys.has(code);
   }
 
   public consumePress(code: string): boolean {
@@ -178,7 +185,78 @@ export class InputManager {
       this.justPressed.delete(code);
       return true;
     }
+    if (this.vPresses.has(code)) {
+      this.vPresses.delete(code);
+      return true;
+    }
     return false;
+  }
+
+  /** Enables/disables the virtual (touch) input layer. Turning it off releases every virtual control. */
+  public setTouchMode(enabled: boolean): void {
+    if (this.touchMode === enabled) return;
+    this.touchMode = enabled;
+    if (!enabled) this.releaseTouchInputs();
+    this.clearMouseDelta();
+  }
+
+  /** Holds a virtual key (on-screen stick buttons, hold-to-brace). The press edge is queued once. */
+  public setVirtualKey(code: string, down: boolean): void {
+    if (down) {
+      if (!this.vKeys.has(code)) {
+        this.vKeys.add(code);
+        this.vPresses.add(code);
+      }
+    } else {
+      this.vKeys.delete(code);
+    }
+  }
+
+  /** Queues a single virtual key press without holding the key down. */
+  public tapVirtual(code: string): void {
+    this.vPresses.add(code);
+  }
+
+  /** Queues a virtual left-click (fire / take photo / advance spectator target). */
+  public clickVirtual(): void {
+    this.leftMouseJustClicked = true;
+  }
+
+  /** Holds/releases the virtual right mouse button (aim / raise camera). */
+  public setVirtualRightMouse(down: boolean): void {
+    this.rightMouseDown = down;
+  }
+
+  /** Feeds accumulated look-drag pixels from the touch overlay into the normal mouse delta path. */
+  public pushLookDelta(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.mouseDX += Math.max(-220, Math.min(220, dx));
+    this.mouseDY += Math.max(-220, Math.min(220, dy));
+  }
+
+  /** Analog thumbstick vector, x = strafe right, y = forward, magnitude clamped to 1. */
+  public setTouchMove(x: number, y: number): void {
+    const mag = Math.hypot(x, y);
+    const scale = mag > 1 ? 1 / mag : 1;
+    this.touchMoveX = x * scale;
+    this.touchMoveY = y * scale;
+  }
+
+  /** Releases every touch-driven key/button but keeps physical keyboard state untouched. */
+  public releaseTouchInputs(): void {
+    this.vKeys.clear();
+    this.vPresses.clear();
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.rightMouseDown = false;
+    this.leftMouseJustClicked = false;
+  }
+
+  private resetAllInput(): void {
+    this.keys.clear();
+    this.justPressed.clear();
+    this.releaseTouchInputs();
+    this.clearMouseDelta();
   }
 
   public consumeLeftClick(): boolean {
@@ -210,6 +288,7 @@ export class InputManager {
 
   public endFrame(): void {
     this.justPressed.clear();
+    this.vPresses.clear();
     this.leftMouseJustClicked = false;
   }
 }
