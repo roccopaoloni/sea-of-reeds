@@ -72,6 +72,7 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   public limiter: DynamicsCompressorNode | null = null;
+  private sfxVolumeBus: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private ambienceGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
@@ -79,6 +80,10 @@ export class AudioEngine {
   /** The earpiece. Kept off the sfx bus so the room's reverb never touches it. */
   private radioGain: GainNode | null = null;
   private ambienceDuck: GainNode | null = null;
+  /** Optional heartbeat sync callback and timestamp (seconds via performance.now) for visual vignette pulse. */
+  public onHeartbeat?: () => void;
+  public lastHeartbeatTime = -1;
+  private lastControlLineEndAt = -10;
 
   private buffers: Map<SoundId, AudioBuffer> = new Map();
   private loading: Map<SoundId, Promise<AudioBuffer | null>> = new Map();
@@ -97,6 +102,7 @@ export class AudioEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
+      this.sfxVolumeBus = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
       this.ambienceGain = this.ctx.createGain();
       this.musicGain = this.ctx.createGain();
@@ -106,7 +112,8 @@ export class AudioEngine {
       this.ambienceDuck = this.ctx.createGain();
       this.ambienceDuck.connect(this.masterGain);
 
-      this.sfxGain.connect(this.masterGain);
+      this.sfxGain.connect(this.sfxVolumeBus);
+      this.sfxVolumeBus.connect(this.masterGain);
       this.ambienceGain.connect(this.ambienceDuck);
       this.musicGain.connect(this.ambienceDuck);
       this.voiceGain.connect(this.masterGain);
@@ -145,7 +152,8 @@ export class AudioEngine {
     const mus = clampVol(settings.musicVolume, 0.7);
     const vox = clampVol(settings.voiceVolume, 0.9);
     this.masterGain.gain.setTargetAtTime(master, now, 0.04);
-    this.sfxGain.gain.setTargetAtTime(sfx, now, 0.04);
+    this.sfxVolumeBus?.gain.setTargetAtTime(sfx, now, 0.04);
+    this.sfxGain.gain.setTargetAtTime(1.0, now, 0.04);
     // A radio in your ear, not a narrator: it has to sit under the things that want to hurt you
     this.radioGain?.gain.setTargetAtTime(sfx * 0.62, now, 0.04);
     this.ambienceGain.gain.setTargetAtTime(amb, now, 0.04);
@@ -163,12 +171,21 @@ export class AudioEngine {
     return this.sfxGain;
   }
 
+  /** Dry SFX bus controlled by the user's SFX volume slider without entering the room convolver. */
+  public getDrySfxBus(): GainNode | null {
+    return this.sfxVolumeBus ?? this.sfxGain;
+  }
+
   public getMasterBus(): GainNode | null {
     return this.masterGain;
   }
 
   public getAmbienceBus(): GainNode | null {
     return this.ambienceGain;
+  }
+
+  public getAmbienceDuckBus(): GainNode | null {
+    return this.ambienceDuck;
   }
 
   public getBuffer(id: SoundId): Promise<AudioBuffer | null> {
@@ -450,7 +467,7 @@ export class AudioEngine {
     src.start(now + startOffset);
     this.activeRadioNodes.push(src, wowLfo, outGain);
 
-    // 2. Authentic NASA Quindar intro/outro radio tones (Control only, very tasteful & low)
+    // 2. Subtle NASA Quindar intro/outro carrier tones routed through the radio bandpass chain
     if (isControl) {
       const addQuindar = (freq: number, tStart: number, tLen: number, amp: number) => {
         const osc = ctx.createOscillator();
@@ -462,13 +479,17 @@ export class AudioEngine {
         g.gain.setValueAtTime(amp, tStart + tLen - 0.015);
         g.gain.linearRampToValueAtTime(0.0001, tStart + tLen);
         osc.connect(g);
-        g.connect(outGain);
+        g.connect(hp);
         osc.start(tStart);
         osc.stop(tStart + tLen + 0.02);
         this.activeRadioNodes.push(osc);
       };
-      addQuindar(2525, now, 0.14, 0.12);
-      addQuindar(2475, now + startOffset + dur + 0.04, 0.11, 0.07);
+      const isNewTransmission = now - this.lastControlLineEndAt > 1.5;
+      if (isNewTransmission) {
+        addQuindar(2525, now, 0.13, 0.035);
+      }
+      addQuindar(2475, now + startOffset + dur + 0.04, 0.10, 0.026);
+      this.lastControlLineEndAt = now + startOffset + dur + 0.14;
     }
 
     // 3. Subtle recorded static bed under the keyed transmission ONLY
@@ -568,16 +589,21 @@ export class AudioEngine {
       node = lp;
     }
 
+    if (id === 'sfx_heartbeat') {
+      this.lastHeartbeatTime = performance.now() * 0.001;
+      this.onHeartbeat?.();
+    }
+
     const gain = this.ctx.createGain();
     const vol = opts?.volume ?? 0.6;
     const now = this.ctx.currentTime;
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(Math.max(0.0001, vol), now + 0.015);
+    gain.gain.linearRampToValueAtTime(Math.max(0.0001, vol), now + 0.002);
 
     const dur = opts?.maxDuration ?? Math.max(0.05, buffer.duration / (opts?.rate ?? 1.0));
     if (opts?.maxDuration !== undefined) {
       const fadeOut = Math.min(0.08, dur * 0.35);
-      gain.gain.setValueAtTime(vol, now + Math.max(0.016, dur - fadeOut));
+      gain.gain.setValueAtTime(vol, now + Math.max(0.004, dur - fadeOut));
       gain.gain.linearRampToValueAtTime(0.0001, now + dur);
     }
 
@@ -624,11 +650,12 @@ export class AudioEngine {
     const done = this.seamlessBeds.get(id);
     if (done) return done;
     const sr = src.sampleRate;
-    const from = Math.floor(Math.min(14, src.duration * 0.1) * sr);
-    const tailTrim = Math.floor(Math.min(44, src.duration * 0.22) * sr);
-    const fold = Math.floor(Math.min(8, src.duration * 0.08) * sr);
+    const isLongMusic = src.duration > 120;
+    const from = Math.floor((isLongMusic ? Math.min(14, src.duration * 0.1) : Math.min(0.06, src.duration * 0.02)) * sr);
+    const tailTrim = Math.floor((isLongMusic ? Math.min(44, src.duration * 0.22) : Math.min(0.06, src.duration * 0.02)) * sr);
+    const fold = Math.floor((isLongMusic ? Math.min(8, src.duration * 0.08) : Math.min(1.2, src.duration * 0.16)) * sr);
     const len = src.length - tailTrim - from - fold;
-    if (len <= fold) return src;
+    if (len <= fold || fold < 32) return src;
     const out = this.ctx!.createBuffer(src.numberOfChannels, len, sr);
     for (let c = 0; c < src.numberOfChannels; c++) {
       const a = src.getChannelData(c);
@@ -667,15 +694,11 @@ export class AudioEngine {
     let buffer = await this.loadBuffer(id);
     // Abort if stopLoop/stopAllLoops or a newer startLoop superseded this async load
     if (!buffer || !this.ctx || this.loops.has(key) || this.loopGen.get(key) !== gen) return;
-    if (buffer.duration > 120) buffer = this.seamless(id, buffer);
+    if (buffer.duration > 2.0) buffer = this.seamless(id, buffer);
 
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = true;
-    if (buffer.duration > 3.0 && buffer.duration < 120) {
-      src.loopStart = 0.2;
-      src.loopEnd = buffer.duration - 0.25;
-    }
     src.playbackRate.value = opts.rate ?? 1.0;
 
     let node: AudioNode = src;
@@ -713,7 +736,7 @@ export class AudioEngine {
       gain.connect(bus);
     }
 
-    src.start(now, buffer.duration > 3.0 ? 0.25 : 0);
+    src.start(now, 0);
     this.loops.set(key, { id, source: src, gain, filter, panner, category: opts.category });
   }
 
@@ -782,9 +805,10 @@ export class AudioEngine {
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
+    let panner: PannerNode | null = null;
     let outDest: AudioNode = this.sfxGain;
     if (position) {
-      const panner = ctx.createPanner();
+      panner = ctx.createPanner();
       panner.panningModel = 'equalpower';
       panner.distanceModel = 'inverse';
       panner.refDistance = 4.0;
@@ -816,7 +840,26 @@ export class AudioEngine {
       bp.connect(shaper);
       shaper.connect(nGain);
       nGain.connect(outDest);
+      noiseSrc.onended = () => {
+        try {
+          noiseSrc.disconnect();
+          bp.disconnect();
+          shaper.disconnect();
+          nGain.disconnect();
+          panner?.disconnect();
+        } catch {
+          // ignore
+        }
+      };
       noiseSrc.start(now, Math.random() * 0.25, 0.95);
+    } else if (panner) {
+      window.setTimeout(() => {
+        try {
+          panner?.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 450);
     }
 
     // 2. Chest-thumping sub punch
@@ -829,30 +872,63 @@ export class AudioEngine {
     oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
     osc.connect(oGain);
     oGain.connect(outDest);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        oGain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     osc.start(now);
     osc.stop(now + 0.26);
   }
 
-  /** Dry empty revolver hammer click when out of the 5 canon rounds */
+  /** Dry empty revolver hammer click when out of rounds: crisp mechanical impulse, never chiptune square wave. */
   public playDryClick(): void {
     if (!this.ctx || !this.sfxGain) return;
+    if (this.buffers.has('sfx_switch')) {
+      void this.playOneShot('sfx_switch', { volume: 0.36, rate: 1.95, highpassHz: 1100, maxDuration: 0.065 });
+      return;
+    }
+    const buf = this.getSharedNoiseBuffer();
+    if (!buf) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(920, now);
-    osc.frequency.exponentialRampToValueAtTime(180, now + 0.03);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.18, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-    osc.connect(g);
-    g.connect(this.sfxGain);
-    osc.start(now);
-    osc.stop(now + 0.045);
+    // Two tight steel impulses: sear release + firing pin strike on empty chamber
+    for (const [delay, freq, q, dur, amp] of [
+      [0.0, 2900, 3.2, 0.014, 0.34],
+      [0.016, 4400, 2.4, 0.018, 0.42],
+    ] as const) {
+      const t = now + delay;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq, t);
+      bp.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(amp, t + 0.0015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxGain);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+      src.start(t, Math.random() * 0.5, dur + 0.008);
+    }
   }
 
-  /** Helper: route a node to sfxGain either directly or via a 3D PannerNode with air-absorption lowpass. */
-  private spatializeSfx(position?: THREE.Vector3, refDist = 5.0, maxDist = 90.0): AudioNode {
+  /** Helper: route a node to sfxGain either directly or via a self-cleaning 3D PannerNode. */
+  private spatializeSfx(position?: THREE.Vector3, refDist = 5.0, maxDist = 90.0, ttlSec = 4.5): AudioNode {
     if (!this.ctx || !this.sfxGain) throw new Error('Audio not initialized');
     if (!position) return this.sfxGain;
     const p = this.ctx.createPanner();
@@ -865,6 +941,13 @@ export class AudioEngine {
     p.positionY.value = position.y;
     p.positionZ.value = position.z;
     p.connect(this.sfxGain);
+    window.setTimeout(() => {
+      try {
+        p.disconnect();
+      } catch {
+        // ignore
+      }
+    }, Math.max(400, Math.round((ttlSec + 0.4) * 1000)));
     return p;
   }
 
@@ -873,7 +956,7 @@ export class AudioEngine {
     if (!this.ctx || !this.sfxGain) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const dest = this.spatializeSfx(position, 6, 80);
+    const dest = this.spatializeSfx(position, 6, 80, durationSec + 0.2);
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(86, now);
@@ -911,7 +994,7 @@ export class AudioEngine {
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const dur = Math.max(0.2, durationSec);
-    const dest = this.spatializeSfx(position, 4, 70);
+    const dest = this.spatializeSfx(position, 4, 70, dur + 0.2);
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
@@ -1066,7 +1149,7 @@ export class AudioEngine {
     if (!this.ctx || !this.sfxGain) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const dest = this.spatializeSfx(position, 6, 80);
+    const dest = this.spatializeSfx(position, 6, 80, 1.9);
 
     const buf = this.getSharedNoiseBuffer();
     if (buf) {
@@ -1109,7 +1192,7 @@ export class AudioEngine {
     if (!this.ctx || !this.sfxGain) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const dest = this.spatializeSfx(position, 14, 180);
+    const dest = this.spatializeSfx(position, 14, 180, durationSec + 0.3);
 
     const osc1 = ctx.createOscillator();
     osc1.type = 'sawtooth';

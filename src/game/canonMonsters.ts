@@ -134,7 +134,7 @@ function loadCanonProto(key: CanonMonsterKey): Promise<THREE.Group> {
   return p;
 }
 
-/** Pre-warm all 4 sculpted canon monster GLBs in parallel. */
+/** Pre-warm all 4 sculpted canon monster GLBs in parallel (lazy — call explicitly only if needed). */
 export function preloadCanonMonsterProtos(): Promise<void> {
   return Promise.all([
     loadCanonProto('husk'),
@@ -143,11 +143,6 @@ export function preloadCanonMonsterProtos(): Promise<void> {
     loadCanonProto('eye'),
   ]).then(() => undefined);
 }
-
-// Kick off background preload immediately so GLBs are cached before entering any mirror
-preloadCanonMonsterProtos().catch(() => {
-  /* handled gracefully by fallback proxies */
-});
 
 function makeWhiteFallbackTex(): THREE.DataTexture {
   const tex = new THREE.DataTexture(new Uint8Array([220, 210, 195, 255]), 1, 1);

@@ -15,6 +15,26 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #3a342a #0a0b0c;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0b0c;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #3a342a;
+  border: 1px solid #161818;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #564d3e;
 }
 
 html,
@@ -169,12 +189,39 @@ body.touch-controls .touch-mobile {
   margin-left: 0.4em;
 }
 
+.tapes-wrap {
+  margin-top: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tapes-toggle {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 4px 0;
+  font-family: var(--font);
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  color: rgba(164, 158, 146, 0.58);
+  cursor: pointer;
+  transition: color 0.14s;
+}
+
+.tapes-toggle:hover,
+.tapes-toggle:focus-visible {
+  color: rgba(232, 226, 212, 0.9);
+  outline: none;
+}
+
 .tapes {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 18px;
-  margin-top: 34px;
+  margin-top: 2px;
 }
 
 .tapes label,
@@ -302,8 +349,7 @@ body.touch-controls .touch-mobile {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #d93222;
-  box-shadow: 0 0 6px rgba(217, 50, 34, 0.8);
+  background: #c82e20;
   margin-right: 7px;
   animation: recBlink 1.15s steps(2, start) infinite;
 }
@@ -333,30 +379,27 @@ body.touch-controls .touch-mobile {
   background: rgba(34, 8, 6, 0.72);
 }
 
-/* 4-bar wireless / tether signal integrity meter */
-.sig-bars {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 12px;
-  padding: 2px 5px;
-  background: rgba(6, 7, 8, 0.52);
+/* Authentic 1974 CRT carrier telemetry readout */
+.sig-tele {
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  padding: 2px 7px;
+  background: rgba(6, 7, 8, 0.62);
+  border: 1px solid rgba(210, 204, 190, 0.16);
+  color: rgba(182, 206, 190, 0.78);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
 }
 
-.sig-bars i {
-  display: block;
-  width: 3px;
-  background: rgba(186, 208, 224, 0.22);
+.sig-tele[data-state='drift'] {
+  color: rgba(226, 184, 102, 0.88);
+  border-color: rgba(226, 184, 102, 0.34);
 }
-.sig-bars i:nth-child(1) { height: 3px; }
-.sig-bars i:nth-child(2) { height: 5px; }
-.sig-bars i:nth-child(3) { height: 7px; }
-.sig-bars i:nth-child(4) { height: 9px; }
 
-.sig-bars[data-lvl='4'] i { background: rgba(176, 222, 194, 0.85); }
-.sig-bars[data-lvl='3'] i:nth-child(-n+3) { background: rgba(194, 216, 226, 0.82); }
-.sig-bars[data-lvl='2'] i:nth-child(-n+2) { background: rgba(232, 190, 96, 0.88); }
-.sig-bars[data-lvl='1'] i:nth-child(1) { background: rgba(236, 86, 68, 0.95); }
+.sig-tele[data-state='lost'] {
+  color: rgba(228, 92, 78, 0.94);
+  background: rgba(28, 7, 6, 0.78);
+  border-color: rgba(196, 54, 42, 0.55);
+}
 
 /* Crisp PS1 center reticle: subtle dot that opens into corner brackets on interactable focus */
 .reticle {
@@ -463,9 +506,8 @@ body.touch-controls .touch-mobile {
 }
 
 .ammo-pip.rail.loaded {
-  border-color: rgba(255, 240, 190, 0.9);
-  background: #f5cc74;
-  box-shadow: 0 0 6px rgba(245, 204, 116, 0.65);
+  border-color: rgba(240, 224, 176, 0.85);
+  background: #dfb866;
 }
 
 .ammo-pip.spent {
@@ -477,6 +519,11 @@ body.touch-controls .touch-mobile {
   display: flex;
   align-items: center;
   gap: 6px;
+  transition: opacity 0.34s ease;
+}
+
+.kit-strip.kit-faded {
+  opacity: 0;
 }
 
 .kit-chip {
@@ -595,7 +642,7 @@ body.touch-controls .touch-mobile {
   overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--border);
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.78);
   padding: 26px 30px;
 }
 
@@ -755,18 +802,19 @@ body.touch-controls .touch-mobile {
   overflow-y: auto;
   padding: 32px 36px;
   transform: rotate(-1.1deg);
-  transition: transform 0.16s ease-in;
+  transition: opacity 0.14s ease, transform 0.14s ease;
   background:
     radial-gradient(circle at 84% 78%, rgba(120, 72, 20, 0.34), transparent 34%),
     radial-gradient(circle at 12% 10%, rgba(86, 66, 38, 0.24), transparent 38%),
     #d2c8ac;
   color: #1c1913;
-  box-shadow: inset 0 0 54px rgba(56, 38, 12, 0.38);
+  box-shadow: inset 0 0 42px rgba(56, 38, 12, 0.34);
   clip-path: polygon(0 1%, 22% 0, 48% 1%, 77% 0, 100% 1%, 99.2% 34%, 100% 66%, 98.8% 100%, 64% 99%, 31% 100%, 1% 99%, 0.5% 58%);
 }
 
 .paper.turning {
-  transform: rotate(-1.1deg) scaleX(0.02);
+  opacity: 0;
+  transform: rotate(-1.1deg) translateY(3px);
 }
 
 .paper small {
@@ -1000,6 +1048,12 @@ body.touch-controls .touch-mobile {
   text-decoration: line-through;
 }
 
+.mp-pip.carrier-lost {
+  opacity: 0.56;
+  color: rgba(176, 174, 166, 0.72);
+  border-color: rgba(154, 150, 140, 0.16);
+}
+
 .mp-pip-dot {
   width: 6px;
   height: 6px;
@@ -1010,10 +1064,14 @@ body.touch-controls .touch-mobile {
 .mp-voice-strip {
   position: absolute;
   left: 26px;
-  bottom: 22px;
+  bottom: 58px;
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.hud-layer.hub-mode .mp-voice-strip {
+  bottom: 22px;
 }
 
 .mp-mic-pill {
@@ -1023,19 +1081,19 @@ body.touch-controls .touch-mobile {
   font-size: 9.5px;
   letter-spacing: 0.16em;
   color: rgba(218, 220, 212, 0.78);
-  background: rgba(6, 8, 8, 0.64);
+  background: rgba(6, 8, 8, 0.68);
   border: 1px solid rgba(210, 204, 190, 0.22);
   padding: 4px 8px;
   width: fit-content;
 }
 
 .mp-mic-pill.live {
-  color: #dffae8;
-  border-color: rgba(94, 201, 126, 0.78);
+  color: #d6eedc;
+  border-color: rgba(94, 186, 122, 0.68);
 }
 
 .mp-mic-pill.muted {
-  color: rgba(232, 114, 98, 0.86);
+  color: rgba(220, 106, 92, 0.86);
   border-color: rgba(184, 41, 29, 0.55);
 }
 
@@ -1047,8 +1105,7 @@ body.touch-controls .touch-mobile {
 }
 
 .mp-mic-pill.live .mp-mic-dot {
-  background: #5ec97e;
-  box-shadow: 0 0 6px rgba(94, 201, 126, 0.85);
+  background: #5eb878;
 }
 
 .mp-mic-pill.muted .mp-mic-dot {
@@ -1235,14 +1292,14 @@ body.touch-controls .touch-mobile {
   max-height: 86vh;
   display: flex;
   flex-direction: column;
-  padding: 24px 28px 20px;
-  color: #a9f0a0;
-  background: repeating-linear-gradient(#0a150b 0 2px, #071008 2px 4px);
-  border: 12px solid #7f7964;
-  border-radius: 8px;
-  box-shadow: inset 0 0 80px rgba(60, 190, 80, 0.14), 0 20px 80px #000;
+  padding: 22px 26px 18px;
+  color: #96d890;
+  background: repeating-linear-gradient(#09120a 0 2px, #070e08 2px 4px);
+  border: 6px solid #595547;
+  border-radius: 2px;
+  box-shadow: inset 0 0 28px rgba(48, 130, 58, 0.09), 0 14px 40px rgba(0, 0, 0, 0.86);
   font-family: var(--font);
-  text-shadow: 0 0 7px rgba(120, 255, 130, 0.45);
+  text-shadow: 0 0 2px rgba(120, 230, 125, 0.22);
 }
 
 .crt-head {
@@ -1312,6 +1369,10 @@ body.touch-controls .touch-mobile {
   line-height: 1.72;
 }
 
+.crt pre.typing {
+  cursor: pointer;
+}
+
 .crt .crt-exit {
   width: auto;
   align-self: flex-start;
@@ -1360,9 +1421,9 @@ body.touch-controls .touch-mobile {
 .lift {
   width: 264px;
   padding: 20px 22px;
-  background: linear-gradient(135deg, #2b2a30, #3a3942 48%, #242329);
-  border: 2px solid #5a5760;
-  box-shadow: 0 30px 90px #000, inset 0 0 32px rgba(0, 0, 0, 0.65);
+  background: linear-gradient(135deg, #2b2a30, #35343c 48%, #232228);
+  border: 2px solid #525058;
+  box-shadow: 0 14px 42px rgba(0, 0, 0, 0.85), inset 0 0 18px rgba(0, 0, 0, 0.55);
   text-align: center;
   font-family: var(--font);
 }
@@ -1423,10 +1484,9 @@ body.touch-controls .touch-mobile {
 }
 
 .elev-key.lit {
-  background: #ffd47c;
+  background: #e2be70;
   color: #1c1204;
-  border-color: #fff2cc;
-  box-shadow: 0 0 18px rgba(255, 186, 74, 0.85);
+  border-color: #f4e6be;
 }
 
 .lift-status {
@@ -1492,8 +1552,7 @@ body.touch-controls .touch-mobile {
 }
 
 .finder.ready .finder-frame b {
-  background: #ff6a3a;
-  box-shadow: 0 0 10px #ff6a3a;
+  background: #d95d36;
 }
 
 .finder-film {
@@ -1510,18 +1569,18 @@ body.touch-controls .touch-mobile {
 .polaroid {
   position: absolute;
   left: 26px;
-  bottom: 26px;
+  bottom: 66px;
   z-index: 25;
   width: 178px;
   padding: 10px 10px 28px;
   background: #d8d2c0;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.78);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.72);
   transform: rotate(-2.8deg);
   animation: eject 0.85s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
 .polaroid.mp-shift {
-  bottom: 84px;
+  bottom: 120px;
 }
 
 .polaroid-img {
@@ -1561,17 +1620,21 @@ body.touch-controls .touch-mobile {
   .polaroid { animation: none; }
 }
 
-/* Sprint stamina meter (bottom-left, quiet PS1 HUD) */
+/* Sprint stamina meter (bottom-left, auto-hides smoothly when full) */
 .stamina-wrap {
   position: absolute;
-  left: 22px;
-  bottom: 18px;
+  left: 26px;
+  bottom: 22px;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  opacity: 0.78;
+  opacity: 0.82;
+  transition: opacity 0.45s ease;
   pointer-events: none;
   z-index: 6;
+}
+.stamina-wrap.stamina-full {
+  opacity: 0;
 }
 .stamina-lbl {
   font-size: 9px;
@@ -1692,9 +1755,9 @@ body.touch-controls .touch-mobile {
   width: 56px;
   height: 56px;
   padding: 0 4px;
-  border-radius: 14px;
-  border: 1px solid rgba(226, 220, 206, 0.34);
-  background: rgba(6, 8, 9, 0.52);
+  border-radius: 2px;
+  border: 1px solid rgba(226, 220, 206, 0.32);
+  background: rgba(6, 8, 9, 0.62);
   color: rgba(242, 238, 228, 0.9);
   font-family: var(--font);
   font-size: 10px;
@@ -1702,8 +1765,7 @@ body.touch-controls .touch-mobile {
   letter-spacing: 0.08em;
   line-height: 1.12;
   text-align: center;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -1744,7 +1806,7 @@ body.touch-controls .touch-mobile {
   min-width: 44px;
   height: 38px;
   padding: 0 9px;
-  border-radius: 10px;
+  border-radius: 2px;
   font-size: 9px;
   letter-spacing: 0.09em;
 }
@@ -1752,33 +1814,33 @@ body.touch-controls .touch-mobile {
 .tc-aim {
   width: 58px;
   height: 58px;
-  border-radius: 50%;
+  border-radius: 2px;
 }
 
 .tc-use {
   width: 62px;
   height: 62px;
-  border-radius: 50%;
+  border-radius: 2px;
 }
 
 .tc-jump {
   width: 58px;
   height: 58px;
-  border-radius: 50%;
+  border-radius: 2px;
 }
 
 .tc-fire {
-  width: 76px;
-  height: 76px;
-  border-radius: 50%;
-  font-size: 12px;
+  width: 74px;
+  height: 74px;
+  border-radius: 2px;
+  font-size: 11px;
   letter-spacing: 0.12em;
-  background: rgba(92, 24, 18, 0.56);
-  border-color: rgba(232, 122, 104, 0.62);
+  background: rgba(92, 24, 18, 0.64);
+  border-color: rgba(212, 98, 82, 0.65);
 }
 
 .tc-fire.pressed {
-  background: rgba(190, 54, 38, 0.74);
+  background: rgba(176, 48, 34, 0.78);
   border-color: #ffe0d8;
 }
 
@@ -1788,10 +1850,10 @@ body.touch-controls .touch-mobile {
   right: var(--tc-safe-r);
   width: 58px;
   height: 44px;
-  border-radius: 10px;
+  border-radius: 2px;
   font-size: 9px;
   letter-spacing: 0.14em;
-  background: rgba(6, 8, 9, 0.64);
+  background: rgba(6, 8, 9, 0.68);
 }
 
 .tc-cluster {
@@ -1899,8 +1961,17 @@ body.touch-controls .stamina-track {
 }
 
 body.touch-controls .mp-voice-strip {
-  left: max(12px, env(safe-area-inset-left));
+  left: max(16px, env(safe-area-inset-left));
   bottom: calc(max(14px, env(safe-area-inset-bottom)) + 186px);
+}
+
+body.touch-controls .polaroid {
+  left: max(16px, env(safe-area-inset-left));
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 190px);
+}
+
+body.touch-controls .polaroid.mp-shift {
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 236px);
 }
 
 body.touch-controls .spectator-banner {

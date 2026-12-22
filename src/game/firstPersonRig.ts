@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import { DISC_COLORS, DiscColor } from '../content/intake';
 import { loadGLBModel } from '../engine/assetLoader';
 
-/** Generate a crisp PS1 radial starburst texture for revolver muzzle flashes (no flat yellow square!). */
+/** Smoothstep helper for gradual light lift/fall with hand animation. */
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/** Generate a restrained PS1 amber-white muzzle flash texture (no cartoonish hard spikes). */
 function createStarburstFlashTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 64;
@@ -10,25 +16,25 @@ function createStarburstFlashTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   const cx = 32;
   const cy = 32;
-  // Soft radial hot core
-  const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, 28);
-  g.addColorStop(0.0, 'rgba(255, 252, 232, 1.0)');
-  g.addColorStop(0.28, 'rgba(255, 214, 120, 0.92)');
-  g.addColorStop(0.62, 'rgba(255, 136, 48, 0.32)');
-  g.addColorStop(1.0, 'rgba(255, 90, 20, 0.0)');
+  // Soft amber-white hot core with rapid natural falloff
+  const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, 22);
+  g.addColorStop(0.0, 'rgba(255, 248, 224, 0.92)');
+  g.addColorStop(0.26, 'rgba(255, 206, 128, 0.62)');
+  g.addColorStop(0.58, 'rgba(218, 124, 52, 0.16)');
+  g.addColorStop(1.0, 'rgba(180, 74, 24, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
 
-  // 7 asymmetric PS1 spiky muzzle rays
+  // Subtle short asymmetric gas-port wisps
   ctx.save();
   ctx.translate(cx, cy);
-  const rays = [0, 0.85, 1.72, 2.55, 3.45, 4.35, 5.3];
+  const rays = [0.2, 1.4, 2.7, 4.1, 5.4];
   for (let i = 0; i < rays.length; i++) {
     ctx.save();
     ctx.rotate(rays[i]);
-    const len = i % 2 === 0 ? 30 : 22;
-    const w = i % 2 === 0 ? 4.5 : 3.0;
-    ctx.fillStyle = 'rgba(255, 238, 175, 0.88)';
+    const len = i % 2 === 0 ? 18 : 13;
+    const w = i % 2 === 0 ? 2.6 : 1.8;
+    ctx.fillStyle = 'rgba(255, 224, 158, 0.42)';
     ctx.beginPath();
     ctx.moveTo(0, -w);
     ctx.lineTo(len, 0);
@@ -122,6 +128,10 @@ export class FirstPersonRig {
   private tremorClock = 0;
   private swayX = 0;
   private swayY = 0;
+  private spotAimX = 0;
+  private spotAimY = 0;
+  private spotPosX = 0.22;
+  private spotPosY = -0.24;
   private flickerMul = 1.0;
 
   constructor(camera: THREE.Camera) {
@@ -145,23 +155,23 @@ export class FirstPersonRig {
     bulb.frustumCulled = false;
     this.lanternGroup.add(bulb);
 
-    // Focused narrow claustrophobic beam + crisp 256px PS1 BasicShadowMap flashlight shadow
-    this.lanternSpot = new THREE.SpotLight(0xffcf8a, 0, 26.0, Math.PI / 4.8, 0.56, 1.55);
-    this.lanternSpot.position.set(0, -0.02, -0.10);
+    // Focused narrow claustrophobic beam parented to camera-relative root (decoupled from 31Hz hand tremor!)
+    this.lanternSpot = new THREE.SpotLight(0xffcf8a, 0, 24.0, Math.PI / 4.8, 0.56, 1.55);
+    this.lanternSpot.position.set(0.22, -0.24, -0.45);
     this.lanternSpot.castShadow = true;
-    this.lanternSpot.shadow.mapSize.set(256, 256);
+    this.lanternSpot.shadow.mapSize.set(512, 512);
     this.lanternSpot.shadow.camera.near = 0.25;
-    this.lanternSpot.shadow.camera.far = 22.0;
-    this.lanternSpot.shadow.bias = -0.0025;
-    this.lanternTarget.position.set(0, -0.04, -6.0);
-    this.lanternGroup.add(this.lanternSpot);
-    this.lanternGroup.add(this.lanternTarget);
+    this.lanternSpot.shadow.camera.far = 17.0;
+    this.lanternSpot.shadow.bias = -0.002;
+    this.lanternTarget.position.set(0.08, -0.18, -6.5);
+    this.root.add(this.lanternSpot);
+    this.root.add(this.lanternTarget);
     this.lanternSpot.target = this.lanternTarget;
 
-    // Pull lanternFill close to camera so it NEVER clips through walls into adjacent rooms
+    // Pull lanternFill close to camera on root so it NEVER clips walls or jitters
     this.lanternFill = new THREE.PointLight(0xffb866, 0, 4.4, 2.0);
-    this.lanternFill.position.set(-0.10, 0.14, -0.14);
-    this.lanternGroup.add(this.lanternFill);
+    this.lanternFill.position.set(0.10, -0.10, -0.26);
+    this.root.add(this.lanternFill);
 
     // --- CANON 1960s .38 SERVICE REVOLVER / STRANGE RAIL REVOLVER ---
     this.pistolGroup.position.set(0.125, -0.138, -0.46);
@@ -169,16 +179,16 @@ export class FirstPersonRig {
 
     const flashMat = new THREE.MeshBasicMaterial({
       map: createStarburstFlashTexture(),
-      color: 0xffe49e,
+      color: 0xffdea0,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.78,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     flashMat.defines = { PS1_NO_SNAP: '' };
     flashMat.userData.alwaysNoSnap = true;
-    const fGeo = new THREE.PlaneGeometry(0.26, 0.26);
+    const fGeo = new THREE.PlaneGeometry(0.16, 0.16);
     this.muzzleFlashMesh = new THREE.Mesh(fGeo, flashMat);
     this.muzzleFlashMesh.position.set(0, 0.036, -0.27);
     this.muzzleFlashMesh.frustumCulled = false;
@@ -221,18 +231,24 @@ export class FirstPersonRig {
     const prepMesh = (o: THREE.Object3D): void => {
       o.traverse((c) => {
         c.frustumCulled = false;
-        const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-        if (m) {
+        const mesh = c as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+        const fixMat = (srcMat: THREE.Material): THREE.Material => {
+          const cloned = srcMat.clone();
+          const m = cloned as THREE.MeshStandardMaterial;
           m.defines = { ...m.defines, PS1_NO_SNAP: '' };
           m.userData.alwaysNoSnap = true;
+          // Never force grey ambient emissive onto hands/sleeves so pitch-black blackouts stay truly dark
           if (!m.emissive || m.emissive.getHex() === 0) {
-            m.emissive = new THREE.Color(0x0b0d10);
-            m.emissiveIntensity = 1;
+            m.emissive = new THREE.Color(0x000000);
+            m.emissiveIntensity = 0;
           }
           m.metalness = Math.min(m.metalness ?? 0, 0.25);
           m.roughness = Math.max(m.roughness ?? 0.8, 0.72);
           m.needsUpdate = true;
-        }
+          return m;
+        };
+        mesh.material = Array.isArray(mesh.material) ? mesh.material.map(fixMat) : fixMat(mesh.material);
       });
     };
 
@@ -354,19 +370,19 @@ export class FirstPersonRig {
     }
     this.ammo--;
     this.recoilAmt = 1.0;
-    this.muzzleTimer = 0.068;
+    this.muzzleTimer = 0.042;
     this.muzzleFlashMesh.visible = true;
     this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI * 2;
-    this.muzzleFlashMesh.scale.setScalar(0.88 + Math.random() * 0.28);
-    this.muzzleLight.intensity = this.strange ? 34.0 : 26.0;
+    this.muzzleFlashMesh.scale.setScalar(0.75 + Math.random() * 0.22);
+    this.muzzleLight.intensity = this.strange ? 30.0 : 22.0;
     return true;
   }
 
   /** 0..1 strength of the lantern beam, for shaders that light themselves. */
   public get lampStrength(): number {
-    return this.equipped && this.lanternOn && !this.pistolDrawn
-      ? this.flickerMul * (1 - this.lowered * 0.92)
-      : 0;
+    if (!this.equipped || this.pistolDrawn) return 0;
+    const liftFade = smoothstep(0.25, 0.85, this.lanternLift);
+    return liftFade * this.flickerMul * (1 - this.lowered * 0.92);
   }
 
   /** Drop the hands out of frame while the land camera is raised. */
@@ -383,15 +399,16 @@ export class FirstPersonRig {
 
   private applyLightState(): void {
     const camDim = 1 - this.lowered * 0.95;
-    const lanternActive = this.equipped && this.lanternOn && !this.pistolDrawn;
+    const liftFade = smoothstep(0.25, 0.85, this.lanternLift);
+    const lanternMul = this.equipped && !this.pistolDrawn ? liftFade * this.flickerMul * camDim : 0.0;
     const discActive = this.equipped && this.showDiscInHand && !this.pistolDrawn;
 
     this.discMesh.visible = this.handDiscMeshVisible;
     this.discGlowLight.intensity = discActive && this.handDiscMeshVisible ? 1.55 * camDim : 0.0;
 
-    this.lanternSpot.intensity = lanternActive ? 24.0 * this.flickerMul * camDim : 0.0;
-    this.lanternFill.intensity = lanternActive ? 2.0 * this.flickerMul * camDim : 0.0;
-    this.lanternBulbMat.emissiveIntensity = lanternActive ? 2.1 * this.flickerMul : 0.0;
+    this.lanternSpot.intensity = 24.0 * lanternMul;
+    this.lanternFill.intensity = 2.0 * lanternMul;
+    this.lanternBulbMat.emissiveIntensity = 2.1 * liftFade * (this.equipped && !this.pistolDrawn ? this.flickerMul : 0);
   }
 
   public update(
@@ -405,6 +422,7 @@ export class FirstPersonRig {
     if (!this.equipped) return;
     const smooth = 1 - Math.exp(-11 * dt);
     const prevLowered = this.lowered;
+    const prevLanternLift = this.lanternLift;
     this.lowered = THREE.MathUtils.lerp(this.lowered, this.hideHands ? 1 : 0, smooth);
     this.root.position.y = -0.42 * this.lowered;
 
@@ -419,7 +437,7 @@ export class FirstPersonRig {
     this.lanternGroup.visible = this.lanternLift > 0.03;
     this.pistolGroup.visible = this.pistolLift > 0.03;
     this.discGroup.visible = this.discLift > 0.03;
-    if (Math.abs(this.lowered - prevLowered) > 0.004) {
+    if (Math.abs(this.lowered - prevLowered) > 0.004 || Math.abs(this.lanternLift - prevLanternLift) > 0.002) {
       this.applyLightState();
     }
 
@@ -455,6 +473,15 @@ export class FirstPersonRig {
     const lDrop = (1 - this.lanternLift) * 0.28;
     this.lanternGroup.position.set(0.25 + this.swayX + bx + tremX, -0.275 + this.swayY - by + tremY - lDrop, -0.5);
     this.lanternGroup.rotation.set(0.04 - by * 1.5 - (1 - this.lanternLift) * 0.48, 0.1 + this.swayX * 1.4, -bx * 2.2);
+
+    // Smoothly damp spotlight position & aim relative to camera (no 31Hz tremor -> zero shadow swimming on walls!)
+    const spotSmooth = 1 - Math.exp(-7.5 * dt);
+    this.spotPosX = THREE.MathUtils.lerp(this.spotPosX, 0.22 + this.swayX * 0.55 + bx * 0.45, spotSmooth);
+    this.spotPosY = THREE.MathUtils.lerp(this.spotPosY, -0.23 + this.swayY * 0.55 - by * 0.45 - lDrop * 0.35, spotSmooth);
+    this.spotAimX = THREE.MathUtils.lerp(this.spotAimX, 0.06 + this.swayX * 4.2 + bx * 2.0, spotSmooth);
+    this.spotAimY = THREE.MathUtils.lerp(this.spotAimY, -0.14 + this.swayY * 3.8 - by * 2.4 - (1 - this.lanternLift) * 1.1, spotSmooth);
+    this.lanternSpot.position.set(this.spotPosX, this.spotPosY, -0.46);
+    this.lanternTarget.position.set(this.spotAimX, this.spotAimY, -6.5);
 
     if (this.discPlaceReach > 0.001 || this.discHandRetract > 0.001) {
       const r = this.discPlaceReach;

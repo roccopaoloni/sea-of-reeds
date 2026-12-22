@@ -431,7 +431,7 @@ export function createBluePS1Textures(): BluePS1Textures {
     },
     2,
     2,
-    false,
+    true,
     true
   );
 

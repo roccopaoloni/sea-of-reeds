@@ -1009,25 +1009,25 @@ def tex_tarnished_mirror(w=128, h=128, tint=(0.32, 0.44, 0.42), ripple=(0.72, 0.
     r = np.sqrt(nx * nx + ny * ny)
     n = _hash_noise(w, h, seed, 6) * 0.65 + _hash_noise(w, h, seed + 1, 2) * 0.35
 
-    # Concentric portal distortion + eerie vertical shadow figure deep behind the glass!
+    # Cold antique mercury-glass depth: NO bright sci-fi bullseye swirl, just subtle dark glass ripple + faint figure deep inside
     rp = np.sqrt(nx * nx + (ny + 0.10) ** 2)
-    wave = (np.sin(rp * 24.0 + n * 2.0) * 0.5 + 0.5) * np.exp(-rp * 1.45)
-    sheen = np.exp(-((nx * 0.8 + ny * 0.45 - 0.12) ** 2) * 16.0) * 0.28
+    wave = (np.sin(rp * 14.0 + n * 2.4) * 0.5 + 0.5) * np.exp(-rp * 1.9)
+    sheen = np.exp(-((nx * 0.8 + ny * 0.45 - 0.12) ** 2) * 14.0) * 0.09
     # Very faint distant horizon + shadowy silhouette deep in E-093 fog
-    fig_mask = np.exp(-((nx - 0.05) ** 2 * 26.0 + (ny - 0.05) ** 2 * 6.5)) * 0.36
+    fig_mask = np.exp(-((nx - 0.05) ** 2 * 26.0 + (ny - 0.05) ** 2 * 6.5)) * 0.46
     # Antique mirror edge desilvering (dark mottled bronze-black rot creeping inward from edges!)
     edge_dist = np.maximum(np.abs(nx), np.abs(ny))
-    rot = np.clip((edge_dist - 0.68 + (n - 0.5) * 0.34) * 3.8, 0.0, 1.0)
+    rot = np.clip((edge_dist - 0.62 + (n - 0.5) * 0.36) * 3.8, 0.0, 1.0)
 
     for c in range(3):
-        col = tint[c] * (0.68 + 0.38 * n) + ripple[c] * (wave * 0.30 + sheen)
+        col = tint[c] * (0.58 + 0.36 * n) + ripple[c] * (wave * 0.07 + sheen)
         col *= (1.0 - fig_mask)
         # desilvered tarnished dark bronze edge rot
-        rot_c = (0.09, 0.08, 0.06)[c]
-        arr[:, :, c] = col * (1.0 - rot * 0.85) + rot_c * (rot * 0.85)
+        rot_c = (0.06, 0.055, 0.045)[c]
+        arr[:, :, c] = col * (1.0 - rot * 0.88) + rot_c * (rot * 0.88)
 
-    # Subtle cinnabar bleed at lower center near disc
-    disc_bleed = np.exp(-((nx) ** 2 * 6.0 + (ny - 0.32) ** 2 * 10.0)) * 0.24
+    # Subtle cinnabar reflection at lower center near disc
+    disc_bleed = np.exp(-((nx) ** 2 * 7.0 + (ny - 0.36) ** 2 * 11.0)) * 0.14
     arr[:, :, 0] += disc_bleed
     # Hairline diagonal fracture in upper-left corner of old glass
     crack = (np.abs((nx + 0.55) * 0.9 - (ny + 0.58) * 0.65 + (n - 0.5) * 0.05) < 0.018) & (nx < -0.15) & (ny < -0.15)

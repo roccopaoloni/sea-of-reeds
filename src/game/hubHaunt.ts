@@ -29,7 +29,7 @@ export class HubHaunt {
   private ringIn = Infinity;
   private rings = 0;
   private answered = false;
-  private prints: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; maps: THREE.Texture[]; at: number; unseen: number; seen: boolean }> = [];
+  private prints: Array<{ mesh: THREE.Mesh; mat: THREE.MeshLambertMaterial; maps: THREE.Texture[]; at: number; unseen: number; seen: boolean }> = [];
   private photoSaid = false;
   private clockSaid = false;
   private clockLook = 0;
@@ -72,8 +72,8 @@ export class HubHaunt {
     this.age = 0;
     this.rings = 0;
     this.answered = false;
-    // Trigger quickly (5.5s) so players actually hear the haunting Annex phone before leaving!
-    this.ringIn = stage >= 1 ? 5.5 : Infinity;
+    // Delay wall-phone ringing until after hub_intro finishes (t > 9.0s)
+    this.ringIn = stage >= 1 ? 9.5 : Infinity;
     this.photoSaid = false;
     this.clockSaid = false;
     this.clockLook = 0;
@@ -141,7 +141,7 @@ export class HubHaunt {
         t.generateMipmaps = false;
         return t;
       });
-      const mat = new THREE.MeshBasicMaterial({ map: maps[0], color: 0x8d897c });
+      const mat = new THREE.MeshLambertMaterial({ map: maps[0], color: 0xb8b2a2 });
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.3), mat);
       const card = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.4), new THREE.MeshStandardMaterial({ color: 0xbdb7a4, roughness: 1 }));
       card.position.set(0, -0.03, -0.004);
@@ -171,7 +171,7 @@ export class HubHaunt {
     camera.getWorldDirection(this.dir);
 
     this.ringIn -= dt;
-    if (this.ringIn <= 0 && !this.answered) {
+    if (this.age > 9.0 && this.ringIn <= 0 && !this.answered) {
       this.rings++;
       this.voices.ring(PHONE);
       this.ringIn = this.rings >= 7 ? Infinity : 4.2;

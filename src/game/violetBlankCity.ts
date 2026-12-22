@@ -61,27 +61,33 @@ export class VioletBlankCity {
   constructor(_fogColor: THREE.Color, cb: BlankCityCallbacks) {
     this.cb = cb;
 
-    // Shared faded mid-century interior materials — muted real-world colors, never chalk-white!
+    // Uncanny raw chalk-plaster blank interior materials — built from memory, never painted!
     const blankWallMat = new THREE.MeshStandardMaterial({
-      color: 0x8a9687, // faded institutional sage wallpaper
-      roughness: 0.94,
+      color: 0xc8c5be, // matte chalk-white raw plaster
+      roughness: 0.96,
       metalness: 0.0,
     });
     const blankFloorMat = new THREE.MeshStandardMaterial({
-      color: 0x6b5140, // worn dark hardwood / old linoleum
-      roughness: 0.90,
+      color: 0xb8b5ae, // matte pale raw plaster floor
+      roughness: 0.95,
       metalness: 0.0,
     });
     const blankPropMat = new THREE.MeshStandardMaterial({
-      color: 0xa9987c, // aged cream enamel & varnished birch furniture
-      roughness: 0.86,
+      color: 0xd0cdc6, // featureless molded white block furniture
+      roughness: 0.92,
       metalness: 0.0,
     });
     const blankShadowMat = new THREE.MeshStandardMaterial({
-      color: 0x4d453f, // dark walnut / stained trim
-      roughness: 0.88,
+      color: 0x9b9892, // subtle recessed plaster relief
+      roughness: 0.94,
       metalness: 0.0,
     });
+    // Shared unpainted diorama interior materials (reused across all peerable storefront windows!)
+    const dioramaMats = [
+      new THREE.MeshBasicMaterial({ color: 0x9e9b95, side: THREE.BackSide }),
+      new THREE.MeshBasicMaterial({ color: 0x8f8c86, side: THREE.BackSide }),
+      new THREE.MeshBasicMaterial({ color: 0xa8a59e, side: THREE.BackSide }),
+    ];
 
     // Impressive exterior mid-century materials (contrasting sharply with the blank interiors!)
     const limestoneMat = surface(
@@ -154,7 +160,8 @@ export class VioletBlankCity {
       blankWallMat,
       blankFloorMat,
       blankPropMat,
-      blankShadowMat
+      blankShadowMat,
+      dioramaMats
     );
     // Vast new outer city south of the arrival block: residential -> midtown -> downtown core.
     // (Replaces the old single residential row; the arrival block above stays untouched.)
@@ -175,7 +182,8 @@ export class VioletBlankCity {
       blankWallMat,
       blankFloorMat,
       blankPropMat,
-      blankShadowMat
+      blankShadowMat,
+      dioramaMats
     );
     this.buildEastFourthStreetAndSubway(
       limestoneMat,
@@ -191,7 +199,8 @@ export class VioletBlankCity {
       blankWallMat,
       blankFloorMat,
       blankPropMat,
-      blankShadowMat
+      blankShadowMat,
+      dioramaMats
     );
     this.buildUnderpassAndXeaInfillFacades(
       limestoneMat,
@@ -199,10 +208,131 @@ export class VioletBlankCity {
       darkTrimMat,
       brassMat,
       windowGlassMat,
-      blankPropMat
+      blankPropMat,
+      dioramaMats
     );
 
     this.setupInteractables();
+  }
+
+  /**
+   * Articulated featureless blank silhouette (shoulders, tapered coat torso, neck, tilted ovoid head,
+   * hanging upper/lower arms & grounded feet) so its silent 180-degree turns are unmistakably chilling!
+   */
+  private buildBlankSilhouette(mat: THREE.Material, shadowMat: THREE.Material): THREE.Group {
+    const g = new THREE.Group();
+    // Shoes / ankles grounded cleanly at y = 0
+    for (const sx of [-0.095, 0.095]) {
+      const foot = slab(shadowMat, sx, 0.045, 0.04, 0.11, 0.09, 0.24, 1);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.056, 0.72, 8), mat);
+      leg.position.set(sx, 0.42, 0);
+      g.add(foot, leg);
+    }
+    // Tapered coat lower body & upper torso
+    const coat = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.24, 0.76, 10), mat);
+    coat.position.set(0, 0.82, 0);
+    coat.scale.set(1.0, 1.0, 0.66);
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.16, 0.46, 10), mat);
+    chest.position.set(0, 1.24, 0);
+    chest.scale.set(1.06, 1.0, 0.62);
+    // Broad structured shoulders + collar shadow
+    const shoulders = slab(mat, 0, 1.44, 0, 0.48, 0.11, 0.21, 1);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 0.08, 8), shadowMat);
+    collar.position.set(0, 1.50, 0);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.064, 0.13, 8), mat);
+    neck.position.set(0, 1.57, 0);
+    g.add(coat, chest, shoulders, collar, neck);
+    // Hanging motionless arms (slight forward bend toward +Z so facing direction reads clearly!)
+    for (const sx of [-1, 1]) {
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.046, 0.36, 7), mat);
+      upper.position.set(sx * 0.255, 1.26, 0.01);
+      upper.rotation.z = sx * 0.07;
+      const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.036, 0.36, 7), mat);
+      lower.position.set(sx * 0.275, 0.92, 0.055);
+      lower.rotation.x = -0.18;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.044, 7, 6), shadowMat);
+      hand.position.set(sx * 0.275, 0.73, 0.085);
+      g.add(upper, lower, hand);
+    }
+    // Elongated wiped-blank head slightly tilted forward (+Z = facing direction)
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 10), mat);
+    head.position.set(0, 1.72, 0.025);
+    head.scale.set(0.84, 1.24, 0.92);
+    head.rotation.set(0.08, 0, 0.06);
+    g.add(head);
+    return g;
+  }
+
+  /**
+   * Splits an exterior wall segment along Z or X cleanly around rectangular window openings
+   * (sill below, lintel above, solid piers left/right) so peerable windows actually look INTO rooms!
+   */
+  private addSplitWallX(
+    wallMat: THREE.Material,
+    xCenter: number,
+    thickness: number,
+    zMin: number,
+    zMax: number,
+    yMin: number,
+    yMax: number,
+    windows: Array<{ z: number; w: number; y0: number; y1: number }>
+  ): void {
+    const g = this.root;
+    const sorted = [...windows].sort((a, b) => a.z - b.z);
+    let zCur = zMin;
+    const totalH = yMax - yMin;
+    const midY = (yMin + yMax) * 0.5;
+    for (const win of sorted) {
+      const wz0 = Math.max(zMin, win.z - win.w * 0.5);
+      const wz1 = Math.min(zMax, win.z + win.w * 0.5);
+      if (wz0 > zCur + 0.01) {
+        g.add(slab(wallMat, xCenter, midY, (zCur + wz0) * 0.5, thickness, totalH, wz0 - zCur, 2));
+      }
+      if (win.y0 > yMin + 0.01) {
+        g.add(slab(wallMat, xCenter, (yMin + win.y0) * 0.5, (wz0 + wz1) * 0.5, thickness, win.y0 - yMin, wz1 - wz0, 2));
+      }
+      if (yMax > win.y1 + 0.01) {
+        g.add(slab(wallMat, xCenter, (win.y1 + yMax) * 0.5, (wz0 + wz1) * 0.5, thickness, yMax - win.y1, wz1 - wz0, 2));
+      }
+      zCur = Math.max(zCur, wz1);
+    }
+    if (zMax > zCur + 0.01) {
+      g.add(slab(wallMat, xCenter, midY, (zCur + zMax) * 0.5, thickness, totalH, zMax - zCur, 2));
+    }
+  }
+
+  private addSplitWallZ(
+    wallMat: THREE.Material,
+    zCenter: number,
+    thickness: number,
+    xMin: number,
+    xMax: number,
+    yMin: number,
+    yMax: number,
+    windows: Array<{ x: number; w: number; y0: number; y1: number }>
+  ): void {
+    const g = this.root;
+    const sorted = [...windows].sort((a, b) => a.x - b.x);
+    let xCur = xMin;
+    const totalH = yMax - yMin;
+    const midY = (yMin + yMax) * 0.5;
+    for (const win of sorted) {
+      const wx0 = Math.max(xMin, win.x - win.w * 0.5);
+      const wx1 = Math.min(xMax, win.x + win.w * 0.5);
+      if (wx0 > xCur + 0.01) {
+        g.add(slab(wallMat, (xCur + wx0) * 0.5, midY, zCenter, wx0 - xCur, totalH, thickness, 2));
+      }
+      if (win.y0 > yMin + 0.01) {
+        g.add(slab(wallMat, (wx0 + wx1) * 0.5, (yMin + win.y0) * 0.5, zCenter, wx1 - wx0, win.y0 - yMin, thickness, 2));
+      }
+      if (yMax > win.y1 + 0.01) {
+        g.add(slab(wallMat, (wx0 + wx1) * 0.5, (win.y1 + yMax) * 0.5, zCenter, wx1 - wx0, yMax - win.y1, thickness, 2));
+      }
+      xCur = Math.max(xCur, wx1);
+    }
+    if (xMax > xCur + 0.01) {
+      g.add(slab(wallMat, (xCur + xMax) * 0.5, midY, zCenter, xMax - xCur, totalH, thickness, 2));
+    }
   }
 
   /** Smooth ground height for the Outer City & X.E.A. Avenue (prevents floor clipping & supports subway stairs). */
@@ -248,7 +378,8 @@ export class VioletBlankCity {
     bWall: THREE.Material,
     bFloor: THREE.Material,
     bProp: THREE.Material,
-    bShadow: THREE.Material
+    bShadow: THREE.Material,
+    dioramaMats: THREE.Material[]
   ): void {
     const g = this.root;
 
@@ -263,22 +394,22 @@ export class VioletBlankCity {
     const ad = az1 - az0;
     const H = 3.9;
 
-    // Handsome brownstone exterior facing East (+X) onto Vesper Ave (doorway open at Z: 66.3..68.7)
-    g.add(slab(brownstone, ax0, 2.1, 63.4, 0.45, 4.2, 5.8, 2));
+    // Handsome brownstone exterior facing East (+X) onto Vesper Ave:
+    // Split north segment around peerable lobby window at Z=63.4 (Z: 62.1..64.7, Y: 0.80..2.70) so you see straight inside!
+    this.addSplitWallX(brownstone, ax0, 0.45, 60.5, 66.3, 0.0, 4.2, [{ z: 63.4, w: 2.6, y0: 0.80, y1: 2.70 }]);
     g.add(slab(brownstone, ax0, 2.1, 71.6, 0.45, 4.2, 5.8, 2));
     g.add(slab(brownstone, ax0, 3.45, 67.5, 0.45, 1.5, 2.6, 2));
     g.add(slab(brownstone, acx, 9.5, acz, aw, 11.2, ad, 3)); // tall apartment stories above
-    // Brass canopy & inviting warm entry light
+    // Brass canopy & dim porch light
     g.add(slab(trim, ax0 + 0.9, 2.85, 67.5, 1.8, 0.16, 3.2, 1));
     g.add(slab(brass, ax0 + 0.3, 2.68, 67.5, 0.08, 0.24, 1.3, 1));
-    const aptPorchLight = new THREE.PointLight(0xffd596, 2.8, 10, 1.5);
-    aptPorchLight.position.set(ax0 + 1.0, 2.6, 67.5);
-    g.add(aptPorchLight);
-    // Peerable lobby front window at Z=63.4
+    // Peerable lobby front window at Z=63.4 + frame trim
     const aptWin = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.9), glass);
-    aptWin.position.set(ax0 + 0.26, 1.75, 63.4);
+    aptWin.position.set(ax0 + 0.06, 1.75, 63.4);
     aptWin.rotation.y = Math.PI * 0.5;
     g.add(aptWin);
+    g.add(slab(trim, ax0 + 0.14, 2.74, 63.4, 0.22, 0.12, 2.76, 1));
+    g.add(slab(trim, ax0 + 0.14, 0.76, 63.4, 0.22, 0.12, 2.76, 1));
 
     // STARK BLANK CHALK-WHITE APARTMENT LOBBY INTERIOR (floor top at y = 0.065)
     g.add(slab(bFloor, acx, -0.015, acz, aw, 0.16, ad, 2));
@@ -287,8 +418,8 @@ export class VioletBlankCity {
     g.add(slab(bWall, acx, H * 0.5, az1, aw, H, 0.24, 2));
     g.add(slab(bWall, ax1, H * 0.5, acz, 0.24, H, ad, 2));
 
-    const aptIntL = new THREE.PointLight(0xffdfb4, 3.2, 13, 1.3);
-    aptIntL.position.set(-22.0, 3.3, acz);
+    const aptIntL = new THREE.PointLight(0xe4decb, 2.4, 13, 1.4);
+    aptIntL.position.set(-21.5, 3.3, acz);
     g.add(aptIntL);
 
     // Blank white mailbox bank on North wall (no numbers, no keyholes!)
@@ -309,17 +440,10 @@ export class VioletBlankCity {
     bush.position.set(-18.6, 0.92, az1 - 1.0);
     g.add(pot, bush);
 
-    // Motionless blank white figure standing silently in the far south-west corner of the lobby
-    const lfig = new THREE.Group();
+    // Motionless articulated blank white figure standing silently in the far south-west corner of the lobby
+    const lfig = this.buildBlankSilhouette(bProp, bShadow);
     lfig.position.set(-25.8, 0.065, az1 - 1.6);
     lfig.rotation.y = Math.PI * 0.35;
-    const lt = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.21, 1.48, 10), bProp);
-    lt.position.y = 0.74;
-    lt.scale.set(1.0, 1, 0.65);
-    const lh = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 10), bProp);
-    lh.position.y = 1.66;
-    lh.scale.set(0.84, 1.22, 0.9);
-    lfig.add(lt, lh);
     g.add(lfig);
     this.lobbyFigure = lfig;
 
@@ -332,36 +456,40 @@ export class VioletBlankCity {
       makeBoxFromCenter(-21.5, 0.6, az1 - 1.15, 2.6, 1.2, 1.0)
     );
 
-    // --- B. SOUTH-EAST CORNER: "PHARMACY & NEWSSTAND" (Peerable Empty White Shell, X: +16.5..+27.5, Z: +60.5..+74.5) ---
-    g.add(slab(brick, 22.0, 7.6, 67.5, 11.0, 15.2, 14.0, 3));
+    // --- B. SOUTH-EAST CORNER: "PHARMACY & NEWSSTAND" (Peerable Empty Blank Shell, X: +16.5..+27.5, Z: +60.5..+74.5) ---
+    // Upper stories (Y: 3.6..15.2) + rear core (X: 19.0..27.5, Y: 0..3.6) + side end caps + split front facade around windows!
+    g.add(slab(brick, 22.0, 9.4, 67.5, 11.0, 11.6, 14.0, 3));
+    g.add(slab(brick, 23.25, 1.8, 67.5, 8.5, 3.6, 14.0, 3));
+    g.add(slab(brick, 17.75, 1.8, 60.68, 2.5, 3.6, 0.36, 2));
+    g.add(slab(brick, 17.75, 1.8, 74.32, 2.5, 3.6, 0.36, 2));
+    this.addSplitWallX(brick, 16.68, 0.36, 60.5, 74.5, 0.0, 3.6, [
+      { z: 64.0, w: 3.0, y0: 0.58, y1: 2.72 },
+      { z: 70.5, w: 3.0, y0: 0.58, y1: 2.72 },
+    ]);
     for (const [wi, wz] of [64.0, 70.5].entries()) {
-      // Peerable aged corner-shop room cutout facing West onto Vesper Ave (muted painted walls, never white)
-      const box = new THREE.Mesh(
-        new THREE.BoxGeometry(2.4, 2.3, 3.2),
-        new THREE.MeshBasicMaterial({ color: wi === 0 ? 0x99856d : 0x74877c, side: THREE.BackSide })
-      );
-      box.position.set(17.7, 1.65, wz);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.3, 3.2), dioramaMats[wi % dioramaMats.length]);
+      box.position.set(17.9, 1.65, wz);
       g.add(box);
-      g.add(slab(bProp, 18.0, 0.45, wz, 0.9, 0.78, 1.4, 1)); // Old shop counter inside
-      const pane = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 2.15), glass);
-      pane.position.set(16.46, 1.65, wz);
+      g.add(slab(bProp, 18.1, 0.45, wz, 0.9, 0.78, 1.4, 1)); // Featureless blank shop counter inside
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 2.14), glass);
+      pane.position.set(16.54, 1.65, wz);
       pane.rotation.y = -Math.PI * 0.5;
       g.add(pane);
-      g.add(slab(trim, 16.44, 2.80, wz, 0.14, 0.16, 3.3, 1));
-      g.add(slab(trim, 16.44, 0.52, wz, 0.14, 0.16, 3.3, 1));
+      g.add(slab(trim, 16.46, 2.76, wz, 0.16, 0.14, 3.2, 1));
+      g.add(slab(trim, 16.46, 0.54, wz, 0.16, 0.14, 3.2, 1));
     }
     this.colliders.push(makeBoxFromCenter(22.0, 3, 67.5, 11.2, 6, 14.2));
 
     // --- C. STREET FURNITURE ON VESPER AVE ARRIVAL BLOCK ---
     // 1. 1950s Glass & Red/Steel Phone Booth on East sidewalk (X = +12.4, Z = +63.6)
-    g.add(slab(phoneRed, 12.4, 1.26, 63.6, 1.05, 0.12, 1.05, 1)); // roof
-    g.add(slab(phoneRed, 12.4, 2.36, 63.6, 1.08, 0.16, 1.08, 1)); // cap
+    g.add(slab(phoneRed, 12.4, 0.06, 63.6, 1.05, 0.12, 1.05, 1)); // floor base (NOT chest-height!)
+    g.add(slab(phoneRed, 12.4, 2.36, 63.6, 1.08, 0.16, 1.08, 1)); // roof cap
     for (const [px, pz] of [[-0.48, -0.48], [0.48, -0.48], [-0.48, 0.48], [0.48, 0.48]]) {
       g.add(slab(phoneRed, 12.4 + px, 1.22, 63.6 + pz, 0.08, 2.3, 0.08, 1));
     }
-    g.add(slab(trim, 12.4, 1.26, 64.06, 0.92, 2.25, 0.08, 1)); // back panel
+    g.add(slab(trim, 12.4, 1.22, 64.06, 0.92, 2.25, 0.08, 1)); // back panel
     g.add(slab(brass, 12.4, 1.38, 63.96, 0.24, 0.36, 0.12, 1)); // payphone box
-    const boothLight = new THREE.PointLight(0xffe2ad, 1.8, 5.5, 1.6);
+    const boothLight = new THREE.PointLight(0xd9ba82, 1.5, 5.5, 1.6);
     boothLight.position.set(12.4, 2.15, 63.6);
     g.add(boothLight);
     this.colliders.push(makeBoxFromCenter(12.4, 1.2, 63.6, 1.12, 2.4, 1.12));
@@ -399,7 +527,8 @@ export class VioletBlankCity {
     bWall: THREE.Material,
     bFloor: THREE.Material,
     bProp: THREE.Material,
-    bShadow: THREE.Material
+    bShadow: THREE.Material,
+    dioramaMats: THREE.Material[]
   ): void {
     const g = this.root;
 
@@ -408,13 +537,15 @@ export class VioletBlankCity {
     g.add(slab(sidewalk, -31.31, -0.07, 48.74, 29.78, 0.26, 1.48, 2));
     g.add(slab(sidewalk, -31.31, -0.07, 59.26, 29.78, 0.26, 1.48, 2));
 
-    // Streetlamps along West 4th St
-    for (const lx of [-24.0, -38.5]) {
+    // Streetlamps along West 4th St (single sparse sodium PointLight to respect lightBudget)
+    for (const [li, lx] of [-24.0, -38.5].entries()) {
       g.add(slab(trim, lx, 2.8, 48.3, 0.14, 5.6, 0.14, 1));
       g.add(slab(trim, lx, 5.55, 49.2, 0.14, 0.12, 1.8, 1));
-      const lp = new THREE.PointLight(0xd2b8ff, 3.0, 15, 1.4);
-      lp.position.set(lx, 5.1, 51.0);
-      g.add(lp);
+      if (li === 1) {
+        const lp = new THREE.PointLight(0xd4b68c, 2.4, 16, 1.5);
+        lp.position.set(lx, 5.1, 51.0);
+        g.add(lp);
+      }
     }
 
     // --- BUILDING W1: "402 VESPER ROW" (Enterable Blank Townhouse, X: -29.5..-17.0, Z: 39.0..47.9) ---
@@ -429,19 +560,19 @@ export class VioletBlankCity {
     const H = 3.85;
 
     // Impressive limestone townhouse front facing South (+Z) onto West 4th Street (door open at X: -24.0..-22.2)
+    // Split east segment around peerable front display window at X=-19.6 (X: -20.5..-18.7, Y: 0.78..2.53)!
     g.add(slab(limestone, -26.75, 2.2, z1, 5.5, 4.4, 0.45, 2));
-    g.add(slab(limestone, -19.6, 2.2, z1, 5.2, 4.4, 0.45, 2));
+    this.addSplitWallZ(limestone, z1, 0.45, -22.2, -17.0, 0.0, 4.4, [{ x: -19.6, w: 1.8, y0: 0.78, y1: 2.53 }]);
     g.add(slab(limestone, -23.1, 3.48, z1, 2.0, 1.85, 0.45, 2));
     g.add(slab(limestone, cx, 7.6, cz, w, 6.4, d, 3)); // stately upper floors
     g.add(slab(trim, -23.1, 2.76, z1 + 0.55, 2.8, 0.16, 1.1, 1)); // porch canopy
     g.add(slab(brass, -23.1, 2.58, z1 + 0.28, 0.58, 0.22, 0.08, 1)); // brass plaque "402"
-    const porchLight = new THREE.PointLight(0xffd699, 3.2, 10, 1.5);
-    porchLight.position.set(-23.1, 2.55, z1 + 0.85);
-    g.add(porchLight);
-    // Front display window looking inside
+    // Front display window looking straight into the blank townhouse!
     const w1Win = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.75), glass);
-    w1Win.position.set(-19.6, 1.65, z1 + 0.26);
+    w1Win.position.set(-19.6, 1.65, z1 + 0.06);
     g.add(w1Win);
+    g.add(slab(trim, -19.6, 2.57, z1 + 0.14, 1.96, 0.12, 0.22, 1));
+    g.add(slab(trim, -19.6, 0.74, z1 + 0.14, 1.96, 0.12, 0.22, 1));
     // Ajar front entrance door swung inward
     const door = slab(trim, -22.25, 1.24, z1 - 0.55, 1.15, 2.46, 0.08, 1);
     door.rotation.y = -0.62;
@@ -454,11 +585,9 @@ export class VioletBlankCity {
     g.add(slab(bWall, x0, H * 0.5, cz, 0.24, H, d, 2));
     g.add(slab(bWall, x1, H * 0.5, cz, 0.24, H, d, 2));
 
-    const intL1 = new THREE.PointLight(0xffd9ad, 3.2, 12, 1.3);
-    intL1.position.set(-20.2, 3.3, cz);
-    const intL2 = new THREE.PointLight(0xf5d2a4, 3.0, 12, 1.3);
-    intL2.position.set(-26.4, 3.3, cz);
-    g.add(intL1, intL2);
+    const intL1 = new THREE.PointLight(0xe6dfd0, 2.6, 14, 1.35);
+    intL1.position.set(-23.2, 3.3, cz);
+    g.add(intL1);
 
     // Blank Dining Table + 4 Chairs + Blank Plates
     g.add(slab(bProp, -19.8, 0.84, 43.2, 1.9, 0.08, 1.05, 1));
@@ -494,50 +623,54 @@ export class VioletBlankCity {
     g.add(slab(bShadow, -21.2, 1.24, z0 + 0.16, 1.04, 2.32, 0.05, 1));
 
     // North-west infill wall closing gap between 402 Vesper Row (X=-29.5) and Mercer Flat (X=-46.2)
-    g.add(slab(brownstone, -37.85, 6.2, 43.4, 16.7, 12.4, 9.0, 3));
-    for (const wx of [-33.5, -41.5]) {
-      const pbox = new THREE.Mesh(
-        new THREE.BoxGeometry(2.6, 2.1, 1.8),
-        new THREE.MeshBasicMaterial({ color: wx < 0 ? 0x8b7b67 : 0x758a80, side: THREE.BackSide })
-      );
-      pbox.position.set(wx, 1.65, 47.0);
+    // Split around the two peerable diorama windows so players see the stark blank interiors through the glass!
+    g.add(slab(brownstone, -37.85, 7.9, 43.4, 16.7, 9.0, 9.0, 3)); // upper floors Y: 3.4..12.4
+    g.add(slab(brownstone, -37.85, 1.7, 42.35, 16.7, 3.4, 6.9, 3)); // rear core behind dioramas Z: 38.9..45.8
+    this.addSplitWallZ(brownstone, 47.72, 0.36, -46.2, -29.5, 0.0, 3.4, [
+      { x: -41.5, w: 2.4, y0: 0.70, y1: 2.60 },
+      { x: -33.5, w: 2.4, y0: 0.70, y1: 2.60 },
+    ]);
+    for (const [wi, wx] of [-33.5, -41.5].entries()) {
+      const pbox = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.1, 1.8), dioramaMats[wi % dioramaMats.length]);
+      pbox.position.set(wx, 1.65, 46.7);
       g.add(pbox);
-      g.add(slab(bProp, wx, 0.50, 46.8, 0.65, 0.82, 0.65, 1));
+      g.add(slab(bProp, wx, 0.50, 46.6, 0.65, 0.82, 0.65, 1));
       const wpane = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.9), glass);
-      wpane.position.set(wx, 1.65, 47.92);
+      wpane.position.set(wx, 1.65, 47.86);
       g.add(wpane);
-      g.add(slab(trim, wx, 2.66, 47.94, 2.65, 0.14, 0.14, 1));
-      g.add(slab(trim, wx, 0.64, 47.94, 2.65, 0.14, 0.14, 1));
+      g.add(slab(trim, wx, 2.64, 47.92, 2.65, 0.14, 0.16, 1));
+      g.add(slab(trim, wx, 0.66, 47.92, 2.65, 0.14, 0.16, 1));
     }
 
-    // --- BUILDING W2: SOUTH SIDE OF WEST 4TH ST — "404–408 PEERABLE TOWNHOUSE ROW" (X: -46.2..-27.5, Z: 60.1..68.0) ---
-    g.add(slab(limestone, -36.85, 6.4, 64.1, 18.7, 12.8, 8.0, 3));
-    const whColors = [0x8a7c68, 0x7d727e, 0x8d8262];
+    // --- BUILDING W2: SOUTH SIDE OF WEST 4TH ST — "404–408 PEERABLE TOWNHOUSE ROW" (X: -46.2..-27.5, Z: 60.1..68.1) ---
+    g.add(slab(limestone, -36.85, 8.1, 64.1, 18.7, 9.4, 8.0, 3)); // upper floors Y: 3.4..12.8
+    g.add(slab(limestone, -36.85, 1.7, 65.35, 18.7, 3.4, 5.5, 3)); // rear core behind dioramas Z: 62.6..68.1
+    this.addSplitWallZ(limestone, 60.28, 0.36, -46.2, -27.5, 0.0, 3.4, [
+      { x: -42.8, w: 2.35, y0: 0.65, y1: 2.65 },
+      { x: -36.8, w: 2.35, y0: 0.65, y1: 2.65 },
+      { x: -30.8, w: 2.35, y0: 0.65, y1: 2.65 },
+    ]);
     for (const [wi, wx] of [-30.8, -36.8, -42.8].entries()) {
-      const box = new THREE.Mesh(
-        new THREE.BoxGeometry(2.5, 2.2, 2.2),
-        new THREE.MeshBasicMaterial({ color: whColors[wi], side: THREE.BackSide })
-      );
-      box.position.set(wx, 1.65, 61.2);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.2, 2.2), dioramaMats[wi % dioramaMats.length]);
+      box.position.set(wx, 1.65, 61.5);
       g.add(box);
       if (wi === 0) {
-        g.add(slab(bProp, wx, 0.45, 61.3, 0.52, 0.76, 0.52, 1)); // Lone chair facing the blank wall
+        g.add(slab(bProp, wx, 0.45, 61.5, 0.52, 0.76, 0.52, 1)); // Lone chair facing the blank wall
       } else if (wi === 1) {
-        g.add(slab(bProp, wx, 0.36, 61.4, 1.6, 0.52, 0.95, 1)); // Featureless white bed block
+        g.add(slab(bProp, wx, 0.36, 61.6, 1.6, 0.52, 0.95, 1)); // Featureless white bed block
       } else {
-        // Motionless white silhouette standing in the corner of the blank room!
-        const sT = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.20, 1.44, 8), bShadow);
-        sT.position.set(wx + 0.55, 0.78, 61.7);
-        const sH = new THREE.Mesh(new THREE.SphereGeometry(0.125, 8, 8), bShadow);
-        sH.position.set(wx + 0.55, 1.65, 61.7);
-        g.add(sT, sH);
+        // Motionless articulated silhouette standing in the corner of the blank room facing the window!
+        const winFig = this.buildBlankSilhouette(bShadow, trim);
+        winFig.position.set(wx + 0.42, 0.55, 61.9);
+        winFig.rotation.y = Math.PI;
+        g.add(winFig);
       }
       const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 2.0), glass);
-      pane.position.set(wx, 1.65, 60.08);
+      pane.position.set(wx, 1.65, 60.14);
       pane.rotation.y = Math.PI;
       g.add(pane);
-      g.add(slab(trim, wx, 2.72, 60.06, 2.55, 0.14, 0.14, 1));
-      g.add(slab(trim, wx, 0.58, 60.06, 2.55, 0.14, 0.14, 1));
+      g.add(slab(trim, wx, 2.70, 60.08, 2.55, 0.14, 0.16, 1));
+      g.add(slab(trim, wx, 0.60, 60.08, 2.55, 0.14, 0.16, 1));
     }
 
     // --- BUILDING W3: "406 MERCER FLAT" — CRACKED HOLLOW SCENERY OVER PITCH-BLACK VOID! (X: -56.4..-46.2, Z: 48.5..59.5) ---
@@ -579,7 +712,7 @@ export class VioletBlankCity {
     g.add(slab(bShadow, -49.5, 0.74, 50.5, 0.44, 0.16, 0.85, 1)); // Blank pillow
     g.add(slab(bProp, -52.8, 0.62, 57.6, 1.35, 1.12, 0.68, 1)); // Blank dresser
     g.add(slab(bProp, -53.2, 0.48, 51.0, 1.12, 0.82, 0.68, 1)); // Blank crib near the hollow void!
-    const flatL = new THREE.PointLight(0xf0cfa4, 2.7, 12, 1.35);
+    const flatL = new THREE.PointLight(0xe0dacb, 2.2, 12, 1.4);
     flatL.position.set(-50.5, 3.2, fcz);
     g.add(flatL);
 
@@ -628,7 +761,8 @@ export class VioletBlankCity {
     bWall: THREE.Material,
     bFloor: THREE.Material,
     bProp: THREE.Material,
-    bShadow: THREE.Material
+    bShadow: THREE.Material,
+    dioramaMats: THREE.Material[]
   ): void {
     const g = this.root;
 
@@ -637,12 +771,14 @@ export class VioletBlankCity {
     g.add(slab(sidewalk, 31.41, -0.07, 48.74, 29.98, 0.26, 1.48, 2));
     g.add(slab(sidewalk, 31.41, -0.07, 59.26, 29.98, 0.26, 1.48, 2));
 
-    for (const lx of [24.0, 39.0]) {
+    for (const [li, lx] of [24.0, 39.0].entries()) {
       g.add(slab(trim, lx, 2.8, 48.3, 0.14, 5.6, 0.14, 1));
       g.add(slab(trim, lx, 5.55, 49.2, 0.14, 0.12, 1.8, 1));
-      const lp = new THREE.PointLight(0xdcc8ff, 3.0, 15, 1.4);
-      lp.position.set(lx, 5.1, 51.0);
-      g.add(lp);
+      if (li === 1) {
+        const lp = new THREE.PointLight(0xd4b68c, 2.4, 16, 1.5);
+        lp.position.set(lx, 5.1, 51.0);
+        g.add(lp);
+      }
     }
 
     // --- BUILDING E1: "VESPER MERCANTILE & LUNCHEONETTE" (X: +17.0..+29.6, Z: 39.0..47.9) ---
@@ -657,8 +793,9 @@ export class VioletBlankCity {
     const H = 3.9;
 
     // Corner storefront facing South (+Z) onto East 4th St (wide open doorway X: +22.0..+24.4)
-    g.add(slab(limestone, 19.5, 2.2, z1, 5.0, 4.4, 0.45, 2));
-    g.add(slab(limestone, 27.0, 2.2, z1, 5.2, 4.4, 0.45, 2));
+    // Split both storefront segments cleanly around the two display windows so the blank shelves & stools are visible from outside!
+    this.addSplitWallZ(limestone, z1, 0.45, 17.0, 22.0, 0.0, 4.4, [{ x: 19.5, w: 3.2, y0: 0.60, y1: 2.75 }]);
+    this.addSplitWallZ(limestone, z1, 0.45, 24.4, 29.6, 0.0, 4.4, [{ x: 27.0, w: 3.2, y0: 0.60, y1: 2.75 }]);
     g.add(slab(limestone, 23.2, 3.5, z1, 2.6, 1.8, 0.45, 2));
     g.add(slab(limestone, cx, 7.8, cz, w, 6.8, d, 3));
     // Mid-century angled storefront awning & brass fascia
@@ -668,8 +805,10 @@ export class VioletBlankCity {
     g.add(slab(brass, cx, 3.34, z1 + 0.28, 6.2, 0.34, 0.08, 1));
     for (const wx of [19.5, 27.0]) {
       const pane = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 2.15), glass);
-      pane.position.set(wx, 1.68, z1 + 0.25);
+      pane.position.set(wx, 1.68, z1 + 0.06);
       g.add(pane);
+      g.add(slab(trim, wx, 2.79, z1 + 0.14, 3.32, 0.12, 0.22, 1));
+      g.add(slab(trim, wx, 0.56, z1 + 0.14, 3.32, 0.12, 0.22, 1));
     }
 
     // STARK BLANK STOREFRONT & LUNCHEONETTE INTERIOR (top at y = 0.065)
@@ -679,11 +818,9 @@ export class VioletBlankCity {
     g.add(slab(bWall, x0, H * 0.5, cz, 0.24, H, d, 2));
     g.add(slab(bWall, x1, H * 0.5, cz, 0.24, H, d, 2));
 
-    const shopL1 = new THREE.PointLight(0xffe0b0, 3.4, 12, 1.3);
-    shopL1.position.set(20.5, 3.4, cz);
-    const shopL2 = new THREE.PointLight(0xf2d5aa, 3.2, 12, 1.3);
-    shopL2.position.set(26.5, 3.4, cz);
-    g.add(shopL1, shopL2);
+    const shopL1 = new THREE.PointLight(0xe4decb, 2.6, 15, 1.35);
+    shopL1.position.set(23.5, 3.4, cz);
+    g.add(shopL1);
 
     // Blank white shelving stocked with dozens of featureless unlabeled white blocks & cylinders!
     for (const sx of [17.7, 20.6]) {
@@ -715,51 +852,52 @@ export class VioletBlankCity {
       g.add(mug);
     }
 
-    // Uncanny Blank White Shopkeeper behind the counter — silently turns to stare when you aren't looking!
-    const fig = new THREE.Group();
+    // Uncanny Articulated Blank White Shopkeeper behind the counter — silently turns 180° when you look away!
+    const fig = this.buildBlankSilhouette(bProp, bShadow);
     fig.position.set(28.2, 0.065, 42.6);
     fig.rotation.y = -Math.PI * 0.5;
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.48, 10), bProp);
-    torso.position.y = 0.74;
-    torso.scale.set(1.0, 1, 0.65);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.135, 10, 10), bProp);
-    head.position.y = 1.66;
-    head.scale.set(0.84, 1.22, 0.9);
-    fig.add(torso, head);
     g.add(fig);
     this.shopFigure = fig;
 
     // North-East infill building with peerable blank windows (X: 29.6..46.4, Z: 39.0..47.9)
-    g.add(slab(brick, 38.0, 6.4, 43.4, 16.8, 12.8, 9.0, 3));
+    g.add(slab(brick, 38.0, 8.1, 43.4, 16.8, 9.4, 9.0, 3)); // upper floors Y: 3.4..12.8
+    g.add(slab(brick, 38.0, 1.7, 42.25, 16.8, 3.4, 6.7, 3)); // rear core behind dioramas Z: 38.9..45.6
+    this.addSplitWallZ(brick, 47.72, 0.36, 29.6, 46.4, 0.0, 3.4, [
+      { x: 34.2, w: 2.4, y0: 0.65, y1: 2.65 },
+      { x: 41.8, w: 2.4, y0: 0.65, y1: 2.65 },
+    ]);
     for (const [wi, wx] of [34.2, 41.8].entries()) {
-      const box = new THREE.Mesh(
-        new THREE.BoxGeometry(2.6, 2.2, 2.0),
-        new THREE.MeshBasicMaterial({ color: wi === 0 ? 0x7a8a84 : 0x978270, side: THREE.BackSide })
-      );
-      box.position.set(wx, 1.65, 46.9);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.2, 2.0), dioramaMats[wi % dioramaMats.length]);
+      box.position.set(wx, 1.65, 46.6);
       g.add(box);
-      g.add(slab(bProp, wx - 0.5, 0.68, 46.8, 0.45, 1.1, 0.35, 1));
-      g.add(slab(bProp, wx + 0.5, 0.68, 46.8, 0.45, 1.1, 0.35, 1));
+      g.add(slab(bProp, wx - 0.5, 0.68, 46.6, 0.45, 1.1, 0.35, 1));
+      g.add(slab(bProp, wx + 0.5, 0.68, 46.6, 0.45, 1.1, 0.35, 1));
       const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 2.0), glass);
-      pane.position.set(wx, 1.65, 47.92);
+      pane.position.set(wx, 1.65, 47.86);
       g.add(pane);
+      g.add(slab(trim, wx, 2.70, 47.92, 2.6, 0.14, 0.16, 1));
+      g.add(slab(trim, wx, 0.60, 47.92, 2.6, 0.14, 0.16, 1));
     }
 
-    // --- BUILDING E2: SOUTH SIDE OF EAST 4TH ST — CIVIC BENCH & PEERABLE BOOKSHOP/TAILOR (X: 27.5..46.4, Z: 60.1..68.0) ---
-    g.add(slab(limestone, 36.95, 6.2, 64.1, 18.9, 12.4, 8.0, 3));
+    // --- BUILDING E2: SOUTH SIDE OF EAST 4TH ST — CIVIC BENCH & PEERABLE BOOKSHOP/TAILOR (X: 27.5..46.4, Z: 60.1..68.1) ---
+    g.add(slab(limestone, 36.95, 7.9, 64.1, 18.9, 9.0, 8.0, 3)); // upper floors Y: 3.4..12.4
+    g.add(slab(limestone, 36.95, 1.7, 65.25, 18.9, 3.4, 5.7, 3)); // rear core behind dioramas Z: 62.4..68.1
+    this.addSplitWallZ(limestone, 60.28, 0.36, 27.5, 46.4, 0.0, 3.4, [
+      { x: 32.0, w: 2.6, y0: 0.65, y1: 2.65 },
+      { x: 39.5, w: 2.6, y0: 0.65, y1: 2.65 },
+    ]);
     for (const [wi, wx] of [32.0, 39.5].entries()) {
-      const box = new THREE.Mesh(
-        new THREE.BoxGeometry(2.8, 2.2, 2.0),
-        new THREE.MeshBasicMaterial({ color: wi === 0 ? 0x8c7a62 : 0x777f8b, side: THREE.BackSide })
-      );
-      box.position.set(wx, 1.65, 61.1);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.2, 2.0), dioramaMats[(wi + 1) % dioramaMats.length]);
+      box.position.set(wx, 1.65, 61.4);
       g.add(box);
       // Blank white shelf of blank books
-      g.add(slab(bShadow, wx, 1.25, 61.8, 2.2, 1.6, 0.36, 1));
+      g.add(slab(bShadow, wx, 1.25, 62.0, 2.2, 1.6, 0.36, 1));
       const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.0), glass);
-      pane.position.set(wx, 1.65, 60.08);
+      pane.position.set(wx, 1.65, 60.14);
       pane.rotation.y = Math.PI;
       g.add(pane);
+      g.add(slab(trim, wx, 2.70, 60.08, 2.8, 0.14, 0.16, 1));
+      g.add(slab(trim, wx, 0.60, 60.08, 2.8, 0.14, 0.16, 1));
     }
     // Civic Bench + Situation X-550 Lockdown Notice leaflet
     g.add(slab(limestone, 34.0, 0.42, 59.1, 2.1, 0.52, 0.62, 1));
@@ -788,16 +926,18 @@ export class VioletBlankCity {
       const sy = -0.20 * (s + 1);
       g.add(slab(subwayTile, sx, sy - 0.18, 54.0, 0.78, 0.36, 4.8, 1));
     }
-    // Tiled stairwell side walls & lower landing floor
+    // Tiled stairwell side walls & lower landing floor (rear enclosure walls rise cleanly up to support ceiling!)
     g.add(slab(subwayTile, 50.0, -0.7, 51.5, 7.6, 3.2, 0.24, 2));
     g.add(slab(subwayTile, 50.0, -0.7, 56.5, 7.6, 3.2, 0.24, 2));
+    g.add(slab(subwayTile, 51.0, 1.0, 51.5, 5.4, 1.8, 0.28, 2)); // anchored north enclosure wall up to ceiling
+    g.add(slab(subwayTile, 51.0, 1.0, 56.5, 5.4, 1.8, 0.28, 2)); // anchored south enclosure wall up to ceiling
     g.add(slab(subwayTile, 52.6, -1.62, 54.0, 2.4, 0.34, 4.8, 1));
     // THE UNCANNY DEAD-END: Seamless flat blank concrete wall completely sealing the bottom of the subway stairs!
-    g.add(slab(bWall, 53.45, 0.2, 54.0, 0.36, 3.9, 4.9, 2));
-    g.add(slab(subwayTile, 50.8, 1.9, 54.0, 5.6, 0.3, 5.2, 2)); // Concrete ceiling overhang above lower steps
+    g.add(slab(bWall, 53.45, 0.05, 54.0, 0.36, 3.9, 4.9, 2));
+    g.add(slab(subwayTile, 51.0, 1.92, 54.0, 5.4, 0.28, 5.3, 2)); // Concrete ceiling anchored cleanly onto side walls & dead-end wall
     // Side walls framing the East end of 4th St around the subway entrance
-    g.add(slab(brick, 49.5, 4.5, 49.2, 6.4, 9.0, 4.4, 2));
-    g.add(slab(brick, 49.5, 4.5, 58.8, 6.4, 9.0, 4.4, 2));
+    g.add(slab(brick, 50.0, 4.5, 49.2, 7.6, 9.0, 4.4, 2));
+    g.add(slab(brick, 50.0, 4.5, 58.8, 7.6, 9.0, 4.4, 2));
 
     this.colliders.push(
       // Mercantile E1 (door open X: 22.0..24.4 at Z=47.9)
@@ -813,9 +953,9 @@ export class VioletBlankCity {
       makeBoxFromCenter(38.0, 2.5, 47.8, 16.8, 5, 0.6),
       makeBoxFromCenter(36.95, 2.5, 60.2, 18.9, 5, 0.6),
       makeBoxFromCenter(34.0, 0.4, 59.1, 2.2, 0.9, 0.7),
-      // Subway stairwell walls & dead-end blank concrete wall at X = 53.4
-      makeBoxFromCenter(49.5, 2, 49.5, 6.6, 5, 4.0),
-      makeBoxFromCenter(49.5, 2, 58.5, 6.6, 5, 4.0),
+      // Widened subway stairwell side colliders (width=8.0, center X=50.0, minY=-2.0) & dead-end wall at X=53.45
+      makeBoxFromCenter(50.0, 1.25, 49.5, 8.0, 6.5, 4.0),
+      makeBoxFromCenter(50.0, 1.25, 58.5, 8.0, 6.5, 4.0),
       makeBoxFromCenter(53.45, 0.5, 54.0, 0.6, 6, 5.4)
     );
   }
@@ -829,25 +969,36 @@ export class VioletBlankCity {
     trim: THREE.Material,
     brass: THREE.Material,
     glass: THREE.Material,
-    bProp: THREE.Material
+    bProp: THREE.Material,
+    dioramaMats: THREE.Material[]
   ): void {
     const g = this.root;
 
     // Downtown commercial canyon lining the underpass approach (Z: +26..+39):
-    // taller office towers, dense window grids, painted shop interiors, shelving and awnings.
+    // taller office towers, dark charcoal window grids, split peerable blank storefront dioramas & awnings.
     const towerMats = [
-      new THREE.MeshStandardMaterial({ color: 0x4f4a59, roughness: 0.9 }),
-      new THREE.MeshStandardMaterial({ color: 0x57483f, roughness: 0.9 }),
-      new THREE.MeshStandardMaterial({ color: 0x3f5052, roughness: 0.9 }),
+      new THREE.MeshStandardMaterial({ color: 0x3b3744, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ color: 0x423835, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ color: 0x303b3e, roughness: 0.92 }),
     ];
-    const darkGlass = new THREE.MeshStandardMaterial({ color: 0x171b26, roughness: 0.22, metalness: 0.25 });
+    const darkGlass = new THREE.MeshStandardMaterial({ color: 0x0e1018, roughness: 0.24, metalness: 0.22 });
     const awnMats = [
-      new THREE.MeshStandardMaterial({ color: 0x6b3f42, roughness: 0.85 }),
-      new THREE.MeshStandardMaterial({ color: 0x3d5b5e, roughness: 0.85 }),
+      new THREE.MeshStandardMaterial({ color: 0x4f2e32, roughness: 0.88 }),
+      new THREE.MeshStandardMaterial({ color: 0x2c4246, roughness: 0.88 }),
     ];
     for (const sgn of [-1, 1]) {
       const fx = sgn * 16.5;
-      g.add(slab(sgn < 0 ? limestone : brownstone, sgn * 22.0, 6.2, 32.5, 11.0, 12.4, 13.0, 3));
+      const baseMat = sgn < 0 ? limestone : brownstone;
+      // Upper 4-storey street wall (Y: 3.4..12.4) + rear core behind dioramas (|X|: 18.8..27.5, Y: 0..3.4)
+      g.add(slab(baseMat, sgn * 22.0, 7.9, 32.5, 11.0, 9.0, 13.0, 3));
+      g.add(slab(baseMat, sgn * 23.15, 1.7, 32.5, 8.7, 3.4, 13.0, 3));
+      g.add(slab(baseMat, sgn * 17.65, 1.7, 26.18, 2.3, 3.4, 0.36, 2));
+      g.add(slab(baseMat, sgn * 17.65, 1.7, 38.82, 2.3, 3.4, 0.36, 2));
+      // Street-facing facade split cleanly around both peerable showroom windows!
+      this.addSplitWallX(baseMat, sgn * 16.68, 0.36, 26.0, 39.0, 0.0, 3.4, [
+        { z: 29.2, w: 2.6, y0: 0.65, y1: 2.65 },
+        { z: 35.8, w: 2.6, y0: 0.65, y1: 2.65 },
+      ]);
       // Taller office storeys rising above the 4-storey street wall
       const upH = 12.4 + (sgn < 0 ? 9.6 : 12.8);
       g.add(slab(towerMats[sgn < 0 ? 0 : 1], sgn * 22.4, (12.4 + upH) * 0.5, 32.0, 9.2, upH - 12.4, 11.8, 2));
@@ -860,23 +1011,22 @@ export class VioletBlankCity {
           g.add(slab(trim, towerFace - sgn * 0.05, wy + 0.78, wz, 0.18, 0.14, 2.0, 1));
         }
       }
-      // Ground-floor showroom cutouts: aged painted rooms, shelves and fabric awnings
-      const roomCols = sgn < 0 ? [0x8f7c66, 0x73877e] : [0x7d6a76, 0x947f64];
+      // Ground-floor showroom cutouts: stark raw-plaster blank rooms, featureless shelves & awnings
       for (const [wi, wz] of [29.2, 35.8].entries()) {
         const box = new THREE.Mesh(
           new THREE.BoxGeometry(2.2, 2.2, 2.8),
-          new THREE.MeshBasicMaterial({ color: roomCols[wi], side: THREE.BackSide })
+          dioramaMats[(wi + (sgn > 0 ? 1 : 0)) % dioramaMats.length]
         );
-        box.position.set(sgn * 17.6, 1.65, wz);
+        box.position.set(sgn * 17.85, 1.65, wz);
         g.add(box);
-        // Shop fittings visible through the glass
-        g.add(slab(bProp, sgn * 17.8, 0.32, wz, 0.9, 0.52, 1.4, 1));
-        g.add(slab(trim, sgn * 17.9, 1.55, wz - 1.02, 0.55, 1.55, 0.28, 1));
+        // Featureless shop fittings clearly visible through the glass
+        g.add(slab(bProp, sgn * 18.0, 0.32, wz, 0.9, 0.52, 1.4, 1));
+        g.add(slab(trim, sgn * 18.1, 1.55, wz - 1.02, 0.55, 1.55, 0.28, 1));
         for (let k = 0; k < 3; k++) {
-          g.add(slab(bProp, sgn * 17.62, 0.88 + k * 0.42, wz - 1.02, 0.32, 0.28, 0.42, 1));
+          g.add(slab(bProp, sgn * 17.82, 0.88 + k * 0.42, wz - 1.02, 0.32, 0.28, 0.42, 1));
         }
         const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.0), glass);
-        pane.position.set(fx - sgn * 0.04, 1.65, wz);
+        pane.position.set(fx + sgn * 0.06, 1.65, wz);
         pane.rotation.y = sgn < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
         g.add(pane);
         g.add(slab(trim, fx - sgn * 0.06, 2.70, wz, 0.14, 0.16, 2.8, 1));
@@ -887,10 +1037,12 @@ export class VioletBlankCity {
         g.add(slab(trim, fx - sgn * 0.11, 3.62, wz, 0.16, 0.52, 3.15, 1));
         g.add(slab(brass, fx - sgn * 0.17, 3.62, wz, 0.08, 0.24, 2.3, 1));
       }
-      // Subtle warm sodium underpass glow under the elevated South Expressway
-      const underL = new THREE.PointLight(0xbfa4e8, 2.4, 18, 1.4);
-      underL.position.set(sgn * 7.5, 5.4, 36.0);
-      g.add(underL);
+      // Single dim sodium underpass light on the West side to keep PointLight budget tight
+      if (sgn < 0) {
+        const underL = new THREE.PointLight(0xd9b07a, 2.6, 22, 1.45);
+        underL.position.set(0.0, 5.4, 36.0);
+        g.add(underL);
+      }
     }
 
     // X.E.A. North Sidewalk Flanking Infill Facades (cleanly sealing Z: -24.8..-19.0 at X = ±16.5)

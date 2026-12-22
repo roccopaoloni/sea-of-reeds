@@ -13,16 +13,20 @@ import {
   GameArea,
   GiantSyncEvent,
   GreenActionPayload,
+  GreenUncleanSyncState,
   GreenWorldSnapshot,
   LobbyPlayerInfo,
   LobbySnapshot,
   NetMessage,
   PlayerPose,
   LevelActionPayload,
+  RedMonsterSync,
   RedWorldSnapshot,
   SharedLevelArea,
   VioletActionPayload,
+  VioletClimaxSyncState,
   VioletWorldSnapshot,
+  YellowWorldSnapshot,
 } from './protocol';
 import { VoiceAudioManager } from './voiceAudio';
 
@@ -125,15 +129,22 @@ export interface NetworkCallbacks {
   onGreenSnapshot: (state: GreenWorldSnapshot) => void;
   onVioletAction: (payload: VioletActionPayload) => void;
   onVioletSnapshot: (state: VioletWorldSnapshot) => void;
+  onYellowSnapshot?: (state: YellowWorldSnapshot) => void;
   onRedSnapshot: (state: RedWorldSnapshot) => void;
+  onGreenMonsterSync?: (state: GreenUncleanSyncState) => void;
+  onVioletClimaxSync?: (state: VioletClimaxSyncState) => void;
+  onRedMonsterSync?: (state: RedMonsterSync) => void;
   onGiantEvent: (event: GiantSyncEvent) => void;
   onGiantPose: (pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number) => void;
   onDirectorHaunt: (targetId: string, kind: DirectorHauntKind) => void;
+  onCameraFlash?: (peerId: string, pos: [number, number, number]) => void;
+  onRemoteShot?: (peerId: string, pos: [number, number, number]) => void;
   onPeerDisconnected: (peerId: string) => void;
   onHostDisconnected: (reason: string) => void;
   getBlueSnapshotForJoiner: () => BlueWorldSnapshot | undefined;
   getGreenSnapshotForJoiner: () => GreenWorldSnapshot | undefined;
   getVioletSnapshotForJoiner: () => VioletWorldSnapshot | undefined;
+  getYellowSnapshotForJoiner?: () => YellowWorldSnapshot | undefined;
   getRedSnapshotForJoiner: () => RedWorldSnapshot | undefined;
 }
 
@@ -173,6 +184,8 @@ export class NetworkManager {
   private dialbacks: Map<string, DataConnection> = new Map();
   private dialbackTimers: Map<string, number> = new Map();
   private voiceCalls: Map<string, MediaConnection> = new Map();
+  private voiceCallMeta: Map<string, { startedAt: number; hasStream: boolean }> = new Map();
+  private acquiringMic = false;
   private localStream: MediaStream | null = null;
 
   private latestPoses: Map<string, PlayerPose> = new Map();
@@ -482,6 +495,9 @@ export class NetworkManager {
             if (msg.violetState) {
               this.cb.onVioletSnapshot(msg.violetState);
             }
+            if (msg.yellowState) {
+              this.cb.onYellowSnapshot?.(msg.yellowState);
+            }
             if (msg.redState) {
               this.cb.onRedSnapshot(msg.redState);
             }
@@ -669,9 +685,40 @@ export class NetworkManager {
     this.dialbackTimers.set(peerId, timer);
   }
 
-  /** Periodic retry hook: rebuilds voice calls that failed (e.g. NAT hole-punch dropped). */
+  /** Periodic retry hook: recovers late mic streams and rebuilds failed/stalled voice calls. */
   public maintainVoiceMesh(): void {
     if (!this.peer || !this.lobby || !this.isOnline()) return;
+    if (!this.localStream && !this.acquiringMic) {
+      this.acquiringMic = true;
+      void this.acquireStreamSafely()
+        .then((stream) => {
+          if (stream) {
+            this.localStream = stream;
+            this.syncVoiceMesh();
+          }
+        })
+        .finally(() => {
+          this.acquiringMic = false;
+        });
+    }
+    const now = Date.now();
+    for (const [peerId, call] of [...this.voiceCalls.entries()]) {
+      const meta = this.voiceCallMeta.get(peerId);
+      const pc = (call as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+      const iceState = pc?.iceConnectionState;
+      const failed = iceState === 'failed' || iceState === 'closed';
+      const stalled = meta && !meta.hasStream && now - meta.startedAt > 11_000;
+      if (failed || stalled) {
+        try {
+          call.close();
+        } catch {
+          // ignore
+        }
+        this.voiceCalls.delete(peerId);
+        this.voiceCallMeta.delete(peerId);
+        this.voice.removeRemoteStream(peerId);
+      }
+    }
     this.syncVoiceMesh();
   }
 
@@ -688,6 +735,7 @@ export class NetworkManager {
           // ignore
         }
         this.voiceCalls.delete(peerId);
+        this.voiceCallMeta.delete(peerId);
         this.voice.removeRemoteStream(peerId);
       }
     }
@@ -701,18 +749,23 @@ export class NetworkManager {
           const call = this.peer.call(p.id, this.localStream);
           if (!call) continue;
           this.voiceCalls.set(p.id, call);
+          this.voiceCallMeta.set(p.id, { startedAt: Date.now(), hasStream: false });
           call.on('stream', (remoteStream) => {
+            const m = this.voiceCallMeta.get(p.id);
+            if (m) m.hasStream = true;
             this.voice.attachRemoteStream(p.id, remoteStream);
           });
           call.on('close', () => {
             if (this.voiceCalls.get(p.id) === call) {
               this.voiceCalls.delete(p.id);
+              this.voiceCallMeta.delete(p.id);
             }
             this.voice.removeRemoteStream(p.id);
           });
           call.on('error', () => {
             if (this.voiceCalls.get(p.id) === call) {
               this.voiceCalls.delete(p.id);
+              this.voiceCallMeta.delete(p.id);
             }
             this.voice.removeRemoteStream(p.id);
           });
@@ -778,6 +831,7 @@ export class NetworkManager {
         const blueState = this.lobby.activeArea === 'blue' ? this.cb.getBlueSnapshotForJoiner() : undefined;
         const greenState = this.lobby.activeArea === 'green' ? this.cb.getGreenSnapshotForJoiner() : undefined;
         const violetState = this.lobby.activeArea === 'violet' ? this.cb.getVioletSnapshotForJoiner() : undefined;
+        const yellowState = this.lobby.activeArea === 'yellow' ? this.cb.getYellowSnapshotForJoiner?.() : undefined;
         const redState = this.lobby.activeArea === 'red' ? this.cb.getRedSnapshotForJoiner() : undefined;
         conn.send({
           type: 'welcome',
@@ -786,6 +840,7 @@ export class NetworkManager {
           blueState,
           greenState,
           violetState,
+          yellowState,
           redState,
           levelActions: this.levelLog,
         } satisfies NetMessage);
@@ -839,6 +894,20 @@ export class NetworkManager {
 
       case 'director_haunt_req': {
         this.hostTryGrantDirectorHaunt(conn.peer, msg.kind ?? 'behind');
+        break;
+      }
+
+      case 'camera_flash': {
+        const fwd: NetMessage = { type: 'camera_flash', peerId: conn.peer, pos: msg.pos };
+        this.broadcast(fwd);
+        this.cb.onCameraFlash?.(conn.peer, msg.pos);
+        break;
+      }
+
+      case 'remote_shot': {
+        const fwd: NetMessage = { type: 'remote_shot', peerId: conn.peer, pos: msg.pos };
+        this.broadcast(fwd);
+        this.cb.onRemoteShot?.(conn.peer, msg.pos);
         break;
       }
 
@@ -941,8 +1010,24 @@ export class NetworkManager {
         this.cb.onVioletSnapshot(msg.state);
         break;
 
+      case 'yellow_snapshot':
+        this.cb.onYellowSnapshot?.(msg.state);
+        break;
+
       case 'red_snapshot':
         this.cb.onRedSnapshot(msg.state);
+        break;
+
+      case 'green_monster_sync':
+        this.cb.onGreenMonsterSync?.(msg.state);
+        break;
+
+      case 'violet_climax_sync':
+        this.cb.onVioletClimaxSync?.(msg.state);
+        break;
+
+      case 'red_monster_sync':
+        this.cb.onRedMonsterSync?.(msg.state);
         break;
 
       case 'enter_level':
@@ -970,6 +1055,14 @@ export class NetworkManager {
 
       case 'director_haunt':
         this.cb.onDirectorHaunt(msg.targetId, msg.kind ?? 'behind');
+        break;
+
+      case 'camera_flash':
+        if (msg.peerId !== this.myId) this.cb.onCameraFlash?.(msg.peerId, msg.pos);
+        break;
+
+      case 'remote_shot':
+        if (msg.peerId !== this.myId) this.cb.onRemoteShot?.(msg.peerId, msg.pos);
         break;
 
       default:
@@ -1209,8 +1302,8 @@ export class NetworkManager {
     const target = preferred ?? nonRepeat[Math.floor(Math.random() * nonRepeat.length)];
 
     this.lastDirectorHauntTarget = target.id;
-    // Long global room cooldown (~5.5–7.5 min) so mimic orders & sudden-silence scares stay genuinely rare & solo-only!
-    this.nextDirectorHauntAt = now + 330_000 + Math.random() * 120_000;
+    // Tighter global room cooldown (~1.5–2.4 min) so co-op squads regularly doubt what only one player hears/sees!
+    this.nextDirectorHauntAt = now + 95_000 + Math.random() * 50_000;
 
     if (target.id === this.myId) {
       this.cb.onDirectorHaunt(target.id, kind);
@@ -1219,6 +1312,26 @@ export class NetworkManager {
       if (conn && conn.open) {
         conn.send({ type: 'director_haunt', targetId: target.id, kind } satisfies NetMessage);
       }
+    }
+  }
+
+  public sendCameraFlash(pos: [number, number, number]): void {
+    if (!this.isOnline()) return;
+    const msg: NetMessage = { type: 'camera_flash', peerId: this.myId, pos };
+    if (this.isHost()) {
+      this.broadcast(msg);
+    } else {
+      this.sendToHost(msg);
+    }
+  }
+
+  public sendRemoteShot(pos: [number, number, number]): void {
+    if (!this.isOnline()) return;
+    const msg: NetMessage = { type: 'remote_shot', peerId: this.myId, pos };
+    if (this.isHost()) {
+      this.broadcast(msg);
+    } else {
+      this.sendToHost(msg);
     }
   }
 
@@ -1240,6 +1353,8 @@ export class NetworkManager {
         p.extracted = true;
         this.broadcastLobbyState();
       }
+    } else if (payload.action === 'player_killed') {
+      this.hostMarkPlayerKilled(payload.actorId);
     }
     this.broadcast({ type: 'blue_action', payload });
     this.cb.onBlueAction(payload);
@@ -1314,6 +1429,30 @@ export class NetworkManager {
   public hostBroadcastRedSnapshot(state: RedWorldSnapshot): void {
     if (!this.isHost()) return;
     this.broadcast({ type: 'red_snapshot', state });
+  }
+
+  /** Periodic + event-driven Yellow state sync (floor, safe, gun, Auditor, deck). */
+  public hostBroadcastYellowSnapshot(state: YellowWorldSnapshot): void {
+    if (!this.isHost()) return;
+    this.broadcast({ type: 'yellow_snapshot', state });
+  }
+
+  /** Host-authoritative Green Unclean sync (shared squad aggro, crawl position, stealth). */
+  public hostBroadcastGreenMonsterSync(state: GreenUncleanSyncState): void {
+    if (!this.isHost()) return;
+    this.broadcast({ type: 'green_monster_sync', state });
+  }
+
+  /** Host-authoritative Violet Climax Giant sync (single shared colossus on Vesper Ave). */
+  public hostBroadcastVioletClimaxSync(state: VioletClimaxSyncState): void {
+    if (!this.isHost()) return;
+    this.broadcast({ type: 'violet_climax_sync', state });
+  }
+
+  /** Host-authoritative Red Tube-10 breach & Harvester sync. */
+  public hostBroadcastRedMonsterSync(state: RedMonsterSync): void {
+    if (!this.isHost()) return;
+    this.broadcast({ type: 'red_monster_sync', state });
   }
 
   public hostBroadcastGiantEvent(event: GiantSyncEvent): void {

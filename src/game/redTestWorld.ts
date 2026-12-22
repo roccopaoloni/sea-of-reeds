@@ -18,9 +18,14 @@ import {
   surface,
   swatch,
 } from './level';
-import { HimApparition, RedHarvester } from './overhaulMonsters';
+import { HarvesterSyncState, HimApparition, RedHarvester } from './overhaulMonsters';
 import { WatcherCrowd } from './watchers';
 import type { RedEnding, RedWorldSnapshot } from '../net/protocol';
+
+export interface RedMonsterSync {
+  breached: boolean;
+  harvester: HarvesterSyncState;
+}
 
 const R = 9;
 const TALL = 24;
@@ -73,7 +78,7 @@ export class RedTestWorld extends LevelWorld {
   private beamAngle = 1.2;
   private beamSpeed = 0.34;
   private pillarMat = new THREE.MeshBasicMaterial({ color: 0xffd9c4, fog: false });
-  private pillarLight = new THREE.PointLight(0xfff2ea, 26, 24, 1.3);
+  private pillarLight = new THREE.PointLight(0xffd8cc, 12, 20, 1.5);
   private hits = 0;
   private touched = 0;
   private crowd = new WatcherCrowd({ farFadeStart: 60, farFadeEnd: 120 });
@@ -88,7 +93,7 @@ export class RedTestWorld extends LevelWorld {
   private ember = new THREE.PointLight(0xff6a1a, 0, 26, 1.2);
   private door: THREE.Mesh;
   private doorOpen = 0;
-  private doorLampMat: THREE.MeshBasicMaterial | null = null;
+  private doorSocketMats: THREE.MeshStandardMaterial[] = [];
   private ready = false;
 
   private screens: Array<{ ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture }> = [];
@@ -97,16 +102,18 @@ export class RedTestWorld extends LevelWorld {
   private reels: THREE.Object3D[] = [];
   private logRead = false;
   private logReadTimer = 0;
+  private himObserved = false;
+  private himSeenTimer = 0;
   private agentDocRead = false;
   private edictDocRead = false;
   private severed = false;
   private hallDoor: THREE.Mesh;
 
-  // Act 2 Observation Abyss ("HIM" + glowing blue-liquid energy pipes)
+  // Act 2 Observation Abyss ("HIM" + dark industrial pipes with recessed blue sight-glass strips)
   private him: HimApparition;
   private himSurge = 0;
   private himGlassCracked = false;
-  private pipeMaterials: THREE.MeshBasicMaterial[] = [];
+  private pipeMaterials: THREE.MeshStandardMaterial[] = [];
 
   // Act 3 Tank Hall + Red Harvester Chase + 2 Bulkhead Purification Steam Valves
   private tankLights: THREE.PointLight[] = [];
@@ -121,15 +128,21 @@ export class RedTestWorld extends LevelWorld {
   private valveB = false;
   private valveAMesh: THREE.Mesh | null = null;
   private valveBMesh: THREE.Mesh | null = null;
-  private steamA: THREE.Mesh | null = null;
-  private steamB: THREE.Mesh | null = null;
+  private valveLampAMat: THREE.MeshStandardMaterial | null = null;
+  private valveLampBMat: THREE.MeshStandardMaterial | null = null;
+  private valveLightA: THREE.PointLight | null = null;
+  private valveLightB: THREE.PointLight | null = null;
+  private steamAPuffs: Array<{ sprite: THREE.Sprite; base: THREE.Vector3; dir: number; phase: number }> = [];
+  private steamBPuffs: Array<{ sprite: THREE.Sprite; base: THREE.Vector3; dir: number; phase: number }> = [];
   private steamATimer = 0;
   private steamBTimer = 0;
   private mirrorBlastDoor: THREE.Mesh;
   private mirrorBlastOpen = 0;
   private mirrorSealedBehind = false;
   private klaxonLight: THREE.PointLight;
+  private klaxonBeaconHead: THREE.Object3D | null = null;
   private poundTimer = 0;
+  private mirrorAnomalySnapped = false;
 
   // Act 4 Mirror Chamber
   private reflection = new Figure('./models/player.glb', { hide: ['HeldDisc'], glow: 1.1 });
@@ -148,11 +161,13 @@ export class RedTestWorld extends LevelWorld {
   private pane: THREE.Mesh;
   private photoPlinthLight: THREE.PointLight;
   private plinthCards: THREE.Mesh[] = [];
+  private plinthCardInnerMats: THREE.MeshStandardMaterial[] = [];
+  private plinthPhotosRefreshed = false;
 
   private cues = new Set<string>();
   private timers: number[] = [];
   private fog = new THREE.FogExp2(0x1b0705, 0.028);
-  private hemi = new THREE.HemisphereLight(0xb06a55, 0x2a0d09, 0.55);
+  private hemi = new THREE.HemisphereLight(0x884c3d, 0x1a0806, 0.22);
   private boxes: BoxCollider[] = [];
   private tankColliders: BoxCollider[] = [];
   private _colliders: BoxCollider[] = [];
@@ -175,13 +190,15 @@ export class RedTestWorld extends LevelWorld {
 
     this.door = this.buildDiscRoom();
     this.hallDoor = this.buildComputerRoom();
-    this.him = new HimApparition(new THREE.Vector3(26, DEEP - 9.5, -28), 1.85);
+    // Place HIM close outside the East glass (15.8m -> surges right up to x = 11.2 pressing against x = 8.4 glass!)
+    this.him = new HimApparition(new THREE.Vector3(15.8, DEEP - 7.8, -28), 1.85);
     this.him.group.rotation.y = -Math.PI * 0.5;
     this.act2Root.add(this.him.group);
 
     this.mirrorBlastDoor = this.buildTankHall();
-    this.klaxonLight = new THREE.PointLight(0xff2a14, 0, 24, 1.3);
-    this.klaxonLight.position.set(0, DEEP + 5.8, Z.hall - 15);
+    // Anchor red klaxon light to a rotating ceiling beacon at the blast door (never glued to player's forehead!)
+    this.klaxonLight = new THREE.PointLight(0xff2612, 0, 22, 1.5);
+    this.klaxonLight.position.set(0, DEEP + 6.1, Z.mirrorRoom + 1.8);
     this.act3Root.add(this.klaxonLight);
 
     this.harvester = new RedHarvester(this.scene, new THREE.Vector3(4.1, DEEP, Z.hall - 25.6));
@@ -265,6 +282,7 @@ export class RedTestWorld extends LevelWorld {
     s.add(pillar, this.pillarLight);
     this.boxes.push(boxCollider(0, 0, 1.4, 1.4, 0, 4));
 
+    // 3 spinning volumetric light beams with fragment-shader monolith-fin shadow clipping!
     for (let i = 0; i < 3; i++) {
       const g = new THREE.PlaneGeometry(R - 0.6, 4.4, 1, 1);
       g.translate((R - 0.6) / 2 + 0.6, 2.2, 0);
@@ -273,11 +291,24 @@ export class RedTestWorld extends LevelWorld {
         depthWrite: false,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
-        uniforms: { uPower: { value: 1 }, uTime: { value: 0 } },
+        uniforms: { uPower: { value: 1 }, uTime: { value: 0 }, uBeamAngle: { value: 0 } },
         vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-        fragmentShader: `varying vec2 vUv; uniform float uPower; uniform float uTime;
-          void main(){ float top=smoothstep(1.0,0.55,vUv.y); float d=fract(vUv.x*9.0-uTime*0.8+vUv.y*2.0);
-          gl_FragColor=vec4(vec3(1.0,0.52,0.4),uPower*top*(0.24-0.11*vUv.x)*(0.82+0.18*step(0.5,d))); }`,
+        fragmentShader: `varying vec2 vUv; uniform float uPower; uniform float uTime; uniform float uBeamAngle;
+          void main(){
+            float r = 0.6 + vUv.x * 8.4;
+            float occ = 1.0;
+            for (int k = 0; k < 6; k++) {
+              float fa = float(k) * 1.04719755 + 0.5;
+              float da = abs(atan(sin(uBeamAngle - fa), cos(uBeamAngle - fa)));
+              float inShadow = (1.0 - smoothstep(0.105, 0.135, da)) * smoothstep(4.95, 5.22, r);
+              occ *= (1.0 - inShadow);
+            }
+            if (occ < 0.02) discard;
+            float top = smoothstep(1.0, 0.55, vUv.y);
+            float d = fract(vUv.x * 9.0 - uTime * 0.8 + vUv.y * 2.0);
+            float a = uPower * occ * top * (0.24 - 0.11 * vUv.x) * (0.82 + 0.18 * step(0.5, d));
+            gl_FragColor = vec4(vec3(1.0, 0.48, 0.34), a);
+          }`,
       });
       const b = new THREE.Mesh(g, mat);
       this.beams.push(b);
@@ -318,42 +349,42 @@ export class RedTestWorld extends LevelWorld {
       s.add(wedge);
     }
 
-    // Heavy bulkhead shutter sealing the north stairwell: riveted steel + hazard bands so it
-    // reads as a mechanical door (not just another patch of wall). It sinks into the floor when unlocked.
+    // Dark weathered iron-and-stone ritual bulkhead (replaces yellow/black sci-fi hazard stripes!)
     const doorTex = swatch(64, 64, 29, (c, w, h, r) => {
-      speckle('#3d4448', ['#2a3034', '#525b60'], 0.9)(c, w, h, r);
-      c.fillStyle = '#b8862a';
-      for (let y = 0; y < h; y += 16) {
-        c.fillRect(0, y, w, 5);
-        c.fillStyle = '#14110c';
-        for (let x = -8; x < w; x += 16) {
-          c.beginPath();
-          c.moveTo(x, y + 5);
-          c.lineTo(x + 8, y);
-          c.lineTo(x + 16, y);
-          c.lineTo(x + 8, y + 5);
-          c.fill();
-        }
-        c.fillStyle = '#b8862a';
-      }
-      c.fillStyle = '#1a1d20';
+      speckle('#28201e', ['#1b1412', '#382c28', '#221815'], 1.1)(c, w, h, r);
+      c.fillStyle = '#120b09';
       c.fillRect(w / 2 - 2, 0, 4, h);
-      c.fillStyle = '#aeb9be';
-      for (let y = 8; y < h; y += 28) {
-        c.fillRect(4, y, 3, 3);
-        c.fillRect(w - 7, y, 3, 3);
+      for (let y = 12; y < h; y += 18) {
+        c.fillRect(0, y, w, 2);
+      }
+      c.fillStyle = '#4c3a32';
+      for (let y = 6; y < h; y += 18) {
+        c.fillRect(5, y, 3, 3);
+        c.fillRect(w - 8, y, 3, 3);
       }
     });
-    const door = slab(surface(doorTex), 0, 1.35, -R + 0.05, 2.9, 2.7, 0.25, 2.5);
+    const door = slab(surface(doorTex, { metalness: 0.35, roughness: 0.85 }), 0, 1.35, -R + 0.05, 2.9, 2.7, 0.25, 2.5);
     s.add(door);
-    // Twin warning beacons over the shutter + visible stair-pit glow beyond it.
-    this.doorLampMat = new THREE.MeshBasicMaterial({ color: 0xff2a14 });
-    for (const sx of [-1, 1]) {
-      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.14), this.doorLampMat);
-      lamp.position.set(sx * 1.05, 2.86, -R - 0.04);
-      s.add(lamp);
+    // 3 dark recessed iron-and-stone disc sockets burning dull ember-red as each scorched disc is lifted!
+    const socketRimMat = new THREE.MeshStandardMaterial({ color: 0x241916, roughness: 0.88, metalness: 0.35 });
+    for (let i = 0; i < 3; i++) {
+      const sx = (i - 1) * 0.72;
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.21, 0.12, 12), socketRimMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(sx, 2.86, -R + 0.04);
+      const discMat = new THREE.MeshStandardMaterial({
+        color: 0x1a0b08,
+        emissive: 0x8f200e,
+        emissiveIntensity: 0.06,
+        roughness: 0.65,
+      });
+      this.doorSocketMats.push(discMat);
+      const core = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.14, 12), discMat);
+      core.rotation.x = Math.PI / 2;
+      core.position.set(sx, 2.86, -R + 0.05);
+      s.add(rim, core);
     }
-    const pitGlow = new THREE.PointLight(0xff3a20, 4.5, 7, 1.6);
+    const pitGlow = new THREE.PointLight(0x9a2414, 2.6, 6.5, 1.6);
     pitGlow.position.set(0, 1.1, -R - 1.2);
     s.add(pitGlow);
     return door;
@@ -410,32 +441,52 @@ export class RedTestWorld extends LevelWorld {
     s.add(obsGlass);
     this.boxes.push(boxCollider(8, cz, 0.24, d, -5, 0));
 
-    // Subterranean Energy Pipe & Broken Vat Abyss beyond East Observation Window (X = +10..+36)
-    const pipeGlowBlue = new THREE.MeshBasicMaterial({ color: 0x3ec6ff });
-    const pipeGlowCyan = new THREE.MeshBasicMaterial({ color: 0x72e6ff });
-    this.pipeMaterials.push(pipeGlowBlue, pipeGlowCyan);
-    const steelMat = surface(swatch(16, 16, 61, speckle('#2c2d30', ['#1c1d1f', '#3d3e42'], 0.8)), { metalness: 0.4 });
+    // Subterranean Dark Metallic Energy Pipes with thin recessed blue sight-glass strips (no unlit electric cyan!)
+    const steelMat = surface(swatch(16, 16, 61, speckle('#26282b', ['#18191b', '#36383c'], 0.8)), {
+      metalness: 0.62,
+      roughness: 0.44,
+    });
+    const sightGlassA = new THREE.MeshStandardMaterial({
+      color: 0x16384c,
+      emissive: 0x185c82,
+      emissiveIntensity: 0.72,
+      roughness: 0.22,
+      metalness: 0.2,
+    });
+    const sightGlassB = new THREE.MeshStandardMaterial({
+      color: 0x1c465c,
+      emissive: 0x206f94,
+      emissiveIntensity: 0.64,
+      roughness: 0.22,
+      metalness: 0.2,
+    });
+    this.pipeMaterials.push(sightGlassA, sightGlassB);
 
     for (let i = 0; i < 6; i++) {
       const pz = -18 - i * 4.2;
       const px = 14.5 + (i % 2) * 5.2;
-      // Towering glowing blue-liquid conduit pipes rising out of the red fog!
-      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 28, 8), i % 2 === 0 ? pipeGlowBlue : pipeGlowCyan);
+      // Dark metallic conduit pipe with thin recessed blue sight-glass strip facing the observation window!
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 28, 10), steelMat);
       pipe.position.set(px, DEEP - 1, pz);
       s.add(pipe);
-      // Heavy industrial collar rings
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.10, 26, 0.14), i % 2 === 0 ? sightGlassA : sightGlassB);
+      strip.position.set(px - 0.50, DEEP - 1, pz);
+      s.add(strip);
       for (const ry of [-6, 0, 5]) {
         const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.76, 0.45, 8), steelMat);
         ring.position.set(px, DEEP + ry, pz);
         s.add(ring);
       }
     }
-    // Horizontal energy bus pipes bridging across the chasm
+    // Horizontal dark metallic energy bus pipes bridging across the chasm
     for (const py of [DEEP + 4.4, DEEP - 3.5]) {
-      const hpipe = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 28, 8), pipeGlowBlue);
+      const hpipe = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 28, 8), steelMat);
       hpipe.rotation.x = Math.PI / 2;
       hpipe.position.set(17.5, py, cz);
       s.add(hpipe);
+      const hstrip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 26), sightGlassA);
+      hstrip.position.set(17.18, py, cz);
+      s.add(hstrip);
     }
     // 5 shattered colossal containment vats far below in the cavern!
     for (let i = 0; i < 5; i++) {
@@ -444,8 +495,8 @@ export class RedTestWorld extends LevelWorld {
       vat.rotation.z = (i % 2 ? 1 : -1) * 0.14;
       s.add(vat);
     }
-    const abyssGlow = new THREE.PointLight(0x2ea4e8, 22, 34, 1.2);
-    abyssGlow.position.set(15.5, DEEP + 1.5, cz);
+    const abyssGlow = new THREE.PointLight(0x246b94, 6.0, 28, 1.35);
+    abyssGlow.position.set(14.0, DEEP + 1.5, cz);
     s.add(abyssGlow);
 
     // North & South computer room walls
@@ -458,20 +509,25 @@ export class RedTestWorld extends LevelWorld {
       s.add(slab(wall, 0, DEEP + 3.1, z, g * 2, 0.8, 0.2, 2.5));
     }
 
+    // Real steel observation console/ledge running beneath p1 & p2 at x = 7.45 so papers NEVER float in mid-air!
+    s.add(slab(steelMat, 7.52, DEEP + 0.46, cz, 0.78, 0.92, d - 1.2, 1.5));
+    s.add(slab(steelMat, 7.48, DEEP + 0.94, cz, 0.86, 0.06, d - 1.0, 1.5));
+    this.boxes.push(boxCollider(7.52, cz, 0.82, d - 1.2, -5, -2.9));
+
     // Pre-add Mainframe & Desk colliders synchronously so there's zero async race!
     this.boxes.push(
       boxCollider(-7.4, -28, 1, 15, -5, 0),
       boxCollider(0, -29, 1.7, 0.9, -5, -2.8)
     );
 
-    // Visible recovered document papers on the observation ledge & side desk
-    const paperMat = new THREE.MeshBasicMaterial({ color: 0xe6d6b0 });
+    // Visible recovered document papers resting solidly flush on the East steel observation console!
+    const paperMat = new THREE.MeshStandardMaterial({ color: 0xd6c7a2, roughness: 0.92 });
     const p1 = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.40), paperMat);
     p1.rotation.x = -Math.PI / 2;
-    p1.position.set(7.45, DEEP + 0.98, -26.5);
+    p1.position.set(7.45, DEEP + 0.975, -26.5);
     const p2 = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.40), paperMat);
     p2.rotation.x = -Math.PI / 2;
-    p2.position.set(7.45, DEEP + 0.98, -31.2);
+    p2.position.set(7.45, DEEP + 0.975, -31.2);
     s.add(p1, p2);
 
     const l = new THREE.PointLight(0xbfe0c8, 11, 15, 1.4);
@@ -551,41 +607,92 @@ export class RedTestWorld extends LevelWorld {
       }
     }
 
-    // 2 Accessible Purification Steam Valve Consoles flanking the open central walkway (no dead-end wall pinch!)
+    // 2 Grounded Industrial Steam Valve Consoles with overhead rusted cage lamps (no arcade scale-pulsing or neon cones!)
     const pillarMat = surface(swatch(16, 16, 63, speckle('#3a2c28', ['#261b18', '#4c3a34'], 0.9)), { metalness: 0.35 });
-    const valveGeo = new THREE.TorusGeometry(0.32, 0.052, 6, 12);
-    const valveMatA = new THREE.MeshStandardMaterial({ color: 0xc83824, emissive: 0x5c1408, roughness: 0.45 });
-    const valveMatB = new THREE.MeshStandardMaterial({ color: 0xc83824, emissive: 0x5c1408, roughness: 0.45 });
-    const steamMat = new THREE.MeshBasicMaterial({ color: 0xe6f2f6, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
-    const steamGeo = new THREE.ConeGeometry(1.15, 5.2, 10, 1, true);
+    const cageMat = new THREE.MeshStandardMaterial({ color: 0x3b261c, roughness: 0.86, metalness: 0.55 });
+    const valveGeo = new THREE.TorusGeometry(0.30, 0.048, 6, 12);
+    const valveMatA = new THREE.MeshStandardMaterial({ color: 0x7a2a20, roughness: 0.58, metalness: 0.32 });
+    const valveMatB = new THREE.MeshStandardMaterial({ color: 0x7a2a20, roughness: 0.58, metalness: 0.32 });
+
+    // Soft radial steam-puff sprite texture (replaces giant cartoon ConeGeometry megaphones!)
+    const puffCanvas = document.createElement('canvas');
+    puffCanvas.width = 64;
+    puffCanvas.height = 64;
+    const pctx = puffCanvas.getContext('2d')!;
+    const pg = pctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    pg.addColorStop(0, 'rgba(225,236,240,0.62)');
+    pg.addColorStop(0.55, 'rgba(195,212,218,0.24)');
+    pg.addColorStop(1, 'rgba(180,198,205,0)');
+    pctx.fillStyle = pg;
+    pctx.fillRect(0, 0, 64, 64);
+    const puffTex = new THREE.CanvasTexture(puffCanvas);
+
+    const buildCageLamp = (x: number, z: number): { bulbMat: THREE.MeshStandardMaterial; light: THREE.PointLight } => {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.55, 6), cageMat);
+      stem.position.set(x, DEEP + 1.72, z);
+      const hood = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.12, 8), cageMat);
+      hood.position.set(x, DEEP + 1.96, z);
+      const bulbMat = new THREE.MeshStandardMaterial({
+        color: 0xd89644,
+        emissive: 0xc2681a,
+        emissiveIntensity: 0.85,
+        roughness: 0.35,
+      });
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), bulbMat);
+      bulb.position.set(x, DEEP + 1.88, z);
+      const light = new THREE.PointLight(0xd98436, 1.8, 5.5, 1.8);
+      light.position.set(x, DEEP + 1.82, z);
+      s.add(stem, hood, bulb, light);
+      return { bulbMat, light };
+    };
+
+    const makeSteamPuffs = (x: number, z: number, dir: number) => {
+      const list: Array<{ sprite: THREE.Sprite; base: THREE.Vector3; dir: number; phase: number }> = [];
+      for (let k = 0; k < 6; k++) {
+        const sp = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: puffTex, transparent: true, opacity: 0, depthWrite: false })
+        );
+        sp.visible = false;
+        s.add(sp);
+        list.push({ sprite: sp, base: new THREE.Vector3(x, DEEP + 1.24, z), dir, phase: k / 6 });
+      }
+      return list;
+    };
 
     // West Valve Console at (-2.55, -45.2) facing +X into the aisle
     s.add(slab(pillarMat, -2.75, DEEP + 0.72, -45.2, 0.36, 1.44, 0.42, 1));
     const va = new THREE.Mesh(valveGeo, valveMatA);
     va.position.set(-2.52, DEEP + 1.24, -45.2);
     va.rotation.y = Math.PI / 2;
-    va.scale.setScalar(1.35);
-    const sa = new THREE.Mesh(steamGeo, steamMat.clone());
-    sa.rotation.z = -Math.PI / 2;
-    sa.position.set(0.2, DEEP + 1.25, -45.2);
-    sa.visible = false;
+    va.scale.setScalar(1.15);
     this.valveAMesh = va;
-    this.steamA = sa;
+    const lampA = buildCageLamp(-2.75, -45.2);
+    this.valveLampAMat = lampA.bulbMat;
+    this.valveLightA = lampA.light;
+    this.steamAPuffs = makeSteamPuffs(-2.4, -45.2, 1);
 
     // East Valve Console at (+2.55, -56.4) facing -X into the aisle
     s.add(slab(pillarMat, 2.75, DEEP + 0.72, -56.4, 0.36, 1.44, 0.42, 1));
     const vb = new THREE.Mesh(valveGeo, valveMatB);
     vb.position.set(2.52, DEEP + 1.24, -56.4);
     vb.rotation.y = -Math.PI / 2;
-    vb.scale.setScalar(1.35);
-    const sb = new THREE.Mesh(steamGeo, steamMat.clone());
-    sb.rotation.z = Math.PI / 2;
-    sb.position.set(-0.2, DEEP + 1.25, -56.4);
-    sb.visible = false;
+    vb.scale.setScalar(1.15);
     this.valveBMesh = vb;
-    this.steamB = sb;
+    const lampB = buildCageLamp(2.75, -56.4);
+    this.valveLampBMat = lampB.bulbMat;
+    this.valveLightB = lampB.light;
+    this.steamBPuffs = makeSteamPuffs(2.4, -56.4, -1);
 
-    s.add(va, vb, sa, sb);
+    // Ceiling-mounted rotating red klaxon beacon above the Mirror Chamber blast door!
+    const beaconMount = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.28, 8), cageMat);
+    beaconMount.position.set(0, DEEP + 6.85, Z.mirrorRoom + 1.8);
+    const beaconDome = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.14, 0.24, 8),
+      new THREE.MeshStandardMaterial({ color: 0x7a120a, emissive: 0x9e180c, emissiveIntensity: 0.4, roughness: 0.3 })
+    );
+    beaconDome.position.set(0, DEEP + 6.62, Z.mirrorRoom + 1.8);
+    this.klaxonBeaconHead = beaconDome;
+    s.add(va, vb, beaconMount, beaconDome);
     this.boxes.push(
       boxCollider(-2.75, -45.2, 0.42, 0.48, -5, -2.4),
       boxCollider(2.75, -56.4, 0.42, 0.48, -5, -2.4)
@@ -600,7 +707,7 @@ export class RedTestWorld extends LevelWorld {
     const t10z = Z.hall - 4 - 4 * 5.4;
     const puddle = new THREE.Mesh(
       new THREE.CircleGeometry(2.6, 12),
-      new THREE.MeshBasicMaterial({ color: 0x3b6e44, transparent: true, opacity: 0.72, depthWrite: false })
+      new THREE.MeshStandardMaterial({ color: 0x1c2b18, roughness: 0.36, metalness: 0.14, transparent: true, opacity: 0.86, depthWrite: false })
     );
     puddle.rotation.x = -Math.PI / 2;
     puddle.position.set(t10x - 0.65, DEEP + 0.025, t10z + 0.4);
@@ -658,21 +765,79 @@ export class RedTestWorld extends LevelWorld {
     this.boxes.push(boxCollider(-3.1, Z.mirror + 1.3, 0.7, 0.7, -5, 0));
     for (const sx of [-1, 1]) s.add(slab(wall, sx * 3.35, DEEP + 1.6, Z.mirror, 2.3, 3.3, 0.22, 2));
     s.add(slab(wall, 0, DEEP + 2.98, Z.mirror, 4.4, 0.6, 0.22, 2));
+    // Crisp dark oxidized-iron perimeter molding + low-haze fog-exempt antique mirror pane
+    const mirrorFrameMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.68, metalness: 0.55 });
+    s.add(
+      slab(mirrorFrameMat, 0, DEEP + 2.71, Z.mirror + 0.04, 4.58, 0.09, 0.14, 1),
+      slab(mirrorFrameMat, 0, DEEP + 0.04, Z.mirror + 0.04, 4.58, 0.08, 0.14, 1),
+      slab(mirrorFrameMat, -2.24, DEEP + 1.38, Z.mirror + 0.04, 0.09, 2.72, 0.14, 1),
+      slab(mirrorFrameMat, 2.24, DEEP + 1.38, Z.mirror + 0.04, 0.09, 2.72, 0.14, 1)
+    );
     const pane = new THREE.Mesh(
       new THREE.PlaneGeometry(4.4, 2.7),
-      new THREE.MeshBasicMaterial({ color: 0x9fb4b8, transparent: true, opacity: 0.025, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0x8da6ae, transparent: true, opacity: 0.055, depthWrite: false, fog: false })
     );
     pane.position.set(0, DEEP + 1.35, Z.mirror);
     s.add(pane);
 
-    // Visibly staged Polaroid spread + warm amber overhead lamp on the side plinth (matches actual evidence count!)
-    const photoCardMat = new THREE.MeshBasicMaterial({ color: 0xf0ead8 });
-    const photoDarkMat = new THREE.MeshBasicMaterial({ color: 0x161c20 });
+    // Visibly staged Polaroid spread with REAL saved photo textures (or weathered silver-halide prints!)
+    const storedPrints: string[] = [];
+    try {
+      const raw = localStorage.getItem('sea_of_reeds_photos_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Array<{ prints?: string[]; figure?: boolean }>;
+        if (Array.isArray(parsed)) {
+          const anom = parsed.filter((p) => p?.figure && p.prints?.length);
+          const others = parsed.filter((p) => !p?.figure && p.prints?.length);
+          for (const p of [...anom, ...others]) {
+            const url = p.prints![p.prints!.length - 1];
+            if (typeof url === 'string' && storedPrints.length < 3) storedPrints.push(url);
+          }
+        }
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+    const texLoader = new THREE.TextureLoader();
+    const makeWeatheredHalideTex = (seed: number): THREE.CanvasTexture => {
+      const c = document.createElement('canvas');
+      c.width = 96;
+      c.height = 96;
+      const g = c.getContext('2d')!;
+      const bg = g.createRadialGradient(48, 44, 8, 48, 48, 62);
+      bg.addColorStop(0, '#5a554c');
+      bg.addColorStop(0.6, '#2d2a25');
+      bg.addColorStop(1, '#141210');
+      g.fillStyle = bg;
+      g.fillRect(0, 0, 96, 96);
+      // Faint ghostly harness silhouette in the silver-halide print
+      g.fillStyle = 'rgba(12, 11, 10, 0.72)';
+      g.beginPath();
+      g.ellipse(48 + (seed - 1) * 7, 30, 8, 11, 0, 0, Math.PI * 2);
+      g.fill();
+      g.fillRect(36 + (seed - 1) * 7, 40, 24, 42);
+      for (let k = 0; k < 220; k++) {
+        const gx = (k * 37 + seed * 19) % 96;
+        const gy = (k * 53 + seed * 11) % 96;
+        g.fillStyle = k % 2 ? 'rgba(210,198,175,0.14)' : 'rgba(15,12,10,0.22)';
+        g.fillRect(gx, gy, 2, 2);
+      }
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    };
+
+    const photoCardMat = new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.85 });
     for (let i = 0; i < 3; i++) {
       const card = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.006, 0.21), photoCardMat);
       card.position.set(-3.1 + (i - 1) * 0.14, DEEP + 1.03 + i * 0.005, Z.mirror + 1.3 + (i % 2) * 0.06);
       card.rotation.y = (i - 1) * 0.32;
-      const inner = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.14), photoDarkMat);
+      const fallbackTex = makeWeatheredHalideTex(i);
+      const printTex = storedPrints[i] ? texLoader.load(storedPrints[i]) : fallbackTex;
+      printTex.colorSpace = THREE.SRGBColorSpace;
+      const innerMat = new THREE.MeshStandardMaterial({ map: printTex, roughness: 0.55 });
+      this.plinthCardInnerMats.push(innerMat);
+      const inner = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.14), innerMat);
       inner.rotation.x = -Math.PI / 2;
       inner.position.set(0, 0.004, -0.015);
       card.add(inner);
@@ -736,9 +901,9 @@ export class RedTestWorld extends LevelWorld {
         if (me.isMesh) {
           me.material = new THREE.MeshStandardMaterial({
             color: 0x0a0706,
-            emissive: 0xff5a1c,
-            emissiveIntensity: 0.35,
-            roughness: 0.5,
+            emissive: 0x6e200c,
+            emissiveIntensity: 0.16,
+            roughness: 0.55,
           });
         }
       });
@@ -832,7 +997,7 @@ export class RedTestWorld extends LevelWorld {
         if (i === 4 && sx === -1) this.twinInTank.group.position.set(x, DEEP + 1.25, z);
         else if (!isTube10) this.tanked.add(x, DEEP + 1.05 + (n % 3) * 0.12, z, sx < 0 ? Math.PI / 2 : -Math.PI / 2, 0.95, 0.12);
       }
-      const l = new THREE.PointLight(0x58b4ea, 11, 11, 1.4);
+      const l = new THREE.PointLight(0x5292b8, 3.2, 10, 1.6);
       l.position.set(0, DEEP + 3, Z.hall - 4 - i * 5.4);
       this.tankLights.push(l);
       this.act3Root.add(l);
@@ -916,7 +1081,7 @@ export class RedTestWorld extends LevelWorld {
       },
       {
         id: 'r_valve_a',
-        label: 'E · TURN RED STEAM VALVE — WEST (1 OF 2)',
+        label: 'E · BLEED WEST VALVE',
         position: new THREE.Vector3(-2.35, DEEP + 1.25, -45.2),
         size: [0.55, 0.55, 0.55],
         radius: 1.95,
@@ -925,7 +1090,7 @@ export class RedTestWorld extends LevelWorld {
       },
       {
         id: 'r_valve_b',
-        label: 'E · TURN RED STEAM VALVE — EAST (2 OF 2)',
+        label: 'E · BLEED EAST VALVE',
         position: new THREE.Vector3(2.35, DEEP + 1.25, -56.4),
         size: [0.55, 0.55, 0.55],
         radius: 1.95,
@@ -952,7 +1117,7 @@ export class RedTestWorld extends LevelWorld {
         size: [0.9, 0.9, 0.9],
         radius: 2.1,
         enabled: () => {
-          const ok = glass() && this.host.evidence >= PHOTO_EVIDENCE_NEEDED;
+          const ok = glass() && this.effectiveEvidence >= PHOTO_EVIDENCE_NEEDED;
           if (ok) this.setVoteLabel('r_photo', 'E · HOLD UP THE PHOTOGRAPHS');
           return ok;
         },
@@ -960,14 +1125,14 @@ export class RedTestWorld extends LevelWorld {
       },
       {
         id: 'r_photo_no',
-        label: `PHOTOGRAPHS (${this.host.evidence}/${PHOTO_EVIDENCE_NEEDED} NEEDED)`,
+        label: `NOT ENOUGH PROOF (${this.effectiveEvidence}/${PHOTO_EVIDENCE_NEEDED})`,
         position: new THREE.Vector3(-3.1, DEEP + 1.2, Z.mirror + 1.3),
         size: [0.9, 0.9, 0.9],
         radius: 2.0,
         enabled: () => {
-          if (!glass() || this.host.evidence >= PHOTO_EVIDENCE_NEEDED) return false;
+          if (!glass() || this.effectiveEvidence >= PHOTO_EVIDENCE_NEEDED) return false;
           const item = this.interactables.find((x) => x.id === 'r_photo_no');
-          if (item) item.label = `NEED ${PHOTO_EVIDENCE_NEEDED} ANOMALOUS PHOTOS (${this.host.evidence}/${PHOTO_EVIDENCE_NEEDED})`;
+          if (item) item.label = `NOT ENOUGH PROOF (${this.effectiveEvidence}/${PHOTO_EVIDENCE_NEEDED})`;
           return true;
         },
         onInteract: () => undefined,
@@ -1070,6 +1235,10 @@ export class RedTestWorld extends LevelWorld {
     return this._vA.subVectors(at, this._vA).normalize().dot(this._vB);
   }
 
+  private get effectiveEvidence(): number {
+    return this.host.evidence + (this.mirrorAnomalySnapped && this.host.evidence < PHOTO_EVIDENCE_NEEDED ? 1 : 0);
+  }
+
   public override photo(cam: THREE.PerspectiveCamera): string | null {
     const pz = this.host.player.pos.z;
     if (pz > Z.door) {
@@ -1085,6 +1254,14 @@ export class RedTestWorld extends LevelWorld {
       if (this.facing(cam, new THREE.Vector3(4.1, DEEP + 2.2, Z.hall - 4 - 4 * 5.4)) > 0.84) return 'photo_harvester';
       return null;
     }
+    // Allow snapping Act 4's mirror reflection as an anomalous photo if the player only has 2/3!
+    if (
+      this.host.evidence === PHOTO_EVIDENCE_NEEDED - 1 &&
+      !this.mirrorAnomalySnapped &&
+      this.facing(cam, new THREE.Vector3(0, DEEP + 1.4, Z.mirror)) > 0.65
+    ) {
+      this.mirrorAnomalySnapped = true;
+    }
     return 'photo_mirror';
   }
 
@@ -1099,10 +1276,14 @@ export class RedTestWorld extends LevelWorld {
         hp.z = THREE.MathUtils.clamp(hp.z, Z.mirrorRoom + 1.2, Z.hall - 1.2);
       })
     ) {
-      this.host.horror.harvesterRoar(this.harvester.group.position, true);
-      this.host.flash(0.35);
-      this.host.shake(0.032);
-      this.host.glitch(0.3);
+      if (this.host.online) {
+        this.host.act('harvester_shot');
+      } else {
+        this.host.horror.harvesterRoar(this.harvester.group.position, true);
+        this.host.flash(0.35);
+        this.host.shake(0.032);
+        this.host.glitch(0.3);
+      }
       return true;
     }
     return false;
@@ -1166,6 +1347,8 @@ export class RedTestWorld extends LevelWorld {
     } else if (action === 'log_read' && !this.logRead) {
       this.logRead = true;
       this.logReadTimer = 0;
+      this.himObserved = false;
+      this.himSeenTimer = 0;
       this.himGlassCracked = false;
       h.voice.line('red_terminal', true);
       h.horror.glassStress(new THREE.Vector3(8, DEEP + 1.8, -28), 0.9);
@@ -1177,13 +1360,14 @@ export class RedTestWorld extends LevelWorld {
       h.horror.valveCrank(vPos);
       h.horror.steamBlast(vPos, 1.0);
       this.steamATimer = 2.6;
-      if (this.steamA) this.steamA.visible = true;
+      for (const pf of this.steamAPuffs) pf.sprite.visible = true;
       if (this.harvester.active && this.harvester.group.position.distanceTo(vPos) < 9.5) {
         this.harvester.steamStagger(4.5);
         h.horror.harvesterRoar(this.harvester.group.position, true);
       }
       h.shake(0.028);
-      if (this.valveAMesh) (this.valveAMesh.material as THREE.MeshStandardMaterial).emissive.setHex(0x1f8a36);
+      if (this.valveLampAMat) this.valveLampAMat.emissiveIntensity = 0.04;
+      if (this.valveLightA) this.valveLightA.intensity = 0;
       if (this.valveA && this.valveB) this.onBothValvesOpen();
     } else if (action === 'valve_b' && !this.valveB) {
       this.valveB = true;
@@ -1191,14 +1375,21 @@ export class RedTestWorld extends LevelWorld {
       h.horror.valveCrank(vPos);
       h.horror.steamBlast(vPos, 1.0);
       this.steamBTimer = 2.6;
-      if (this.steamB) this.steamB.visible = true;
+      for (const pf of this.steamBPuffs) pf.sprite.visible = true;
       if (this.harvester.active && this.harvester.group.position.distanceTo(vPos) < 9.5) {
         this.harvester.steamStagger(4.5);
         h.horror.harvesterRoar(this.harvester.group.position, true);
       }
       h.shake(0.028);
-      if (this.valveBMesh) (this.valveBMesh.material as THREE.MeshStandardMaterial).emissive.setHex(0x1f8a36);
+      if (this.valveLampBMat) this.valveLampBMat.emissiveIntensity = 0.04;
+      if (this.valveLightB) this.valveLightB.intensity = 0;
       if (this.valveA && this.valveB) this.onBothValvesOpen();
+    } else if (action === 'harvester_shot' && this.harvester.active) {
+      this.harvester.steamStagger(2.8);
+      h.horror.harvesterRoar(this.harvester.group.position, true);
+      h.flash(0.32);
+      h.shake(0.03);
+      h.glitch(0.28);
     }
   }
 
@@ -1210,12 +1401,12 @@ export class RedTestWorld extends LevelWorld {
     this.hits = 0;
     this.recall = 0.001;
     this.recallIndex = i;
-    h.horror.holdBreath(9);
+    h.horror.holdBreath(6);
     h.audio.playSubDrop(1, 2);
-    h.blackout(0.5);
+    h.blackout(0.42);
     h.voice.line(m.line, true);
-    this.schedule(1400, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 5, false));
-    this.schedule(4600, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 7, true));
+    this.schedule(1100, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 4, false));
+    this.schedule(3000, () => h.horror.occludedKnock(new THREE.Vector3(0, 1.4, -R), 6, true));
   }
 
   private flushPendingTouches(): void {
@@ -1298,7 +1489,7 @@ export class RedTestWorld extends LevelWorld {
           {
             name: 'AGENT ·-··-· NOTE',
             body:
-              'I was told the mirror shows a man what he did.\nIt does not. It feeds what a man did to Him.\nThen He knows which shape to wear.\n\nIf the vessel in Tube 10 breaks, gunfire will only slow it — it bleeds Tears, not blood.\nIf it comes back instead of me, it will not know about the tone.',
+              'I was told the mirror shows a man what he did.\nIt does not. It feeds what a man did to Him.\nThen He knows which shape to wear.\n\nIf it comes back instead of me, it will not know about the tone.',
           },
           {
             name: 'FIRE PLAN',
@@ -1323,7 +1514,10 @@ export class RedTestWorld extends LevelWorld {
     const open = this.touched >= 3 && this.recall <= 0;
     this.doorOpen = THREE.MathUtils.clamp(this.doorOpen + (open ? dt * 0.4 : 0), 0, 1);
     this.door.position.y = 1.35 - this.doorOpen * 2.85;
-    if (this.doorLampMat) this.doorLampMat.color.setHex(open ? 0x4cff88 : 0xff2a14);
+    for (let i = 0; i < this.doorSocketMats.length; i++) {
+      const lit = i < this.touched;
+      this.doorSocketMats[i].emissiveIntensity = lit ? 0.55 + Math.sin(elapsed * 2.2 + i) * 0.12 : 0.04;
+    }
     if (open) this.cue('stairs', 'red_stairs');
 
     // Vote timeout must tick for the host even if the host's own body is dead or outside the
@@ -1336,11 +1530,19 @@ export class RedTestWorld extends LevelWorld {
       }
     }
 
-    // Act 2 Setpiece: HIM rises & presses cathedral limbs against the groaning observation glass, then severs carrier!
+    // Act 2 Setpiece: HIM presses cathedral limbs right against the East glass (x=11.2) and HOLDS looming
+    // until player looks east (dot > 0.45, 10s fallback), then cracks glass & severs carrier after red_contact finishes (16s ceiling)!
     if (this.logRead && !this.severed) {
       this.logReadTimer += dt;
-      this.himSurge = THREE.MathUtils.smoothstep(this.logReadTimer, 0.2, 4.2);
-      if (this.logReadTimer > 2.4 && !this.himGlassCracked) {
+      this.himSurge = THREE.MathUtils.smoothstep(this.logReadTimer, 0.2, 2.8);
+      this.host.camera.getWorldDirection(this._vB);
+      if (this._vB.x > 0.45 || this.logReadTimer >= 10.0) {
+        this.himObserved = true;
+      }
+      if (this.himObserved) {
+        this.himSeenTimer += dt;
+      }
+      if (this.himObserved && this.himSeenTimer > 1.5 && !this.himGlassCracked) {
         this.himGlassCracked = true;
         this.host.horror.glassStress(new THREE.Vector3(8, DEEP + 1.8, -28), 1.0);
         this.host.shake(0.036);
@@ -1348,7 +1550,8 @@ export class RedTestWorld extends LevelWorld {
       }
       const line = this.host.voice.current;
       if (line === 'red_contact') this.cues.add('contact');
-      if ((this.cues.has('contact') && line !== 'red_contact' && this.logReadTimer > 3.6) || this.logReadTimer > 6.8) {
+      const contactDone = this.cues.has('contact') && line !== 'red_contact' && this.logReadTimer > 4.2;
+      if (this.himObserved && this.himSeenTimer > 2.4 && (contactDone || this.logReadTimer >= 16.0)) {
         this.severed = true;
         this.word = 0;
         this.host.glitch(1);
@@ -1362,8 +1565,10 @@ export class RedTestWorld extends LevelWorld {
     }
 
     if (p.z > Z.door) {
+      this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, 0.16, dt * 3);
       this.updateDiscRoom(dt, elapsed);
     } else {
+      this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, 0.32, dt * 3);
       this.crowd.group.visible = false;
       if (p.z > Z.hall) this.updateComputers(dt, elapsed);
       else if (p.z > Z.mirrorRoom) this.updateTanks(dt, elapsed);
@@ -1379,34 +1584,43 @@ export class RedTestWorld extends LevelWorld {
         this.word++;
         this.paintScreens();
       }
-      // Animate "HIM" surging toward the East Observation Window & pulsing blue energy pipes!
-      this.him.group.position.x = THREE.MathUtils.lerp(26, 17.2, this.himSurge);
-      this.him.group.position.y = THREE.MathUtils.lerp(DEEP - 9.5, DEEP - 5.6, this.himSurge);
-      const strobe = this.himSurge > 0.15 ? 1.0 : Math.sin(elapsed * 2.1) > 0.65 ? 1.0 : 0.22;
+      // Bring HIM close to x = 11.2 so cathedral limbs press right up against x = 8.4 glass!
+      this.him.group.position.x = THREE.MathUtils.lerp(15.8, 11.2, this.himSurge);
+      this.him.group.position.y = THREE.MathUtils.lerp(DEEP - 7.8, DEEP - 4.8, this.himSurge);
+      const strobe = this.himSurge > 0.15 ? 0.95 : Math.sin(elapsed * 2.1) > 0.65 ? 0.85 : 0.20;
       this.him.update(elapsed, strobe, this.himSurge);
-      const pulse = 0.72 + Math.sin(elapsed * 4.5) * 0.28;
-      this.pipeMaterials[0].color.setRGB(0.24 * pulse, 0.78 * pulse, 1.0 * pulse);
+      const pulse = 0.65 + Math.sin(elapsed * 3.8) * 0.25;
+      if (this.pipeMaterials[0]) this.pipeMaterials[0].emissiveIntensity = 0.65 * pulse;
     }
 
-    // Decay valve steam plumes smoothly
-    if (this.steamATimer > 0) {
-      this.steamATimer = Math.max(0, this.steamATimer - dt);
-      if (this.steamA) {
-        const m = this.steamA.material as THREE.MeshBasicMaterial;
-        m.opacity = Math.min(0.6, this.steamATimer * 0.35);
-        this.steamA.scale.set(1 + (2.6 - this.steamATimer) * 0.25, 1, 1 + (2.6 - this.steamATimer) * 0.25);
-        if (this.steamATimer <= 0) this.steamA.visible = false;
+    // Animate soft drifting steam puff sprites smoothly (replaces giant cartoon cones!)
+    const tickSteamPuffs = (
+      timer: number,
+      puffs: Array<{ sprite: THREE.Sprite; base: THREE.Vector3; dir: number; phase: number }>
+    ): number => {
+      if (timer <= 0) return 0;
+      const next = Math.max(0, timer - dt);
+      const age = 2.6 - next;
+      const env = Math.min(1, next / 0.9);
+      for (const pf of puffs) {
+        if (next <= 0) {
+          pf.sprite.visible = false;
+          continue;
+        }
+        const cycle = (age * 0.65 + pf.phase) % 1.0;
+        pf.sprite.position.set(
+          pf.base.x + pf.dir * (0.25 + cycle * 3.6),
+          pf.base.y + cycle * 0.65 + Math.sin(elapsed * 3 + pf.phase * 12) * 0.12,
+          pf.base.z + Math.cos(elapsed * 2.3 + pf.phase * 9) * 0.25
+        );
+        const sc = 0.75 + cycle * 1.65;
+        pf.sprite.scale.set(sc, sc, 1);
+        (pf.sprite.material as THREE.SpriteMaterial).opacity = Math.sin(cycle * Math.PI) * 0.42 * env;
       }
-    }
-    if (this.steamBTimer > 0) {
-      this.steamBTimer = Math.max(0, this.steamBTimer - dt);
-      if (this.steamB) {
-        const m = this.steamB.material as THREE.MeshBasicMaterial;
-        m.opacity = Math.min(0.6, this.steamBTimer * 0.35);
-        this.steamB.scale.set(1 + (2.6 - this.steamBTimer) * 0.25, 1, 1 + (2.6 - this.steamBTimer) * 0.25);
-        if (this.steamBTimer <= 0) this.steamB.visible = false;
-      }
-    }
+      return next;
+    };
+    this.steamATimer = tickSteamPuffs(this.steamATimer, this.steamAPuffs);
+    this.steamBTimer = tickSteamPuffs(this.steamBTimer, this.steamBPuffs);
 
     const hall = this.severed ? 1 : 0;
     this.hallDoor.position.y = THREE.MathUtils.lerp(this.hallDoor.position.y, DEEP + 1.35 - hall * 2.8, Math.min(1, dt * 1.1));
@@ -1449,17 +1663,18 @@ export class RedTestWorld extends LevelWorld {
       const m = b.material as THREE.ShaderMaterial;
       m.uniforms.uPower.value = THREE.MathUtils.lerp(m.uniforms.uPower.value, 1, dt * 2);
       m.uniforms.uTime.value = elapsed;
+      m.uniforms.uBeamAngle.value = a;
       const prev = wrap(before + (i * Math.PI * 2) / 3 - pa);
       const next = wrap(a - pa);
       if (prev < 0 && next >= 0 && next - prev < 1 && pr > 0.9 && !this.shaded(pa, pr) && this.ready) this.lit();
     });
-    this.pillarLight.intensity = THREE.MathUtils.lerp(this.pillarLight.intensity, 26, dt * 2);
+    this.pillarLight.intensity = THREE.MathUtils.lerp(this.pillarLight.intensity, 12, dt * 2);
     this.pillarMat.color.lerp(PILLAR, dt * 2);
     this.ember.intensity = THREE.MathUtils.lerp(this.ember.intensity, 0, dt * 2);
     for (const m of this.memories) {
       const mat = (m.mesh?.children[0] as THREE.Mesh | undefined)?.material ?? (m.mesh as THREE.Mesh | null)?.material;
       if (mat instanceof THREE.MeshStandardMaterial) {
-        mat.emissiveIntensity = m.done ? 0 : 0.42 + Math.sin(elapsed * 2.4 + m.angle) * 0.28;
+        mat.emissiveIntensity = m.done ? 0 : 0.16 + Math.sin(elapsed * 2.2 + m.angle) * 0.08;
       }
     }
 
@@ -1514,7 +1729,7 @@ export class RedTestWorld extends LevelWorld {
     const h = this.host;
     const p = h.player.pos;
     const idx = this.recallIndex;
-    const total = idx === 2 ? 9.8 : idx === 1 ? 7.5 : 6.8;
+    const total = idx === 2 ? 6.5 : idx === 1 ? 5.0 : 4.5;
     const t0 = this.recall;
     this.recall += dt;
     this.dread = 0.92;
@@ -1567,18 +1782,18 @@ export class RedTestWorld extends LevelWorld {
       this.crowd.headLead = idx === 2 ? 1.0 : 0;
     }
 
-    if (idx === 1 && t0 < total - 3.2 && this.recall >= total - 3.2) {
+    if (idx === 1 && t0 < total - 2.0 && this.recall >= total - 2.0) {
       // Disc 2 snap: all 37 heads whip 180 degrees toward you!
       this.crowd.turnRate = 0.02;
       this.crowd.headLead = 1.65;
       h.horror.stinger(0.95, 2.0);
       h.glitch(0.55);
-    } else if (idx === 0 && t0 < total - 2.2 && this.recall >= total - 2.2) {
+    } else if (idx === 0 && t0 < total - 1.5 && this.recall >= total - 1.5) {
       // Disc 1 snap: the 12 at the door turn slowly together
       this.crowd.turnRate = 0.12;
       this.crowd.headLead = 1.0;
       h.horror.breath(0, 1.1);
-    } else if (idx === 2 && this.recall > 3.5) {
+    } else if (idx === 2 && this.recall > 2.2) {
       // Disc 3: the 37 step inward around you as the room shakes
       h.shake(0.012);
     }
@@ -1626,7 +1841,7 @@ export class RedTestWorld extends LevelWorld {
     this.objective = !this.breachTriggered
       ? 'THROUGH THE VAT HALL'
       : done < 2
-        ? `VENT BOTH STEAM VALVES (${done}/2)`
+        ? `BLEED THE STEAM VALVES (${done}/2)`
         : 'SEAL THE BLAST DOOR';
 
     this.tanked.headLead = 1;
@@ -1660,10 +1875,18 @@ export class RedTestWorld extends LevelWorld {
         this.cue('tanks', 'red_tanks', true);
       }
     } else {
-      // Sweeping crimson emergency klaxon light during the Harvester chase!
-      this.klaxonLight.intensity = 14 * (0.4 + 0.6 * Math.pow(Math.max(0, Math.sin(elapsed * 5.2)), 2));
-      this.klaxonLight.position.z = p.z - 2.0;
+      // Rotating ceiling red klaxon beacon anchored above the blast door (NEVER glued to player's forehead!)
+      const sweep = Math.pow(Math.max(0, Math.sin(elapsed * 4.2)), 2);
+      this.klaxonLight.intensity = 10.5 * (0.18 + 0.82 * sweep);
+      if (this.klaxonBeaconHead) {
+        this.klaxonBeaconHead.rotation.y += dt * 4.2;
+        const bm = (this.klaxonBeaconHead as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        bm.emissiveIntensity = 0.35 + sweep * 1.4;
+      }
 
+      const extra = (h.extraPlayers?.() ?? [])
+        .filter((ep) => Math.abs(ep.pos.y - DEEP) < 3.0 && ep.pos.z < Z.hall && ep.pos.z > Z.mirrorRoom)
+        .map((ep) => ({ pos: ep.pos }));
       const hRes = this.harvester.update(
         dt,
         elapsed,
@@ -1672,7 +1895,8 @@ export class RedTestWorld extends LevelWorld {
           hp.x = THREE.MathUtils.clamp(hp.x, -5.2, 5.2);
           hp.z = THREE.MathUtils.clamp(hp.z, Z.mirrorRoom + 1.2, Z.hall - 1.2);
         },
-        this.tankColliders
+        this.tankColliders,
+        extra
       );
       if (hRes.stepTick && hRes.dist < 24) {
         h.horror.harvesterDrag(this.harvester.group.position, THREE.MathUtils.clamp(1.2 - hRes.dist / 22, 0.35, 1.1));
@@ -1693,39 +1917,25 @@ export class RedTestWorld extends LevelWorld {
       }
     }
 
-    // Rotate cranked valve wheels; un-cranked wheels pulse hot red so they read as the objective.
-    const vpulse = 0.5 + Math.sin(elapsed * 6) * 0.5;
-    if (this.valveAMesh) {
-      const mA = this.valveAMesh.material as THREE.MeshStandardMaterial;
-      if (this.valveA) {
-        this.valveAMesh.rotation.x += dt * 1.4;
-        mA.emissiveIntensity = 0;
-      } else if (this.breachTriggered) {
-        mA.emissive.setHex(0xff3010);
-        mA.emissiveIntensity = 0.45 + vpulse * 0.85;
-        this.valveAMesh.scale.setScalar(1.35 + vpulse * 0.16);
-      } else {
-        this.valveAMesh.scale.setScalar(1.35);
-      }
+    // Rotate cranked valve wheels realistically; overhead rusted cage lamps glow warm amber until bled (NO arcade scale pulse or neon green!)
+    if (this.valveAMesh && this.valveA) this.valveAMesh.rotation.x += dt * 1.4;
+    if (this.valveBMesh && this.valveB) this.valveBMesh.rotation.x -= dt * 1.4;
+    if (this.valveLightA) {
+      this.valveLightA.intensity = this.valveA ? 0 : this.breachTriggered ? 2.2 + Math.sin(elapsed * 7) * 0.25 : 1.1;
     }
-    if (this.valveBMesh) {
-      const mB = this.valveBMesh.material as THREE.MeshStandardMaterial;
-      if (this.valveB) {
-        this.valveBMesh.rotation.x -= dt * 1.4;
-        mB.emissiveIntensity = 0;
-      } else if (this.breachTriggered) {
-        mB.emissive.setHex(0xff3010);
-        mB.emissiveIntensity = 0.45 + vpulse * 0.85;
-        this.valveBMesh.scale.setScalar(1.35 + vpulse * 0.16);
-      } else {
-        this.valveBMesh.scale.setScalar(1.35);
-      }
+    if (this.valveLightB) {
+      this.valveLightB.intensity = this.valveB ? 0 : this.breachTriggered ? 2.2 + Math.sin(elapsed * 7 + 2) * 0.25 : 1.1;
     }
 
+    // Cold clinical 3.2 tankLights pre-breach; KILL 3 of 5 lights on Tube 10 breach for tense chiaroscuro stalking!
     this.tankLights.forEach((l, i) => {
-      const flicker = this.breachTriggered ? (Math.sin(elapsed * 19 + i * 3) > 0.3 ? 11 : 2.5) : 11;
-      l.intensity = THREE.MathUtils.lerp(l.intensity, flicker, Math.min(1, dt * 8));
-      const o = 0.04 + (l.intensity / 13) * 0.28;
+      let targetI = 3.2;
+      if (this.breachTriggered) {
+        const deadOnBreach = i === 1 || i === 3 || i === 4;
+        targetI = deadOnBreach ? 0.0 : Math.sin(elapsed * 19 + i * 3) > 0.35 ? 2.8 : 0.9;
+      }
+      l.intensity = THREE.MathUtils.lerp(l.intensity, targetI, Math.min(1, dt * 8));
+      const o = 0.04 + (l.intensity / 4.2) * 0.24;
       if (this.tankGlow[i * 2]) this.tankGlow[i * 2].opacity = o;
       if (this.tankGlow[i * 2 + 1] && !(this.breachTriggered && i === 4)) this.tankGlow[i * 2 + 1].opacity = o;
     });
@@ -1758,11 +1968,27 @@ export class RedTestWorld extends LevelWorld {
       }
     }
 
-    // Display only the actual number of anomalous Polaroids the player collected on the plinth!
-    for (let i = 0; i < this.plinthCards.length; i++) {
-      this.plinthCards[i].visible = i < h.evidence;
+    // Refresh plinth Polaroid cards dynamically from live session photos so prints taken during Red appear!
+    if (!this.plinthPhotosRefreshed) {
+      this.plinthPhotosRefreshed = true;
+      const live = h.photos?.() ?? [];
+      if (live.length > 0) {
+        const ordered = [...live.filter((x) => x.figure), ...live.filter((x) => !x.figure)];
+        const loader = new THREE.TextureLoader();
+        for (let i = 0; i < Math.min(ordered.length, this.plinthCardInnerMats.length); i++) {
+          const tex = loader.load(ordered[i].url);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          this.plinthCardInnerMats[i].map = tex;
+          this.plinthCardInnerMats[i].needsUpdate = true;
+        }
+      }
     }
-    this.photoPlinthLight.intensity = this.offered && h.evidence > 0 ? 4.5 + Math.sin(elapsed * 2.2) * 0.6 : h.evidence > 0 ? 1.2 : 0.25;
+    // Display only the actual number of anomalous Polaroids the player collected on the plinth!
+    const evCount = this.effectiveEvidence;
+    for (let i = 0; i < this.plinthCards.length; i++) {
+      this.plinthCards[i].visible = i < evCount;
+    }
+    this.photoPlinthLight.intensity = this.offered && evCount > 0 ? 4.5 + Math.sin(elapsed * 2.2) * 0.6 : evCount > 0 ? 1.2 : 0.25;
     const voteStatus =
       this.voteTimer >= 0
         ? `VOTES ${this.votes.size}/${this.voteTotal()}`
@@ -1816,13 +2042,13 @@ export class RedTestWorld extends LevelWorld {
         const turn = wrap(Math.atan2(p.pos.x - g.position.x, p.pos.z - g.position.z) - g.rotation.y);
         g.rotation.y += turn * Math.min(1, dt * 3);
       }
-      if (past(5.2)) h.voice.line('red_mirror', true);
-      if (past(8.5)) {
+      if (past(3.4)) h.voice.line('red_mirror', true);
+      if (past(5.5)) {
         this.family.group.visible = true;
         this.mirrorFamily.group.visible = true;
         h.blackout(0.22);
       }
-      if (past(12.2)) {
+      if (past(7.5)) {
         h.voice.line('red_mirror_2');
         this.offered = true;
       }
@@ -1895,7 +2121,24 @@ export class RedTestWorld extends LevelWorld {
     this.host.leave(ending);
   }
 
-  public getSnapshot(tapeTimeSec: number): RedWorldSnapshot {
+  public getMonsterSync(): RedMonsterSync {
+    return {
+      breached: this.breachTriggered,
+      harvester: this.harvester.getSyncState(),
+    };
+  }
+
+  public applyMonsterSync(sync: RedMonsterSync): void {
+    if (sync.breached && !this.breachTriggered) {
+      this.breachTriggered = true;
+      if (this.tube10Glass) this.tube10Glass.visible = false;
+      this.tube10Shards.visible = true;
+      if (this.tankGlow[9]) this.tankGlow[9].opacity = 0.0;
+    }
+    this.harvester.applySyncState(sync.harvester);
+  }
+
+  public getSnapshot(tapeTimeSec: number): RedWorldSnapshot & Partial<RedMonsterSync> {
     return {
       memoriesDone: [this.memories[0].done, this.memories[1].done, this.memories[2].done],
       recall: this.recall,
@@ -1917,29 +2160,26 @@ export class RedTestWorld extends LevelWorld {
       over: this.over,
       ending: this.ending,
       tapeTimeSec,
+      breached: this.breachTriggered,
+      harvester: this.harvester.getSyncState(),
     };
   }
 
   /** Restore shared Red state without replaying memories, sounds, votes or ending cutscenes. */
-  public applySnapshot(snap: RedWorldSnapshot): void {
+  public applySnapshot(snap: RedWorldSnapshot & Partial<RedMonsterSync>): void {
     for (let i = 0; i < this.memories.length; i++) {
       this.memories[i].done = Boolean(snap.memoriesDone[i]);
     }
     this.touched = this.memories.filter((m) => m.done).length;
-    // Sync the recall cinematic only while it is actually running. A fresh joiner arriving after
-    // it finished gets recall 0 and never replays the old memory sequence.
     const prevRecall = this.recall;
     this.recallIndex = snap.recallIndex;
     this.pendingTouches = [...snap.pendingTouches];
     if (snap.recall > 0.001 && prevRecall <= 0) {
-      // Start from the initialization tick so the crowd gets laid out for this vignette; the next
-      // host snapshot (~0.45s) jumps us to the host's actual position in the sequence.
       this.recall = 0.001;
     } else {
       this.recall = snap.recall;
     }
     if (prevRecall > 0 && snap.recall <= 0) {
-      // Snapshot ended the local vignette before our own updateRecall could tear it down.
       this.crowd.group.visible = false;
       this.crowd.turnRate = 0.03;
       this.crowd.headLead = 1.0;
@@ -1949,14 +2189,12 @@ export class RedTestWorld extends LevelWorld {
 
     this.doorOpen = Math.max(this.doorOpen, THREE.MathUtils.clamp(snap.doorOpen, 0, 1));
     this.door.position.y = 1.35 - this.doorOpen * 2.85;
-    if (this.doorLampMat) {
-      this.doorLampMat.color.setHex(snap.doorOpen > 0.01 ? 0x4cff88 : 0xff2a14);
+    for (let i = 0; i < this.doorSocketMats.length; i++) {
+      this.doorSocketMats[i].emissiveIntensity = i < this.touched ? 0.55 : 0.04;
     }
 
     this.logRead = snap.logRead;
     this.logReadTimer = snap.logReadTimer;
-    // Once HIM has severed the carrier on any peer the hatch stays open; never re-close it from a
-    // slightly older host snapshot.
     this.severed = this.severed || snap.severed;
     this.himSurge = this.severed ? 0 : snap.himSurge;
     this.agentDocRead = snap.agentDocRead;
@@ -1967,15 +2205,16 @@ export class RedTestWorld extends LevelWorld {
 
     this.valveA = snap.valveA;
     this.valveB = snap.valveB;
-    if (this.valveAMesh) {
-      (this.valveAMesh.material as THREE.MeshStandardMaterial).emissive.setHex(this.valveA ? 0x1f8a36 : 0x5c1408);
-    }
-    if (this.valveBMesh) {
-      (this.valveBMesh.material as THREE.MeshStandardMaterial).emissive.setHex(this.valveB ? 0x1f8a36 : 0x5c1408);
+    if (this.valveLampAMat) this.valveLampAMat.emissiveIntensity = this.valveA ? 0.04 : 0.85;
+    if (this.valveLightA) this.valveLightA.intensity = this.valveA ? 0 : 1.8;
+    if (this.valveLampBMat) this.valveLampBMat.emissiveIntensity = this.valveB ? 0.04 : 0.85;
+    if (this.valveLightB) this.valveLightB.intensity = this.valveB ? 0 : 1.8;
+
+    // Sync Tube 10 breach + shared RedHarvester across co-op teammates when present in snapshot!
+    if (snap.breached !== undefined && snap.harvester) {
+      this.applyMonsterSync({ breached: snap.breached, harvester: snap.harvester });
     }
 
-    // Local-only traversal beats (Tube 10 rupture, Harvester chase, sealing the Mirror blast door)
-    // stay driven by each peer's own position; snapshots never skip or rewind them.
     this.chosen = snap.chosen;
     this.votes.clear();
     for (const [id, choice] of snap.votes) this.votes.set(id, choice);

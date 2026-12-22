@@ -69,7 +69,7 @@ export class HubScene {
   private haunt: HubHaunt;
   private roomLights: Array<{ light: THREE.PointLight; base: number }> = [];
   private stage = 0;
-  private hemi = new THREE.HemisphereLight(0x4a5552, 0x0b0a09, 0.36);
+  private hemi = new THREE.HemisphereLight(0x4a5552, 0x0b0a09, 0.14);
   private cb: HubCallbacks;
 
   constructor(cb: HubCallbacks) {
@@ -111,13 +111,11 @@ export class HubScene {
       return l;
     };
 
-    addPt(0xc2e6c8, 6.2, 8.5, 0.85, 2.95, -0.7); // dim overhead fluorescent
-    addPt(0xffb458, 11.0, 9.0, 0.11, 2.08, -0.3); // bare hanging tungsten work-lamp
-    addPt(0xffbe68, 3.2, 4.2, 1.95, 1.15, 0.72); // desk lamp
-    this.mirrorLight = addPt(0x529ad4, 6.8, 6.8, -0.22, 1.55, -1.8); // anomaly mirror glow
-    this.discLight = addPt(0xff3018, 3.6, 4.4, -0.22, 1.12, -1.3); // SCP-093 disc glow (shifts on intake!)
-    addPt(0x36d66e, 3.5, 4.5, 1.62, 1.25, -0.08); // CRT phosphor glow
-    addPt(0xff2214, 2.4, 3.6, 1.94, 2.5, -2.25); // bulkhead warning lamp
+    // 4 stark Cold War bunker lights (fits within Potato Mode 4-point budget — zero light popping!)
+    addPt(0xb8d4c4, 3.4, 7.2, 0.85, 2.95, -0.7); // 1. dim flickering cool overhead fluorescent
+    addPt(0xf2a44c, 7.2, 7.8, 0.11, 2.08, -0.3); // 2. bare hanging warm tungsten work-lamp
+    this.mirrorLight = addPt(0x527a96, 2.8, 5.4, -0.22, 1.55, -1.8); // 3. eerie dim mirror bounce
+    this.discLight = addPt(0xc22414, 1.35, 3.2, -0.22, 1.12, -1.3); // 4. subtle disc / CRT practical
 
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(60, 60),
@@ -188,7 +186,7 @@ export class HubScene {
     this.mirrorRippleMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       side: THREE.DoubleSide,
       uniforms: {
         uTime: { value: 0 },
@@ -207,27 +205,47 @@ export class HubScene {
         uniform float uTime;
         uniform float uProgress;
         uniform vec3 uColor;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
         void main() {
           if (uProgress <= 0.001) discard;
           vec2 center = vec2(0.5, 0.526);
           vec2 delta = (vUv - center) * vec2(1.0, 1.46);
           float dist = length(delta);
+          float ang = atan(delta.y, delta.x);
 
-          // Expanding activation wave radiating from the placed disc
-          float front = uProgress * 1.15;
-          float waveEdge = exp(-pow((dist - front) * 11.0, 2.0)) * (1.0 - uProgress * 0.25);
-          float innerActive = smoothstep(front + 0.06, front - 0.12, dist);
-          float ripples = (sin(dist * 34.0 - uTime * 7.5) * 0.5 + 0.5) * innerActive;
-          float coreGlow = exp(-dist * 5.2) * (0.45 + 0.55 * uProgress);
+          // Slow viscous silvered-mercury spread from the stone disc contact point
+          float front = uProgress * 1.18;
+          float fluid = smoothstep(front + 0.14, front - 0.16, dist);
+          float warp1 = sin(delta.x * 11.0 + uTime * 1.2 + sin(delta.y * 8.5 - uTime * 0.9) * 1.4);
+          float warp2 = cos(delta.y * 13.0 - uTime * 1.0 + cos(delta.x * 9.0 + uTime * 0.7) * 1.3);
+          float swell = (warp1 * 0.5 + warp2 * 0.5) * 0.5 + 0.5;
+          float meniscus = exp(-pow((dist - front) * 9.5, 2.0)) * (1.0 - uProgress * 0.35);
 
-          // Soft rectangular edge mask so glow stays cleanly inside mirror frame
-          float edgeX = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
-          float edgeY = smoothstep(0.0, 0.06, vUv.y) * smoothstep(1.0, 0.94, vUv.y);
+          // Fine hairline glass stress cracks radiating from the disc contact point
+          float crackSector = abs(sin(ang * 5.0 + sin(dist * 14.0) * 0.45));
+          float hairline = smoothstep(0.032, 0.0, crackSector) * smoothstep(0.46, 0.04, dist) * smoothstep(0.06, 0.25, uProgress);
+
+          // Desilvered mirror aging grain & cold depth shimmer
+          float speck = hash21(floor(vUv * 96.0) + floor(uTime * 6.0) * 0.1);
+          float edgeX = smoothstep(0.0, 0.06, vUv.x) * smoothstep(1.0, 0.94, vUv.x);
+          float edgeY = smoothstep(0.0, 0.05, vUv.y) * smoothstep(1.0, 0.95, vUv.y);
           float frameMask = edgeX * edgeY;
 
-          vec3 hotCol = mix(uColor, vec3(0.95, 0.98, 1.0), clamp(waveEdge * 0.8 + coreGlow * 0.45, 0.0, 1.0));
-          float alpha = (waveEdge * 0.85 + ripples * 0.34 * uProgress + coreGlow * 0.6 + innerActive * uProgress * 0.28) * frameMask;
-          gl_FragColor = vec4(hotCol, clamp(alpha, 0.0, 0.96));
+          vec3 darkGlass = vec3(0.03, 0.04, 0.045);
+          vec3 tarnishedSilver = vec3(0.28, 0.32, 0.34);
+          vec3 tintDepth = mix(darkGlass, uColor * 0.34, 0.42 + swell * 0.35);
+          vec3 col = mix(tintDepth, tarnishedSilver, meniscus * 0.42 + swell * 0.16);
+          col += vec3(0.48, 0.52, 0.54) * hairline * 0.48;
+          col += (speck - 0.5) * 0.035;
+
+          float alpha = (fluid * (0.58 + uProgress * 0.32) + meniscus * 0.36 + hairline * 0.45) * frameMask;
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
         }
       `,
     });
@@ -298,8 +316,8 @@ export class HubScene {
           if (mat instanceof THREE.MeshStandardMaterial) {
             mat.emissiveMap = null;
             mat.color.setHex(0xd82c18);
-            mat.emissive.setHex(0xd82c18);
-            mat.emissiveIntensity = 0.85;
+            mat.emissive.setHex(0xb81f10);
+            mat.emissiveIntensity = 0.45;
           }
           m.material = mat;
         }
@@ -409,10 +427,10 @@ export class HubScene {
     }
     if (this.mirrorLight) {
       this.mirrorLight.color.setHex(hex);
-      this.mirrorLight.intensity = 7.2 + this.portalActivation * 16.0;
+      this.mirrorLight.intensity = 3.2 + this.portalActivation * 8.5;
     }
     if (this.placedDiscLight && this.placedDiscGroup.visible) {
-      this.placedDiscLight.intensity = 6.5 + this.portalActivation * 8.5;
+      this.placedDiscLight.intensity = 3.5 + this.portalActivation * 4.5;
     }
   }
 
@@ -438,7 +456,7 @@ export class HubScene {
         if (mat instanceof THREE.MeshStandardMaterial) {
           mat.color.setHex(hex);
           mat.emissive.setHex(hex);
-          mat.emissiveIntensity = this.activeDiscColor ? 0.85 : 0.42;
+          mat.emissiveIntensity = this.activeDiscColor ? 0.55 : 0.34;
         }
       }
     }
@@ -453,7 +471,7 @@ export class HubScene {
 
   public setPedestalDiscVisible(visible: boolean): void {
     if (this.pedestalDisc) this.pedestalDisc.visible = visible;
-    if (this.discLight) this.discLight.intensity = visible ? 3.8 : 0.9;
+    if (this.discLight) this.discLight.intensity = visible ? 1.35 : 0.42;
   }
 
   public update(elapsed: number, isTitle: boolean, camera?: THREE.PerspectiveCamera): void {
@@ -463,20 +481,21 @@ export class HubScene {
       this.playerMixer.update(dt);
     }
     if (this.mirrorLight && this.portalActivation <= 0.001) {
-      this.mirrorLight.intensity = 6.5 + Math.sin(elapsed * 1.4) * 0.7;
+      this.mirrorLight.intensity = 2.6 + Math.sin(elapsed * 1.4) * 0.32;
     }
     if (this.discLight && this.pedestalDisc?.visible) {
-      this.discLight.intensity = 3.6 + Math.sin(elapsed * 2.2) * 0.55;
+      this.discLight.intensity = 1.35 + Math.sin(elapsed * 2.2) * 0.20;
     }
     if (!isTitle && camera) {
       this.haunt.update(dt, elapsed, camera);
       // Every time back, a little less light, and the tubes a little less sure of themselves
-      const keep = Math.max(0.22, 1 - this.stage * 0.17);
-      this.hemi.intensity = 0.36 * keep;
-      const flicker = this.stage > 0 && Math.sin(elapsed * 27) * Math.sin(elapsed * 5.3 + this.stage) > 0.72 ? 0.35 : 1;
-      for (let i = 0; i < Math.min(3, this.roomLights.length); i++) {
+      const keep = Math.max(0.28, 1 - this.stage * 0.16);
+      this.hemi.intensity = 0.14 * keep;
+      const ballastFlicker =
+        Math.sin(elapsed * 27) * Math.sin(elapsed * 5.3 + this.stage) > (this.stage > 0 ? 0.70 : 0.88) ? 0.32 : 1;
+      for (let i = 0; i < Math.min(2, this.roomLights.length); i++) {
         const entry = this.roomLights[i];
-        entry.light.intensity = entry.base * keep * (i === 0 ? flicker : 1);
+        entry.light.intensity = entry.base * keep * (i === 0 ? ballastFlicker : 1);
       }
     }
     if (isTitle && camera) {

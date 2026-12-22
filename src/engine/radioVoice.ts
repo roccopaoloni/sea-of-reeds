@@ -10,6 +10,7 @@ interface ActiveLine {
   ghost: boolean;
   remaining: number;
   loading: boolean;
+  loadingElapsed: number;
 }
 
 export interface RadioCaption {
@@ -141,6 +142,7 @@ export class RadioVoiceEngine {
       ghost: !!entry.ghost,
       remaining: est,
       loading: voiceEnabled,
+      loadingElapsed: 0,
     };
     if (voiceEnabled) void this.playLine(nonce, id, est);
   }
@@ -159,7 +161,7 @@ export class RadioVoiceEngine {
     if (!still() || !this.active) return;
     this.active.loading = false;
     if (dur !== null) {
-      this.active.remaining = dur + (entry.ghost ? 1.1 : 0.45);
+      this.active.remaining = dur + (entry.ghost ? 1.1 : 0.85);
       return;
     }
     const slice = this.radioSlices[this.clipIndex % this.radioSlices.length];
@@ -173,7 +175,13 @@ export class RadioVoiceEngine {
 
   public update(dt: number): RadioCaption | null {
     if (!this.active) return null;
-    // Pause countdown while the audio clip is still fetching/decoding (cap safety at 5s in case offline)
+    // Pause countdown while fetching/decoding, with a 4.0s timeout so stalled fetches never freeze the queue
+    if (this.active.loading) {
+      this.active.loadingElapsed += dt;
+      if (this.active.loadingElapsed >= 4.0) {
+        this.active.loading = false;
+      }
+    }
     if (!this.active.loading) {
       this.active.remaining -= dt;
       if (this.active.remaining <= 0) this.startNext();

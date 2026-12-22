@@ -56,7 +56,20 @@ export class VioletOuterCity {
   private swings: THREE.Group[] = [];
   private spinner: THREE.Group | null = null;
   private flickerPanes: THREE.Mesh[] = [];
+  private tickerTextures: THREE.Texture[] = [];
+  private halvorsenMannequins: Array<{
+    group: THREE.Group;
+    head: THREE.Object3D | null;
+    baseYaw: number;
+    targetYaw: number;
+    targetHeadYaw: number;
+    worldPos: THREE.Vector3;
+  }> = [];
   private roofGeom: THREE.BufferGeometry | null = null;
+  private treeCanopyGeo: THREE.BufferGeometry | null = null;
+  private treeTrunkGeo: THREE.BufferGeometry | null = null;
+  private treeBranchGeo: THREE.BufferGeometry | null = null;
+  private yewBodyGeo: THREE.BufferGeometry | null = null;
 
   // Shared peeker materials (the sculpted head itself comes from models/peeker_head.glb)
   private voidBlackMat!: THREE.MeshBasicMaterial;
@@ -94,12 +107,31 @@ export class VioletOuterCity {
   // GROUND HEIGHT (new city area: Z >= 82)
   // =========================================================================
 
-  /** Road = 0.0, sidewalk/plaza = 0.06, enterable interiors = 0.10, plaza subway stairs slope down. */
+  /** Road = 0.0, sidewalk/plaza = 0.06, enterable interiors = 0.10, park/square layered paving, plaza subway stairs slope down. */
   public groundHeightAt(x: number, z: number): number {
     // Vesper Square sealed subway stairwell (west block of Vesper Square): descends northward
     if (x > -20.9 && x < -18.1 && z > 123.4 && z < 128.6) {
       const t = THREE.MathUtils.clamp((128.6 - z) / 5.2, 0, 1);
       return 0.06 - 1.51 * t;
+    }
+    // Vesper Heights Park layered surfaces (prevent foot-sinking on lawn 0.115, paths 0.15, central circle 0.19)
+    if (x >= -99.3 && x <= -65.7 && z >= 221.8 && z <= 240.2) {
+      const dr = Math.hypot(x + 82.5, z - 231.0);
+      if (dr <= 2.25) return 0.21;
+      if (dr <= 3.05) return 0.19;
+      if (Math.abs(x + 82.5) <= 1.05 || Math.abs(z - 231.0) <= 1.05) return 0.15;
+      return 0.115;
+    }
+    // Vesper Square layered paving (0.10 plaza, 0.135 stone paths, 0.17 fountain disc)
+    if (x >= -50.8 && x <= -12.2 && z >= 120.6 && z <= 138.0) {
+      const inCut = x >= -21.2 && x <= -17.8 && z >= 123.1 && z <= 128.8;
+      if (!inCut) {
+        if (Math.hypot(x + 31.5, z - 129.0) <= 5.65) return 0.17;
+        const onEwPath = Math.abs(z - 129.0) <= 1.3 && x >= -46.6 && x <= -14.2;
+        const onNsPath = Math.abs(x + 31.5) <= 1.3 && z >= 122.6 && z <= 135.6;
+        if (onEwPath || onNsPath) return 0.135;
+        return 0.10;
+      }
     }
     for (const av of this.avenues) {
       if (Math.abs(x - av.x) <= av.road) return 0.0;
@@ -238,37 +270,39 @@ export class VioletOuterCity {
       slateBlue,
       lawn,
       gravel,
-      roof: new THREE.MeshStandardMaterial({ color: 0x2d2833, roughness: 0.86 }),
-      roofMoss: new THREE.MeshStandardMaterial({ color: 0x333b36, roughness: 0.9 }),
-      windowDark: new THREE.MeshStandardMaterial({ color: 0x151824, roughness: 0.22, metalness: 0.32 }),
-      windowLit: new THREE.MeshBasicMaterial({ color: 0xa898d6 }),
-      windowAmber: new THREE.MeshBasicMaterial({ color: 0xc9a273 }),
-      windowRed: new THREE.MeshBasicMaterial({ color: 0xb2595f }),
-      glass: new THREE.MeshStandardMaterial({ color: 0x9aa4c2, roughness: 0.14, metalness: 0.12, transparent: true, opacity: 0.26 }),
-      trim: new THREE.MeshStandardMaterial({ color: 0x1d1c25, roughness: 0.55, metalness: 0.32 }),
-      brass: new THREE.MeshStandardMaterial({ color: 0x8f7a4d, roughness: 0.36, metalness: 0.72 }),
-      chrome: new THREE.MeshStandardMaterial({ color: 0x8a8d99, roughness: 0.28, metalness: 0.78 }),
-      wood: new THREE.MeshStandardMaterial({ color: 0x4a3326, roughness: 0.76 }),
-      woodDoor: new THREE.MeshStandardMaterial({ color: 0x5a3c2c, roughness: 0.68 }),
-      hedge: new THREE.MeshStandardMaterial({ color: 0x2f4034, roughness: 0.95 }),
-      leaf: new THREE.MeshStandardMaterial({ color: 0x3d5041, roughness: 0.94 }),
-      leafDark: new THREE.MeshStandardMaterial({ color: 0x2b3a31, roughness: 0.95 }),
-      leafRust: new THREE.MeshStandardMaterial({ color: 0x56453c, roughness: 0.94 }),
-      bark: new THREE.MeshStandardMaterial({ color: 0x3a2c26, roughness: 0.92 }),
-      iron: new THREE.MeshStandardMaterial({ color: 0x1c1c24, roughness: 0.5, metalness: 0.5 }),
-      awningRed: new THREE.MeshStandardMaterial({ color: 0x5a2733, roughness: 0.85 }),
-      awningGreen: new THREE.MeshStandardMaterial({ color: 0x27453e, roughness: 0.85 }),
-      awningViolet: new THREE.MeshStandardMaterial({ color: 0x3f3154, roughness: 0.85 }),
-      awningCream: new THREE.MeshStandardMaterial({ color: 0x8c7f6b, roughness: 0.88 }),
-      carTeal: new THREE.MeshStandardMaterial({ color: 0x334e55, roughness: 0.55, metalness: 0.25 }),
-      carMaroon: new THREE.MeshStandardMaterial({ color: 0x572f38, roughness: 0.55, metalness: 0.25 }),
-      carOchre: new THREE.MeshStandardMaterial({ color: 0x74623f, roughness: 0.55, metalness: 0.25 }),
-      carCream: new THREE.MeshStandardMaterial({ color: 0x8a8579, roughness: 0.55, metalness: 0.25 }),
-      rubber: new THREE.MeshStandardMaterial({ color: 0x141318, roughness: 0.95 }),
-      lampGlow: new THREE.MeshBasicMaterial({ color: 0xffe0ac }),
-      neonViolet: new THREE.MeshBasicMaterial({ color: 0xc7a8ff }),
-      neonPink: new THREE.MeshBasicMaterial({ color: 0xe0a0c8 }),
-      neonRed: new THREE.MeshBasicMaterial({ color: 0xc85c68 }),
+      roof: new THREE.MeshStandardMaterial({ color: 0x221e28, roughness: 0.88 }),
+      roofMoss: new THREE.MeshStandardMaterial({ color: 0x252a28, roughness: 0.92 }),
+      // Oppressive dead charcoal glass with only rare, eerie, dim phosphor-grey or pale-amber curtains/blinds
+      windowDark: new THREE.MeshStandardMaterial({ color: 0x0c0e15, roughness: 0.24, metalness: 0.26 }),
+      windowLit: new THREE.MeshBasicMaterial({ color: 0x4b4658 }),
+      windowAmber: new THREE.MeshBasicMaterial({ color: 0x6b5136 }),
+      windowRed: new THREE.MeshBasicMaterial({ color: 0x52262e }),
+      glass: new THREE.MeshStandardMaterial({ color: 0x7c849e, roughness: 0.16, metalness: 0.12, transparent: true, opacity: 0.24 }),
+      trim: new THREE.MeshStandardMaterial({ color: 0x191820, roughness: 0.58, metalness: 0.30 }),
+      brass: new THREE.MeshStandardMaterial({ color: 0x7a6842, roughness: 0.40, metalness: 0.68 }),
+      chrome: new THREE.MeshStandardMaterial({ color: 0x757884, roughness: 0.32, metalness: 0.72 }),
+      wood: new THREE.MeshStandardMaterial({ color: 0x3b281e, roughness: 0.80 }),
+      woodDoor: new THREE.MeshStandardMaterial({ color: 0x482f23, roughness: 0.72 }),
+      hedge: new THREE.MeshStandardMaterial({ color: 0x1e2522, roughness: 0.96 }),
+      leaf: new THREE.MeshStandardMaterial({ color: 0x2b302e, roughness: 0.96 }),
+      leafDark: new THREE.MeshStandardMaterial({ color: 0x1b1e22, roughness: 0.96 }),
+      leafRust: new THREE.MeshStandardMaterial({ color: 0x3d302c, roughness: 0.95 }),
+      bark: new THREE.MeshStandardMaterial({ color: 0x231c1a, roughness: 0.94 }),
+      iron: new THREE.MeshStandardMaterial({ color: 0x18181f, roughness: 0.54, metalness: 0.48 }),
+      awningRed: new THREE.MeshStandardMaterial({ color: 0x4a202a, roughness: 0.88 }),
+      awningGreen: new THREE.MeshStandardMaterial({ color: 0x1e3530, roughness: 0.88 }),
+      awningViolet: new THREE.MeshStandardMaterial({ color: 0x312642, roughness: 0.88 }),
+      awningCream: new THREE.MeshStandardMaterial({ color: 0x736858, roughness: 0.90 }),
+      carTeal: new THREE.MeshStandardMaterial({ color: 0x293e44, roughness: 0.58, metalness: 0.24 }),
+      carMaroon: new THREE.MeshStandardMaterial({ color: 0x45242c, roughness: 0.58, metalness: 0.24 }),
+      carOchre: new THREE.MeshStandardMaterial({ color: 0x5c4e32, roughness: 0.58, metalness: 0.24 }),
+      carCream: new THREE.MeshStandardMaterial({ color: 0x706c62, roughness: 0.58, metalness: 0.24 }),
+      rubber: new THREE.MeshStandardMaterial({ color: 0x121116, roughness: 0.96 }),
+      trafficCone: new THREE.MeshStandardMaterial({ color: 0x8f4324, roughness: 0.92, metalness: 0.0 }),
+      lampGlow: new THREE.MeshBasicMaterial({ color: 0xd4b57e }),
+      neonViolet: new THREE.MeshBasicMaterial({ color: 0x8c74b8 }),
+      neonPink: new THREE.MeshBasicMaterial({ color: 0xa67090 }),
+      neonRed: new THREE.MeshBasicMaterial({ color: 0x94404a }),
       water: new THREE.MeshStandardMaterial({ color: 0x232f40, roughness: 0.12, metalness: 0.55 }),
       // Interiors — pale, institutional, never textured with a past
       intWall: new THREE.MeshStandardMaterial({ color: 0x8f9a8c, roughness: 0.93 }),
@@ -398,7 +432,10 @@ export class VioletOuterCity {
         const lx = sx * (w / 2 - inset);
         const lz = sz * (d / 2 - inset);
         const [x, z] = this.l2w(g, lx, lz);
-        this.cornerCands.push({ x, z, nx: sx * c + sz * s, nz: -sx * s + sz * c, h });
+        const rawNx = sx * c + sz * s;
+        const rawNz = -sx * s + sz * c;
+        const inv = 1 / (Math.hypot(rawNx, rawNz) || 1);
+        this.cornerCands.push({ x, z, nx: rawNx * inv, nz: rawNz * inv, h });
       }
     }
   }
@@ -566,32 +603,80 @@ export class VioletOuterCity {
   private addTree(x: number, z: number, s = 1, leaf?: THREE.Material, collide = false, y = 0.06): void {
     const m = this.mats;
     const lm = leaf ?? m.leaf;
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.17 * s, 0.28 * s, 3.3 * s, 6), m.bark);
+    const lm2 = lm === m.leaf ? m.leafDark : m.leaf;
+    if (!this.treeTrunkGeo) {
+      this.treeTrunkGeo = new THREE.CylinderGeometry(0.11, 0.25, 3.4, 5);
+      this.treeBranchGeo = new THREE.CylinderGeometry(0.035, 0.09, 1.75, 4);
+      const canopy = new THREE.DodecahedronGeometry(1.0, 0).toNonIndexed();
+      canopy.computeVertexNormals();
+      this.treeCanopyGeo = canopy;
+    }
+    const trunkGeo = this.treeTrunkGeo;
+    const branchGeo = this.treeBranchGeo!;
+    const canopyGeo = this.treeCanopyGeo!;
+    const seed = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453);
+    const yaw = (seed % 1) * Math.PI * 2;
+    const lean = ((seed * 7.3) % 1 - 0.5) * 0.14;
+
+    // Gnarled slightly leaning dead-winter trunk
+    const trunk = new THREE.Mesh(trunkGeo, m.bark);
     trunk.position.set(x, y + 1.65 * s, z);
+    trunk.scale.set(s, s, s);
+    trunk.rotation.set(lean, yaw, -lean * 0.8);
     this.root.add(trunk);
-    const a = new THREE.Mesh(new THREE.SphereGeometry(1.65 * s, 7, 5), lm);
-    a.position.set(x, y + 4.3 * s, z);
-    a.scale.set(1.08, 1.0, 0.98);
-    this.root.add(a);
-    const b = new THREE.Mesh(new THREE.SphereGeometry(1.2 * s, 6, 4), lm === m.leaf ? m.leafDark : m.leaf);
-    b.position.set(x + 0.75 * s, y + 3.55 * s, z - 0.35 * s);
-    this.root.add(b);
-    const c = new THREE.Mesh(new THREE.SphereGeometry(1.05 * s, 6, 4), lm);
-    c.position.set(x - 0.7 * s, y + 3.85 * s, z + 0.4 * s);
-    this.root.add(c);
+
+    // Three jagged crooked winter branches jutting asymmetrically from the upper fork
+    for (let bi = 0; bi < 3; bi++) {
+      const ang = yaw + bi * 2.15 + ((seed * (bi + 3)) % 0.6);
+      const br = new THREE.Mesh(branchGeo, m.bark);
+      const bh = (2.6 + bi * 0.32) * s;
+      br.position.set(x + Math.cos(ang) * 0.42 * s, y + bh, z + Math.sin(ang) * 0.42 * s);
+      br.scale.set(s, (0.85 + (bi % 2) * 0.28) * s, s);
+      br.rotation.set(Math.sin(ang) * 0.72, ang, -Math.cos(ang) * 0.72);
+      this.root.add(br);
+    }
+
+    // Weathered jagged low-poly sparse canopy clusters (never smooth cartoon lollipop spheres!)
+    const clusters: Array<[number, number, number, number, number, number, THREE.Material]> = [
+      [0.0, 4.15, 0.0, 1.48, 0.82, 1.25, lm],
+      [0.85, 3.65, -0.45, 1.05, 0.64, 0.92, lm2],
+      [-0.78, 3.85, 0.52, 0.96, 0.58, 1.08, lm],
+      [0.25, 4.75, 0.22, 0.82, 0.52, 0.76, lm2],
+    ];
+    for (let ci = 0; ci < clusters.length; ci++) {
+      const [ox, oy, oz, sx2, sy2, sz2, cm] = clusters[ci];
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const cl = new THREE.Mesh(canopyGeo, cm);
+      cl.position.set(x + (ox * cosY - oz * sinY) * s, y + oy * s, z + (ox * sinY + oz * cosY) * s);
+      cl.scale.set(sx2 * s, sy2 * s, sz2 * s);
+      cl.rotation.set(ci * 0.7 + lean, yaw + ci * 1.1, ci * 0.45);
+      this.root.add(cl);
+    }
     if (collide) this.col(x, z, 0.46 * s, 0.46 * s, y, y + 4.0 * s);
   }
 
-  /** Narrow dark upright yew / cypress for churchyards and cemeteries. */
+  /** Narrow dark jagged upright yew / cypress for churchyards and cemeteries. */
   private addYew(x: number, z: number, s = 1, collide = false): void {
     const m = this.mats;
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14 * s, 0.2 * s, 1.6 * s, 6), m.bark);
-    trunk.position.set(x, 0.8 * s + 0.06, z);
+    if (!this.yewBodyGeo) {
+      const g = new THREE.ConeGeometry(0.76, 3.6, 5, 1).toNonIndexed();
+      g.computeVertexNormals();
+      this.yewBodyGeo = g;
+    }
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12 * s, 0.19 * s, 1.5 * s, 5), m.bark);
+    trunk.position.set(x, 0.75 * s + 0.06, z);
     this.root.add(trunk);
-    const body = new THREE.Mesh(new THREE.SphereGeometry(1.0 * s, 7, 6), m.leafDark);
-    body.scale.set(0.82, 2.9, 0.82);
-    body.position.set(x, 3.35 * s, z);
-    this.root.add(body);
+    const low = new THREE.Mesh(this.yewBodyGeo, m.leafDark);
+    low.position.set(x, 2.75 * s, z);
+    low.scale.set(1.05 * s, 0.82 * s, 0.95 * s);
+    low.rotation.y = (x * 1.7 + z * 0.9) % 6.28;
+    this.root.add(low);
+    const high = new THREE.Mesh(this.yewBodyGeo, m.leafDark);
+    high.position.set(x + 0.06 * s, 4.15 * s, z - 0.04 * s);
+    high.scale.set(0.72 * s, 0.78 * s, 0.68 * s);
+    high.rotation.set(0.06, (x * 2.9 + z * 1.3) % 6.28, -0.05);
+    this.root.add(high);
     if (collide) this.col(x, z, 0.5 * s, 0.5 * s, 0.06, 4.0 * s);
   }
 
@@ -737,8 +822,7 @@ export class VioletOuterCity {
 
   /** Adds a flat sign board in world space facing local +Z (rotate with rot, Math.PI/2 faces +X). */
   private addSignBoard(key: string, text: string, x: number, y: number, z: number, rot: number, w: number, h: number, opts: Parameters<VioletOuterCity['makeSignMat']>[1] = {}): void {
-    const s = this.signPlate(this.root, key, text, opts, x, y, z, w, h, 0.1, rot);
-    s.frustumCulled = false;
+    this.signPlate(this.root, key, text, opts, x, y, z, w, h, 0.1, rot);
   }
 
   /**
@@ -835,7 +919,7 @@ export class VioletOuterCity {
     const wall = opts.wall ?? m.limestone;
     const trimMat = opts.trimMat ?? m.stoneDark;
     const style = opts.style ?? 'deco';
-    const litChance = opts.litChance ?? 0.36;
+    const litChance = Math.min(opts.litChance ?? 0.13, 0.14);
     const r = this.rnd(opts.seed ?? Math.round(Math.abs(x) * 73.3 + Math.abs(z) * 191.1 + h * 13.7 + w * 5.1 + 17));
 
     // Plinth + podium (two-storey base with glazed lobby band)
@@ -849,7 +933,7 @@ export class VioletOuterCity {
     const mid = Math.floor(cols / 2);
     for (let i = 0; i < cols; i++) {
       const px = -span / 2 + bay * (i + 0.5);
-      const pane = i === mid || i === mid - 1 ? m.windowAmber : r() < 0.42 ? m.windowAmber : r() < 0.2 ? m.windowLit : m.windowDark;
+      const pane = (i === mid && r() < 0.35) ? m.windowAmber : r() < 0.10 ? m.windowAmber : r() < 0.08 ? m.windowLit : m.windowDark;
       this.box(g, pane, px, 2.62, zf0 + 0.02, bay - 0.34, 2.72, 0.05, 1);
     }
     for (let i = 0; i <= cols; i++) this.box(g, trimMat, -span / 2 + bay * i, 2.62, zf0 + 0.03, 0.16, 2.86, 0.12, 1);
@@ -861,7 +945,7 @@ export class VioletOuterCity {
       const nSide = Math.max(1, Math.round(d / 7.5));
       for (let i = 0; i < nSide; i++) {
         const pz = -d / 2 + ((i + 0.5) * d) / nSide;
-        this.box(g, r() < 0.3 ? m.windowAmber : m.windowDark, sx * (hw + 0.2), 2.62, pz, 0.05, 2.6, Math.min(4.2, d / nSide - 1.4), 1);
+        this.box(g, r() < 0.10 ? m.windowAmber : m.windowDark, sx * (hw + 0.2), 2.62, pz, 0.05, 2.6, Math.min(4.2, d / nSide - 1.4), 1);
         this.box(g, trimMat, sx * (hw + 0.22), 2.62, pz, 0.12, 2.86, 0.16, 1);
       }
       this.box(g, trimMat, sx * (hw + 0.22), 4.14, 0, 0.14, 0.22, d - 0.6, 1);
@@ -1034,13 +1118,12 @@ export class VioletOuterCity {
       }
     }
 
-    const litHouse = opts.lit ?? r() < 0.34;
+    const litHouse = opts.lit ?? r() < 0.14;
     const pickPane = (): THREE.Material => {
       const roll = r();
-      if (roll < 0.6) return m.windowDark;
-      if (roll < 0.74) return m.windowAmber;
-      if (roll < 0.86) return m.windowLit;
-      return m.windowDark;
+      if (roll < 0.87) return m.windowDark;
+      if (roll < 0.94) return m.windowAmber;
+      return m.windowLit;
     };
 
     // --- Front (+Z) ---
@@ -1404,8 +1487,7 @@ export class VioletOuterCity {
     }
     this.colLocal(g, 3.52, -1.5, 2.38, 4.3, 0.06, 2.8);
 
-    // Dim ceiling fill light
-    this.light(g, -1.2, 2.5, 1.4, 0xbfb3d9, 1.7, 10, 1.6);
+    // (Room lit purely by the living room floor lamp + kitchen pendant to keep PointLights tight)
 
     // Wall colliders
     this.colLocal(g, -(hw - t / 2), 0, t, d, 0.0, 6.6);
@@ -1469,16 +1551,16 @@ export class VioletOuterCity {
     }
     this.addSignBoard('frostee', 'FROSTEE', -4.55, 1.32, 262.75, Math.PI / 2, 2.3, 0.52, { bg: '#241a33', fg: '#efe3ff', accent: '#b18be0' });
     this.addSignBoard('icecream_roof', 'ICE CREAM', -5.8, 2.72, 260.82, Math.PI, 2.2, 0.52, { bg: '#3a2130', fg: '#ffe1ef', accent: '#e2a0c6' });
-    this.light(g, 2.3, 2.5, 0.55, 0xffd49a, 4, 9, 1.6);
+    this.light(g, 2.3, 2.5, 0.55, 0xd4a86e, 2.8, 9, 1.6);
     this.colLocal(g, 0, 0, 2.55, 5.4, 0.0, 3.0);
-    // Traffic cones
+    // Grounded weathered matte orange-rust traffic cones (resting flush at y = 0.0)
     for (const [cx, cz] of [[-3.85, 259.2], [-3.95, 265.3]]) {
-      this.box(this.root, m.awningRed, cx, 0.3, cz, 0.42, 0.06, 0.42, 1);
-      const c = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.62, 8), m.lampGlow);
-      c.position.set(cx, 0.38, cz);
+      this.box(this.root, m.trafficCone, cx, 0.03, cz, 0.42, 0.06, 0.42, 1);
+      const c = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.62, 8), m.trafficCone);
+      c.position.set(cx, 0.34, cz);
       this.root.add(c);
     }
-    this.addInteractable('icecream_truck', 'E · KNOCK ON THE ICE-CREAM TRUCK', new THREE.Vector3(-4.55, 1.7, 262.75), [1.2, 1.5, 2.4], 2.9, 'icecream_truck');
+    this.addInteractable('icecream_truck', 'E · LOOK INSIDE', new THREE.Vector3(-4.55, 1.7, 262.75), [1.2, 1.5, 2.4], 2.9, 'icecream_truck');
   }
 
   // -------------------------------------------------------------------------
@@ -1549,21 +1631,21 @@ export class VioletOuterCity {
       pivot.rotation.x = rest;
       sg.add(pivot);
       for (const cxo of [-0.24, 0.24]) {
-        const chain = slab(m.chrome, cxo, -0.85, 0, 0.035, 0.85, 0.035, 1);
+        const chain = slab(m.chrome, cxo, -0.875, 0, 0.032, 1.75, 0.032, 1);
         chain.frustumCulled = false;
         pivot.add(chain);
       }
-      const seat = slab(m.rubber, 0, -0.88, 0, 0.56, 0.07, 0.26, 1);
+      const seat = slab(m.rubber, 0, -1.78, 0, 0.56, 0.07, 0.26, 1);
       seat.frustumCulled = false;
       pivot.add(seat);
-      const lip = slab(m.rubber, 0, -0.82, -0.11, 0.56, 0.12, 0.05, 1);
+      const lip = slab(m.rubber, 0, -1.72, -0.11, 0.56, 0.12, 0.05, 1);
       lip.frustumCulled = false;
       pivot.add(lip);
       this.swings.push(pivot);
     }
     this.col(-92.6 - 2.25, 236.8, 0.26, 2.0, 0.06, 2.45);
     this.col(-92.6 + 2.25, 236.8, 0.26, 2.0, 0.06, 2.45);
-    this.addInteractable('park_swing', 'E · WATCH THE SWING', new THREE.Vector3(-92.6, 1.25, 236.8), [3.9, 1.9, 1.3], 2.9, 'park_swing');
+    this.addInteractable('park_swing', 'E · SWING', new THREE.Vector3(-92.6, 1.25, 236.8), [3.9, 1.9, 1.3], 2.9, 'park_swing');
 
     // Slide
     const sl = this.grp(-88.1, 236.3, 0);
@@ -1633,16 +1715,16 @@ export class VioletOuterCity {
     ];
     for (const [tx, tz, ts, lm] of trees) this.addTree(tx, tz, ts, lm, true, 0.09);
 
-    // Lamps (a few cast real light)
+    // Lamps (single eerie playground PointLight; emissive bulbs elsewhere)
     const lampToward = (lx: number, lz: number, tx: number, tz: number, real: boolean, color?: number, intensity?: number) => {
       const rot = Math.atan2(-(tz - lz), tx - lx);
       this.addStreetLamp(lx, lz, rot, { real, color, intensity });
     };
-    lampToward(cx - 1.9, cz - 3.0, cx, cz, true);
-    lampToward(cx + 1.9, cz + 3.0, cx, cz, true);
+    lampToward(cx - 1.9, cz - 3.0, cx, cz, false);
+    lampToward(cx + 1.9, cz + 3.0, cx, cz, false);
     lampToward(-84.1, 238.6, cx, 238.6, false);
     lampToward(-80.9, 223.4, cx, 223.4, false);
-    lampToward(-95.0, 232.5, -92.0, 235.0, true, 0xbfc6ff, 5);
+    lampToward(-95.0, 232.5, -92.0, 235.0, true, 0x9da4cf, 4.2);
     lampToward(-73.0, 229.6, -73.0, 231.0, false);
   }
 
@@ -1740,8 +1822,7 @@ export class VioletOuterCity {
     this.colLocal(g, 0, 6.2, 4.3, 4.1, 13.4, 23);
     this.addCornerCandLocal(g, 1.9, 8.0, 0.7071, 0.7071, 14);
     this.addCornerCandLocal(g, -1.9, 8.0, -0.7071, 0.7071, 14);
-    this.light(g, 0, 3.7, 9.1, 0xcfb6ff, 4.5, 15, 1.6);
-    this.light(g, 0, 14.6, 7.9, 0x9f7fe0, 5, 18, 1.6);
+    this.light(g, 0, 3.7, 9.1, 0x9a89bf, 3.2, 15, 1.6);
 
     // --- Walled cemetery ---
     const CX0 = -50.72, CX1 = -30.28, CZ0 = 189.38, CZ1 = 206.32;
@@ -1859,14 +1940,14 @@ export class VioletOuterCity {
     this.addYew(-31.2, 201.6, 1.05, true);
     this.addYew(-12.9, 188.6, 0.85, true);
 
-    // Lamps inside the cemetery (muted violet)
-    for (const [lx, lz, real] of [[-42.4, 204.6, true], [-38.4, 194.6, true], [-42.6, 197.2, false]] as Array<[number, number, boolean]>) {
+    // Lamps inside the cemetery (emissive-only; mausoleum holds the sole PointLight)
+    for (const [lx, lz] of [[-42.4, 204.6], [-38.4, 194.6], [-42.6, 197.2]] as Array<[number, number]>) {
       const rot = Math.atan2(-(199.5 - lz), -40.5 - lx);
-      this.addStreetLamp(lx, lz, rot, { real, color: 0xb99cff, intensity: 4.2 });
+      this.addStreetLamp(lx, lz, rot, { real: false });
     }
 
     // Interactable at the cemetery gate
-    this.addInteractable('cemetery', 'E · READ THE CEMETERY GATE', new THREE.Vector3(-40.5, 1.35, CZ1 + 0.55), [2.6, 2.0, 0.9], 3.0, 'cemetery');
+    this.addInteractable('cemetery', 'E · GATE', new THREE.Vector3(-40.5, 1.35, CZ1 + 0.55), [2.6, 2.0, 0.9], 3.0, 'cemetery');
   }
 
   // -------------------------------------------------------------------------
@@ -1935,8 +2016,8 @@ export class VioletOuterCity {
       for (const [bz0, bz1, north, south, rowHouse] of bands) {
         const bw = bx1 - bx0;
         if (north) {
-          this.addStreetLamp(bx0 + 0.55, bz0 + 0.55, Math.PI / 2, { real: r() < 0.4 });
-          this.addStreetLamp(bx1 - 0.55, bz0 + 0.55, Math.PI / 2, { real: r() < 0.22 });
+          this.addStreetLamp(bx0 + 0.55, bz0 + 0.55, Math.PI / 2, { real: false });
+          this.addStreetLamp(bx1 - 0.55, bz0 + 0.55, Math.PI / 2, { real: false });
           this.addHydrant(bx1 - 2.2, bz0 + 0.42);
           if (rowHouse) {
             this.addTree(bx0 + 1.55, bz0 + 0.42, 0.85, undefined, true);
@@ -1945,8 +2026,8 @@ export class VioletOuterCity {
           }
         }
         if (south) {
-          this.addStreetLamp(bx0 + 0.55, bz1 - 0.55, -Math.PI / 2, { real: r() < 0.22 });
-          this.addStreetLamp(bx1 - 0.55, bz1 - 0.55, -Math.PI / 2, { real: r() < 0.4 });
+          this.addStreetLamp(bx0 + 0.55, bz1 - 0.55, -Math.PI / 2, { real: false });
+          this.addStreetLamp(bx1 - 0.55, bz1 - 0.55, -Math.PI / 2, { real: false });
           this.addHydrant(bx0 + 2.2, bz1 - 0.42);
           this.addTrashCan(bx0 + 1.6, bz1 - 1.25);
           if (rowHouse) {
@@ -1958,18 +2039,26 @@ export class VioletOuterCity {
       }
     }
 
-    // Vesper Avenue residential stretch (lamps + street trees on both sidewalks)
+    // Vesper Avenue residential stretch: sparse sodium pools + storytelling beats breaking up the straight walk
     for (const sx of [-1, 1]) {
-      this.addStreetLamp(sx * 11.65, 259.2, sx < 0 ? 0 : Math.PI, { real: sx > 0, intensity: 8 });
-      this.addStreetLamp(sx * 11.65, 270.6, sx < 0 ? 0 : Math.PI, { real: sx < 0, intensity: 8 });
+      this.addStreetLamp(sx * 11.65, 259.2, sx < 0 ? 0 : Math.PI, { real: sx > 0, color: 0xdba96e, intensity: 6.5 });
+      this.addStreetLamp(sx * 11.65, 270.6, sx < 0 ? 0 : Math.PI, { real: false });
+      this.addStreetLamp(sx * 11.65, 232.0, sx < 0 ? 0 : Math.PI, { real: sx < 0, color: 0xd9a468, intensity: 6.2 });
+      this.addStreetLamp(sx * 11.65, 198.0, sx < 0 ? 0 : Math.PI, { real: sx > 0, color: 0xd9a468, intensity: 6.2 });
       this.addTree(sx * 11.35, 255.6, 0.92, sx < 0 ? m.leafRust : undefined, true);
     }
+    // Abandoned 1950s sedan slewed diagonally across Vesper Ave near B1 + weathered Park signpost at Orchard St
+    this.addCar(-2.6, 232.4, 0.46, m.carTeal, true);
+    this.addCar(4.8, 204.2, -0.18, m.carMaroon, true);
+    this.wbox(m.iron, -10.8, 1.45, 219.8, 0.10, 2.9, 0.10, 1);
+    this.addSignBoard('park_dir', '← VESPER HEIGHTS PARK', -10.8, 2.55, 219.8, Math.PI / 4, 2.2, 0.42, {
+      bg: '#161e1b', fg: '#c8d1c2', accent: '#566b5e',
+    });
 
-    // ---------------- Southern edge of the city: high hedge, low stone cap, dark trees behind ----------------
+    // ---------------- Southern edge of the city: high hedge, dark dead-winter trees behind ----------------
     this.wbox(m.hedge, 0, 1.36, 275.05, 303, 2.72, 1.6, 2.4);
     this.col(0, 275.05, 306, 1.8, 0.06, 2.85);
     this.wbox(m.stoneDark, 0, 2.86, 275.08, 303, 0.18, 1.5, 2);
-    this.wbox(m.trim, 0, 2.98, 275.08, 303, 0.08, 1.62, 2);
     for (let i = 0; i < 25; i++) {
       const x = -144 + i * 12 + ((i * 7) % 5) * 0.5;
       const s = 1.2 + ((i * 5) % 7) * 0.045;
@@ -1981,11 +2070,12 @@ export class VioletOuterCity {
   // MIDTOWN (Z 138..188): midrise blocks, diner, cinema, TV shop, laundromat
   // =========================================================================
 
-  private pickPane(r: () => number, litChance = 0.34): THREE.Material {
+  private pickPane(r: () => number, litChance = 0.13): THREE.Material {
     const roll = r();
-    if (roll < litChance * 0.42) return this.mats.windowLit;
-    if (roll < litChance * 0.7) return this.mats.windowAmber;
-    if (roll < litChance * 0.84) return this.mats.windowRed;
+    const lc = Math.min(litChance, 0.15);
+    if (roll < lc * 0.45) return this.mats.windowLit;
+    if (roll < lc * 0.85) return this.mats.windowAmber;
+    if (roll < lc) return this.mats.windowRed;
     return this.mats.windowDark;
   }
 
@@ -2031,7 +2121,7 @@ export class VioletOuterCity {
     const groundH = 3.9;
     const nF = Math.max(3, Math.round((h - groundH) / 3.05) + 1);
     const upperH = (h - groundH) / (nF - 1);
-    const litChance = opts.litChance ?? 0.36;
+    const litChance = Math.min(opts.litChance ?? 0.14, 0.16);
 
     // Plinth, shaft, cornice, roof
     this.box(g, m.stoneDark, 0, 0.42, 0, w + 0.14, 0.84, d + 0.14, 2.2);
@@ -2234,20 +2324,20 @@ export class VioletOuterCity {
     this.box(g, m.stuccoTan, 0, 3.46, -(hd - t / 2), w - 2 * t, 4.08, t, 2.4);
     this.box(g, m.trim, 0, 1.15, -hd - 0.03, 1.2, 2.2, 0.08, 1);
     this.box(g, m.windowDark, 0, 1.72, -hd - 0.08, 0.46, 0.46, 0.03, 1);
-    // Front: knee walls either side of the open doorway, header, posts, glass, neon
+    // Front: knee walls either side of the open doorway, header, posts, clamped glass (< ceiling 3.23!), neon
     for (const sx of [-1, 1]) {
       this.box(g, m.chrome, sx * 3.55, 0.75, hd - t / 2, 5.0, 1.34, t, 1.8);
-      this.box(g, m.chrome, sx * 1.05, 2.86, hd - t / 2, 0.2, 2.88, 0.4, 1.2);
-      this.box(g, m.chrome, sx * 3.55, 2.86, hd - t / 2, 0.14, 2.88, 0.34, 1.2);
-      this.box(g, m.glass, sx * 2.32, 2.86, hd - 0.23, 2.34, 2.84, 0.04, 1);
-      this.box(g, m.chrome, sx * 2.3, 3.52, hd - 0.19, 2.46, 0.07, 0.1, 1);
+      this.box(g, m.chrome, sx * 1.05, 2.31, hd - t / 2, 0.2, 1.78, 0.4, 1.2);
+      this.box(g, m.chrome, sx * 3.55, 2.31, hd - t / 2, 0.14, 1.78, 0.34, 1.2);
+      this.box(g, m.glass, sx * 2.32, 2.31, hd - 0.23, 2.34, 1.78, 0.04, 1);
+      this.box(g, m.chrome, sx * 2.3, 3.16, hd - 0.19, 2.46, 0.07, 0.1, 1);
     }
-    this.box(g, m.stuccoTan, 0, 4.9, hd - t / 2, 12.1, 1.2, t, 2.4);
-    this.box(g, m.neonPink, 0, 4.36, hd + 0.04, 12.1, 0.06, 0.06, 1);
-    // Hanging neon in the windows
-    this.signPlate(g, 'diner_open', 'OPEN', { bg: '#241322', fg: '#ff9ed6', accent: '#ff7fc0', w: 256, h: 96 }, -2.3, 2.98, hd - 0.63, 1.35, 0.48, 0.06);
-    this.signPlate(g, 'diner_eat', 'EAT', { bg: '#241322', fg: '#ffe1a8', accent: '#ffc47f', w: 256, h: 96 }, 2.3, 2.98, hd - 0.63, 1.05, 0.48, 0.06);
-    for (const sx of [-2.3, 2.3]) for (const dz of [-0.45, 0.45]) this.box(g, m.iron, sx + dz, 3.34, hd - 0.63, 0.02, 0.26, 0.02, 1);
+    this.box(g, m.stuccoTan, 0, 4.35, hd - t / 2, 12.1, 2.3, t, 2.4);
+    this.box(g, m.neonPink, 0, 3.34, hd + 0.04, 12.1, 0.06, 0.06, 1);
+    // Hanging neon cleanly inside the window opening below the 3.23 ceiling
+    this.signPlate(g, 'diner_open', 'OPEN', { bg: '#241322', fg: '#ff9ed6', accent: '#ff7fc0', w: 256, h: 96 }, -2.3, 2.66, hd - 0.63, 1.35, 0.46, 0.06);
+    this.signPlate(g, 'diner_eat', 'EAT', { bg: '#241322', fg: '#ffe1a8', accent: '#ffc47f', w: 256, h: 96 }, 2.3, 2.66, hd - 0.63, 1.05, 0.46, 0.06);
+    for (const sx of [-2.3, 2.3]) for (const dz of [-0.45, 0.45]) this.box(g, m.iron, sx + dz, 3.04, hd - 0.63, 0.02, 0.30, 0.02, 1);
 
     // Roof, parapet, rooftop sign
     this.box(g, m.trim, 0, 5.62, 0, w + 0.5, 0.3, d + 0.5, 1.8);
@@ -2317,24 +2407,24 @@ export class VioletOuterCity {
       this.cyl(g, m.vinylRed, 3.05, 0.86, sz, 0.24, 0.2, 0.11, 10);
     }
 
-    // Booths (left side, against the north-west wall)
+    // Booths (left side, against the north-west wall — cleanly back-to-back with zero backrest overlap/Z-fighting!)
     for (const bz of [-4.1, -1.9, 0.3, 2.5]) {
-      this.box(g, m.intProp, -4.55, 0.8, bz, 1.1, 0.07, 1.05, 1.2);
+      this.box(g, m.intProp, -4.55, 0.8, bz, 1.1, 0.07, 0.86, 1.2);
       this.box(g, m.chrome, -4.55, 0.46, bz, 0.18, 0.7, 0.18, 1);
       this.box(g, m.chrome, -4.55, 0.13, bz, 0.6, 0.06, 0.6, 1);
       for (const s of [-1, 1]) {
-        this.box(g, m.wood, -4.55, 0.28, bz + s * 0.88, 1.82, 0.34, 0.5, 1.2);
-        this.box(g, m.vinylRed, -4.55, 0.5, bz + s * 0.88, 1.85, 0.14, 0.56, 1.4);
-        this.box(g, m.vinylRed, -4.55, 1.05, bz + s * 1.2, 1.85, 1.05, 0.16, 1.4);
-        this.box(g, m.chrome, -4.55, 1.6, bz + s * 1.2, 1.87, 0.05, 0.2, 1);
+        this.box(g, m.wood, -4.55, 0.28, bz + s * 0.72, 1.82, 0.34, 0.44, 1.2);
+        this.box(g, m.vinylRed, -4.55, 0.5, bz + s * 0.72, 1.85, 0.14, 0.48, 1.4);
+        this.box(g, m.vinylRed, -4.55, 1.05, bz + s * 1.01, 1.85, 1.05, 0.14, 1.4);
+        this.box(g, m.chrome, -4.55, 1.6, bz + s * 1.01, 1.87, 0.05, 0.16, 1);
       }
       this.cyl(g, m.neonRed, -4.4, 0.89, bz, 0.04, 0.05, 0.18, 8);
       this.box(g, m.chrome, -4.55, 0.87, bz, 0.2, 0.14, 0.12, 1);
       this.cyl(g, m.intWhite, -4.78, 0.85, bz - 0.18, 0.14, 0.11, 0.02, 10);
       this.cyl(g, m.intWhite, -4.78, 0.85, bz + 0.18, 0.14, 0.11, 0.02, 10);
-      this.box(g, m.chrome, -5.97, 1.45, bz + 0.6, 0.08, 0.26, 0.34, 1);
-      this.box(g, m.neonPink, -5.92, 1.45, bz + 0.6, 0.03, 0.12, 0.2, 1);
-      this.colLocal(g, -4.55, bz, 2.0, 2.6, 0.06, 1.35);
+      this.box(g, m.chrome, -5.97, 1.45, bz + 0.5, 0.08, 0.26, 0.34, 1);
+      this.box(g, m.neonPink, -5.92, 1.45, bz + 0.5, 0.03, 0.12, 0.2, 1);
+      this.colLocal(g, -4.55, bz, 2.0, 2.2, 0.06, 1.35);
     }
 
     // Jukebox near the front-right corner
@@ -2368,10 +2458,9 @@ export class VioletOuterCity {
       this.box(g, m.lampGlow, 4.1, 2.31, pz, 0.13, 0.1, 0.13, 1);
     }
 
-    // Lights
-    this.light(g, 0.2, 2.55, -0.4, 0xffcfd8, 4.3, 14, 1.6);
-    this.light(g, 4.0, 2.3, -1.4, 0xffe2bd, 3.6, 10, 1.6);
-    this.light(g, 0, 4.1, 7.3, 0xff9ecb, 4.6, 13, 1.6);
+    // Lights (trimmed to 2 to stay cleanly within lightBudget)
+    this.light(g, 1.4, 2.55, -0.6, 0xffd6c4, 3.6, 14, 1.6);
+    this.light(g, 0, 3.8, 7.2, 0xd47ca8, 3.4, 12, 1.6);
 
     // Colliders
     for (const sx of [-1, 1]) this.colLocal(g, sx * (hw - t / 2), 0, t, d, 0.06, 5.7);
@@ -2385,7 +2474,7 @@ export class VioletOuterCity {
     this.registerCorners(g, w, d, top + 0.8);
     this.addEnterableLocal(g, -6.0, 6.0, -5.2, 6.3);
     this.addEnterableLocal(g, -6.0, 6.0, -5.2, 4.25, 'diner');
-    this.addInteractable('diner_menu', 'E · TAKE A MENU FROM THE COUNTER', this.local(g, 3.0, 1.25, -0.4), [1.3, 1.2, 2.8], 3.0, 'diner_menu');
+    this.addInteractable('diner_menu', 'E · MENU', this.local(g, 3.0, 1.25, -0.4), [1.3, 1.2, 2.8], 3.0, 'diner_menu');
   }
 
   // -------------------------------------------------------------------------
@@ -2450,17 +2539,17 @@ export class VioletOuterCity {
       this.box(g, m.intShadow, sx, 1.35, zf + 0.125, 0.72, 0.56, 0.02, 1);
       this.box(g, m.brass, sx, 0.98, zf + 0.11, 0.4, 0.06, 0.03, 1);
     }
-    // Entrance: open double doors swung into the lobby
+    // Entrance: open double doors pivoted cleanly from their jambs (±1.15, zf - 0.2) into the lobby!
     for (const sx of [-1, 1]) {
       this.box(g, m.trim, sx * 1.16, 1.42, zf - 0.2, 0.18, 2.66, t + 0.1, 1);
+      const hinge = new THREE.Group();
+      hinge.position.set(sx * 1.15, 0, zf - 0.2);
+      hinge.rotation.y = -sx * 1.05;
+      g.add(hinge);
+      this.box(hinge, m.woodDoor, -sx * 0.54, 1.36, 0, 1.08, 2.52, 0.08, 1.4);
+      this.box(hinge, m.brass, -sx * 0.92, 1.28, 0.06, 0.06, 0.28, 0.05, 1);
     }
     this.box(g, m.trim, 0, 2.84, zf - 0.2, 2.5, 0.18, t + 0.1, 1);
-    const leafL = slab(m.woodDoor, -0.62, 1.36, zf - 0.72, 1.08, 2.52, 0.08, 1.4);
-    leafL.rotation.y = 1.05;
-    g.add(leafL);
-    const leafR = slab(m.woodDoor, 0.62, 1.36, zf - 0.72, 1.08, 2.52, 0.08, 1.4);
-    leafR.rotation.y = -1.05;
-    g.add(leafR);
     // Lobby threshold mat
     this.box(g, m.intCarpet, 0, 0.10, zf - 0.05, 2.2, 0.03, 0.6, 1.6);
 
@@ -2517,8 +2606,8 @@ export class VioletOuterCity {
     for (const sx of [-4.5, 4.5]) this.box(g, m.lampGlow, sx, 2.3, 4.5, 0.09, 0.32, 0.14, 1);
 
     // Lights
-    this.light(g, 0, 3.2, 4.7, 0xffd8c4, 4.6, 12, 1.6);
-    this.light(g, 0, 4.35, 8.35, 0xff9ed0, 5.2, 14, 1.6);
+    this.light(g, 0, 3.2, 4.7, 0xe8c4b0, 3.4, 12, 1.6);
+    this.light(g, 0, 4.35, 8.35, 0xc97ca8, 3.6, 13, 1.6);
 
     // Colliders
     this.colLocal(g, 0, -2.075, w, 9.35, 0.06, 11.6);
@@ -2534,7 +2623,7 @@ export class VioletOuterCity {
     this.registerCorners(g, w, d, h + 0.8);
     this.addEnterableLocal(g, -4.6, 4.6, 3.0, zf + 0.25);
     this.addEnterableLocal(g, -4.6, 4.6, 3.06, 6.15, 'cinema_lobby');
-    this.addInteractable('marquee', 'E · READ THE MARQUEE', this.local(g, 0, 3.0, 8.75), [1.5, 1.7, 5.2], 3.6, 'marquee');
+    this.addInteractable('marquee', 'E · MARQUEE', this.local(g, 0, 3.0, 8.75), [1.5, 1.7, 5.2], 3.6, 'marquee');
   }
 
   // -------------------------------------------------------------------------
@@ -2674,15 +2763,14 @@ export class VioletOuterCity {
     this.box(g, m.roof, 0, 4.78, -hd - 0.35, w - 4.8, 0.22, 0.9, 2);
     for (const bx of [-4.4, 4.4]) for (const bz of [-3.4, 3.4]) this.box(g, m.iron, bx, h + 0.6, bz, 0.38, 0.9, 0.38, 1);
 
-    // Lights
-    this.light(g, 0, 2.75, 4.5, 0xc9b8ff, 4.4, 12, 1.6);
-    this.light(g, 0, 2.4, 6.0, 0xa898ee, 3.2, 9, 1.6);
+    // Single eerie cold CRT glow light
+    this.light(g, 0, 2.5, 5.2, 0xa89ce0, 3.6, 12, 1.6);
 
     // Colliders + interaction
     this.colLocal(g, 0, 0, w + 0.14, d + 0.14, 0.06, h + 0.6);
     this.colLocal(g, 0, 5.88, 3.56, 1.06, 0.06, 3.25);
     this.registerCorners(g, w, d, h + 0.9);
-    this.addInteractable('tv_wall', 'E · WATCH THE TELEVISION WALL', this.local(g, 0, 2.1, 6.6), [3.5, 2.2, 0.7], 3.4, 'tv_wall');
+    this.addInteractable('tv_wall', 'E · TELEVISIONS', this.local(g, 0, 2.1, 6.6), [3.5, 2.2, 0.7], 3.4, 'tv_wall');
   }
 
   // -------------------------------------------------------------------------
@@ -2775,12 +2863,13 @@ export class VioletOuterCity {
         const wz = -3.3 + i * 0.9;
         this.box(g, m.intWhite, wx, 0.75, wz, 0.86, 1.3, 0.8, 1.4);
         this.box(g, m.trim, wx, 1.43, wz, 0.9, 0.09, 0.84, 1.4);
-        this.box(g, m.trim, wx + sx * 0.42, 1.24, wz, 0.06, 0.26, 0.72, 1.2);
-        for (const kz of [-0.22, 0.22]) this.box(g, m.brass, wx + sx * 0.46, 1.24, wz + kz, 0.05, 0.09, 0.09, 1);
+        // Face INTO the aisle (- sx *) instead of into the exterior wall!
+        this.box(g, m.trim, wx - sx * 0.42, 1.24, wz, 0.06, 0.26, 0.72, 1.2);
+        for (const kz of [-0.22, 0.22]) this.box(g, m.brass, wx - sx * 0.46, 1.24, wz + kz, 0.05, 0.09, 0.09, 1);
         const lamp = (i + (sx < 0 ? 0 : 2)) % 4 === 0 ? m.neonRed : (i + (sx < 0 ? 0 : 1)) % 3 === 0 ? m.windowLit : m.trim;
-        this.box(g, lamp, wx + sx * 0.455, 1.24, wz, 0.04, 0.07, 0.1, 1);
-        washerDoor(wx + sx * 0.435, 0.74, wz, side);
-        this.box(g, m.trim, wx + sx * 0.47, 0.56, wz, 0.04, 0.07, 0.3, 1);
+        this.box(g, lamp, wx - sx * 0.455, 1.24, wz, 0.04, 0.07, 0.1, 1);
+        washerDoor(wx - sx * 0.435, 0.74, wz, side);
+        this.box(g, m.trim, wx - sx * 0.47, 0.56, wz, 0.04, 0.07, 0.3, 1);
       }
     }
 
@@ -2872,14 +2961,12 @@ export class VioletOuterCity {
       h2.rotation.z = -1.2;
     }
 
-    // Ceiling fluorescents + lights
+    // Ceiling fluorescents + single overhead PointLight
     for (const [lx, lz] of [[-2.8, 1.0], [2.8, 1.0], [0, -2.6]] as Array<[number, number]>) {
       this.box(g, m.trim, lx, 3.8, lz, 2.2, 0.06, 0.36, 1.2);
       this.box(g, m.intWhite, lx, 3.765, lz, 2.0, 0.03, 0.26, 1);
     }
-    this.light(g, -2.8, 3.45, 0.8, 0xcfdcff, 5.2, 14, 1.6);
-    this.light(g, 2.8, 3.45, 0.2, 0xd6e2ff, 4.8, 13, 1.6);
-    this.light(g, 0, 3.35, -2.4, 0xbfd0f0, 3.4, 11, 1.6);
+    this.light(g, 0, 3.45, 0.4, 0xc4d4f0, 4.4, 15, 1.5);
 
     // Upper facade trim, windows, roof
     for (const cy of [4.3, 12.2]) this.box(g, m.limestone, 0, cy, 0, w + 0.12, 0.22, d + 0.12, 1.8);
@@ -2928,7 +3015,7 @@ export class VioletOuterCity {
 
     this.registerCorners(g, w, d, h + 0.9);
     this.addEnterableLocal(g, -5.5, 5.5, -4.4, 4.55, 'laundromat');
-    this.addInteractable('laundromat_change', 'E · CHECK THE CHANGE MACHINE', this.local(g, 5.05, 1.3, 3.8), [1.0, 1.6, 1.2], 2.9, 'laundromat_change');
+    this.addInteractable('laundromat_change', 'E · CHANGE MACHINE', this.local(g, 5.05, 1.3, 3.8), [1.0, 1.6, 1.2], 2.9, 'laundromat_change');
   }
 
   // =========================================================================
@@ -2953,30 +3040,27 @@ export class VioletOuterCity {
     this.fillMidriseRow(12.2, 50.8, 173.1, 0, 9.0, 15.0, 22.0, { seed: 3107, skip: [[12.2, 43.6]], fireEscape: true });
     this.fillMidriseRow(65.2, 99.8, 173.1, 0, 9.0, 15.0, 21.0, { seed: 3108, skip: [[75.0, 87.8]], fireEscape: true });
 
-    // ---- 11th Street (z = 146, road 5.0, sidewalks 138..141 / 151..154) ----
+    // ---- 11th Street & Foundry Row: emissive-only side-street lamps (PointLights reserved for key Vesper intersections) ----
     for (const lx of [-92, -74, -36, -17, 17, 37, 56, 74, 92]) {
-      const real = lx === -36 || lx === 17 || lx === 74;
-      this.addStreetLamp(lx, 152.8, Math.PI / 2, { real, intensity: 9 });
+      this.addStreetLamp(lx, 152.8, Math.PI / 2, { real: false });
     }
     for (const lx of [-92, -74, -54, -36, -17, 17, 37, 56, 74, 92]) {
-      this.addStreetLamp(lx, 139.25, -Math.PI / 2, { real: lx === -74 || lx === -36 || lx === 56, intensity: 8 });
+      this.addStreetLamp(lx, 139.25, -Math.PI / 2, { real: false });
     }
-    // ---- Foundry Row (z = 181, road 4.4, sidewalks 173.8..176.6 / 185.4..188.2) ----
     for (const lx of [-94, -76, -38, -18, 18, 48, 66, 92]) {
-      const real = lx === -38 || lx === 18 || lx === 66;
-      this.addStreetLamp(lx, 175.15, -Math.PI / 2, { real, intensity: 9 });
+      this.addStreetLamp(lx, 175.15, -Math.PI / 2, { real: false });
     }
     for (const lx of [-94, -76, -54, -36, -18, 18, 40, 56, 76, 92]) {
-      this.addStreetLamp(lx, 186.75, Math.PI / 2, { real: lx === -76 || lx === 56, intensity: 8 });
+      this.addStreetLamp(lx, 186.75, Math.PI / 2, { real: false });
     }
 
-    // Street trees + lamps on the Vesper Avenue sidewalks through midtown
+    // Street trees + sparse sodium lamps on Vesper Avenue through midtown
     const r = this.rnd(3917);
     for (const sx of [-1, 1]) {
       const trees = sx < 0 ? [157.4, 172.0] : [168.9, 172.3];
       for (const tz of trees) this.addTree(sx * 10.55, tz, 0.86 + r() * 0.12, r() < 0.35 ? m.leafRust : undefined, true);
       const lamps = sx < 0 ? [156.0, 172.8] : [166.6, 172.9];
-      for (const lz of lamps) this.addStreetLamp(sx * 11.55, lz, sx < 0 ? 0 : Math.PI, { real: lz === 166.6 || lz === 156.0 });
+      for (const lz of lamps) this.addStreetLamp(sx * 11.55, lz, sx < 0 ? 0 : Math.PI, { real: lz === 156.0, color: 0xdba96e, intensity: 6.5 });
     }
 
     // Bus shelter on the east sidewalk of Vesper near the cinema (x 9.95..11.4, z 162.2..166.0)
@@ -2987,7 +3071,6 @@ export class VioletOuterCity {
     this.addBench(10.65, 164.1, -Math.PI / 2, true);
     this.wbox(m.awningViolet, 10.62, 2.6, 162.5, 1.4, 0.34, 0.08, 1);
     this.wbox(m.lampGlow, 10.6, 2.44, 164.1, 0.5, 0.05, 0.5, 1);
-    this.light(this.root, 10.6, 2.3, 164.1, 0xffe2c0, 3.0, 9, 1.7);
     this.col(11.35, 164.1, 0.16, 3.5, 0.06, 2.4);
     this.col(10.68, 165.85, 1.36, 0.14, 0.06, 2.4);
 
@@ -3021,7 +3104,7 @@ export class VioletOuterCity {
   // =========================================================================
 
   /** Pale porcelain shop-window mannequin (pose 0 arms down, 1 reaching forward, 2 arm out). */
-  private addMannequin(parent: THREE.Object3D, lx: number, lz: number, floorY: number, s: number, ry: number, tilt = 0, pose = 0, headless = false): void {
+  private addMannequin(parent: THREE.Object3D, lx: number, lz: number, floorY: number, s: number, ry: number, tilt = 0, pose = 0, headless = false): { group: THREE.Group; head: THREE.Object3D | null } {
     const m = this.mats;
     const g = new THREE.Group();
     g.position.set(lx, floorY, lz);
@@ -3076,6 +3159,7 @@ export class VioletOuterCity {
     }
     // Neck + head
     this.cyl(g, P, 0, 2.04, 0, 0.062, 0.07, 0.16, 8);
+    let headGroup: THREE.Object3D | null = null;
     if (headless) {
       const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.02, 10), this.voidBlackMat);
       hole.position.set(0, 2.115, 0);
@@ -3098,7 +3182,9 @@ export class VioletOuterCity {
       nose.rotation.x = Math.PI / 2;
       nose.position.set(0, -0.005, 0.145);
       hg.add(nose);
+      headGroup = hg;
     }
+    return { group: g, head: headGroup };
   }
 
   private buildPlaza(): void {
@@ -3177,17 +3263,7 @@ export class VioletOuterCity {
     addStatue(new THREE.CylinderGeometry(0.17, 0.2, 0.26, 8), 3.45); // neck
     const sHead = addStatue(new THREE.SphereGeometry(0.35, 12, 9), 3.8, 0.03, 0.04, 0.1, 0.2, 0.16);
     sHead.scale.set(0.86, 1.14, 0.94);
-    // hollow black eyes and a thin mouth slit on the east-facing face
-    for (const ex of [-0.115, 0.115]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.052, 7, 5), this.voidBlackMat);
-      eye.position.set(cx + 0.29 + ex, sBase + 3.84, cz + 0.17);
-      eye.scale.set(0.5, 0.9, 1.2);
-      this.root.add(eye);
-    }
-    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.022, 0.17), this.voidBlackMat);
-    mouth.position.set(cx + 0.335, sBase + 3.66, cz + 0.09);
-    mouth.rotation.x = 0.12;
-    this.root.add(mouth);
+    // Smooth wiped faceless head (no misaligned floating eyes or mouth!) matching SCP-093's eerie aesthetic
 
     // Basin colliders: cross strips + 4 corner blocks approximate the round wall
     this.col(cx, cz, 1.95, 7.45, 0.06, 1.3);
@@ -3252,8 +3328,8 @@ export class VioletOuterCity {
       this.col(sx1, 126.0, 0.32, 5.76, -2.2, 1.2);
       this.col(midX, 123.1, 3.9, 0.36, -2.2, 1.45);
       for (const wx of [sx0, sx1]) this.col(wx, 128.74, 0.46, 0.46, 0.06, 1.78);
-      this.light(this.root, midX, 1.5, 129.2, 0xc4ecd6, 2.4, 8, 1.6);
-      this.addInteractable('plaza_subway', 'E · READ THE SUBWAY SIGN', new THREE.Vector3(midX, 1.25, 128.95), [2.9, 1.7, 0.8], 3.3, 'plaza_subway');
+      this.light(this.root, midX, 1.5, 129.2, 0x9ec4b0, 2.2, 8, 1.6);
+      this.addInteractable('plaza_subway', 'E · SUBWAY SIGN', new THREE.Vector3(midX, 1.25, 128.95), [2.9, 1.7, 0.8], 3.3, 'plaza_subway');
     }
 
     // --- Hedge border with openings for the paths ---
@@ -3274,15 +3350,15 @@ export class VioletOuterCity {
     for (const [tx, tz] of [[-46.0, 123.4], [-46.0, 134.8], [-17.2, 121.9], [-17.2, 135.9], [-39.6, 121.7], [-23.6, 121.7], [-39.6, 136.2], [-23.6, 136.2]] as Array<[number, number]>) {
       this.addTree(tx, tz, 0.94 + tr() * 0.2, tr() < 0.4 ? m.leafRust : tr() < 0.5 ? m.leafDark : undefined, true, 0.078);
     }
-    this.addStreetLamp(-43.5, 126.2, 0, { real: true, intensity: 7.5, color: 0xffe2c4 });
+    this.addStreetLamp(-43.5, 126.2, 0, { real: false });
     this.addStreetLamp(-43.5, 132.2, 0, { real: false });
-    this.addStreetLamp(-17.3, 126.2, Math.PI, { real: true, intensity: 7.5, color: 0xffe2c4 });
+    this.addStreetLamp(-17.3, 126.2, Math.PI, { real: false });
     this.addStreetLamp(-17.3, 132.2, Math.PI, { real: false });
     this.addTrashCan(cx - 2.4, 134.4);
     this.addTrashCan(-34.2, 123.2);
     this.addHydrant(-50.2, 138.9 - 0.3);
-    this.light(this.root, cx + 1.6, 3.3, cz + 1.8, 0xd9ccff, 3.0, 11, 1.6);
-    this.addInteractable('statue', 'E · LOOK UP AT THE STATUE', new THREE.Vector3(cx, 4.6, cz), [2.6, 5.2, 2.6], 8.6, 'statue');
+    this.light(this.root, cx + 1.6, 3.6, cz + 1.8, 0xb8a8de, 3.2, 14, 1.5);
+    this.addInteractable('statue', 'E · STATUE', new THREE.Vector3(cx, 4.6, cz), [2.6, 5.2, 2.6], 8.6, 'statue');
   }
 
   // =========================================================================
@@ -3334,14 +3410,28 @@ export class VioletOuterCity {
       // small brass corner brackets
       for (const ex of [-2.42, 2.42]) for (const ey of [1.05, 3.95]) this.box(g, m.brass, bx + ex, ey, hd + 0.07, 0.3, 0.1, 0.1, 1);
     }
-    // Mannequins — bay 1 (left)
-    this.addMannequin(g, -4.3 - 1.5, 11.45, 0.94, 0.9, 0.22, 0.18, 1, false);
-    this.addMannequin(g, -4.3 + 0.0, 11.5, 0.94, 0.94, -0.1, 0.0, 0, false);
-    this.addMannequin(g, -4.3 + 1.45, 11.42, 0.94, 0.88, -0.5, -0.26, 2, false);
-    // Mannequins — bay 2 (right): one headless, its head on the display floor
-    this.addMannequin(g, 4.3 - 1.5, 11.45, 0.94, 0.92, 0.25, 0.24, 0, false);
-    this.addMannequin(g, 4.3 - 0.05, 11.5, 0.94, 0.9, 0.05, 0.0, 1, false);
-    this.addMannequin(g, 4.3 + 1.4, 11.42, 0.94, 0.9, -0.35, 0.0, 0, true);
+    // Mannequins — stored dynamically so they subtly shift & turn toward the glass when you look away!
+    const regMann = (lx: number, lz: number, s: number, ry: number, tilt: number, pose: number, headless: boolean) => {
+      const res = this.addMannequin(g, lx, lz, 0.94, s, ry, tilt, pose, headless);
+      if (!headless) {
+        this.halvorsenMannequins.push({
+          group: res.group,
+          head: res.head,
+          baseYaw: ry,
+          targetYaw: ry,
+          targetHeadYaw: 0,
+          worldPos: this.local(g, lx, 2.3, lz),
+        });
+      }
+    };
+    // Bay 1 (left)
+    regMann(-4.3 - 1.5, 11.45, 0.9, 0.22, 0.18, 1, false);
+    regMann(-4.3 + 0.0, 11.5, 0.94, -0.1, 0.0, 0, false);
+    regMann(-4.3 + 1.45, 11.42, 0.88, -0.5, -0.26, 2, false);
+    // Bay 2 (right): one headless, its head on the display floor
+    regMann(4.3 - 1.5, 11.45, 0.92, 0.25, 0.24, 0, false);
+    regMann(4.3 - 0.05, 11.5, 0.9, 0.05, 0.0, 1, false);
+    regMann(4.3 + 1.4, 11.42, 0.9, -0.35, 0.0, 0, true);
 
     // ---- Dark central double doors ----
     for (const sx of [-1, 1]) {
@@ -3416,30 +3506,59 @@ export class VioletOuterCity {
     this.box(g, m.iron, 0.4, h + 3.2, -6.6, 0.08, 6.0, 0.08, 1);
     for (const cy of [h + 3.1, h + 4.0, h + 4.8]) this.box(g, m.iron, 0.4, cy, -6.6, 1.2, 0.05, 0.05, 1);
 
-    // Lights for the two bays
-    this.light(g, -4.3, 3.25, 11.55, 0xe9ddff, 4.2, 10, 1.7);
-    this.light(g, 4.3, 3.25, 11.55, 0xffe6d0, 4.2, 10, 1.7);
+    // Single showcase PointLight spanning both display bays
+    this.light(g, 0, 3.25, 12.1, 0xd8cce8, 3.6, 13, 1.5);
 
     // Colliders + corners + interaction
     this.colLocal(g, 0, 0, w + 0.2, d + 0.2, 0.06, h + 0.9);
     this.registerCorners(g, w, d, h + 1);
-    this.addInteractable('mannequins', 'E · LOOK AT THE MANNEQUINS', this.local(g, 0, 2.5, 12.7), [9.8, 3.3, 1.0], 4.2, 'mannequins');
+    this.addInteractable('mannequins', 'E · MANNEQUINS', this.local(g, 0, 2.5, 12.7), [9.8, 3.3, 1.0], 4.2, 'mannequins');
   }
 
-  /** Ticker tower beside Halvorsen's (E0 / B4 east half) with wrap-around news bands. */
+  /** Ticker tower beside Halvorsen's (E0 / B4 east half) with live UV-scrolling news bands. */
   private buildTickerTower(): void {
     const m = this.mats;
-    const TICKER = "VESPER SQUARE · MERCER TRUST · HALVORSEN'S · ALL IS WELL · NO TRAINS TODAY ·";
+    const TICKER = "  VESPER SQUARE · MERCER TRUST · HALVORSEN'S · ALL IS WELL · NO TRAINS TODAY ·  ";
     const tx = 44.3, tz = 129.4;
-    this.makeTower(tx, tz, 0, 12.6, 16.6, 46.0, { wall: m.stoneDark, trimMat: m.limestone, style: 'deco', seed: 7701, litChance: 0.3 });
-    const tOpts = { bg: '#0d1a13', fg: '#b9f0c8', accent: '#2d5a40', w: 1536, h: 88, font: 40 };
+    this.makeTower(tx, tz, 0, 12.6, 16.6, 46.0, { wall: m.stoneDark, trimMat: m.limestone, style: 'deco', seed: 7701, litChance: 0.12 });
+    const makeTickerMat = (seed: number): THREE.MeshStandardMaterial => {
+      const tex = swatch(1536, 88, seed, (c, w, h) => {
+        c.fillStyle = '#09120d';
+        c.fillRect(0, 0, w, h);
+        c.fillStyle = '#244732';
+        c.fillRect(0, 4, w, 4);
+        c.fillRect(0, h - 8, w, 4);
+        c.fillStyle = '#9fd9ae';
+        c.font = 'bold 42px Georgia, "Times New Roman", serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(TICKER, w / 2, h / 2 + 2);
+      });
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      this.tickerTextures.push(tex);
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.7,
+        metalness: 0.08,
+        emissive: new THREE.Color('#8bc99b'),
+        emissiveMap: tex,
+        emissiveIntensity: 0.48,
+      });
+    };
+    const tickerMat = makeTickerMat(7709);
     // South-facing band (toward 11th St)
     this.wbox(m.trim, tx, 3.56, 137.94, 12.7, 0.8, 0.1, 1.4);
-    this.addSignBoard('ticker', TICKER, tx, 3.56, 138.0, 0, 12.2, 0.64, tOpts);
-    // East-facing band (toward the side street / parking deck; Halvorsen's backs onto the west face)
+    const bandS = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.64, 0.1), tickerMat);
+    bandS.position.set(tx, 3.56, 138.0);
+    this.root.add(bandS);
+    // East-facing band (toward the side street / parking deck)
     this.wbox(m.trim, tx + 6.5, 3.56, tz, 0.1, 0.8, 12.4, 1.4);
-    this.addSignBoard('ticker_e', TICKER, tx + 6.58, 3.56, tz, Math.PI / 2, 11.8, 0.64, tOpts);
-    this.addInteractable('ticker', 'E · READ THE TICKER', new THREE.Vector3(tx, 3.56, 138.6), [12.4, 1.2, 1.0], 4.8, 'ticker');
+    const bandE = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.64, 0.1), tickerMat);
+    bandE.position.set(tx + 6.58, 3.56, tz);
+    bandE.rotation.y = Math.PI / 2;
+    this.root.add(bandE);
+    this.addInteractable('ticker', 'E · TICKER', new THREE.Vector3(tx, 3.56, 138.6), [12.4, 1.2, 1.0], 4.8, 'ticker');
   }
 
   /** MERCER TRUST — 56 m limestone art-deco bank tower on E0 / B5, facing 9th St and Vesper Ave. */
@@ -3502,10 +3621,9 @@ export class VioletOuterCity {
     this.box(g, m.stoneDark, -(hw - 2.2), sy + 1.5, 0, 0.14, 2.9, 15.4, 2);
     this.signPlate(g, 'mercer_roof_w', 'MERCER TRUST', { bg: '#120e1c', fg: '#ffe8c2', accent: '#c59a52', w: 1280, h: 176 }, -(hw - 2.32), sy + 1.5, 0, 14.9, 2.42, 0.1, -Math.PI / 2);
 
-    // ---- Lantern lights + interaction ----
-    this.light(g, -5.1, 2.95, hd + 1.0, 0xffd9a0, 4.6, 11, 1.7);
-    this.light(g, 5.1, 2.95, hd + 1.0, 0xffd9a0, 4.6, 11, 1.7);
-    this.addInteractable('mercer', 'E · TRY THE BRASS DOORS', this.local(g, 0, 2.2, hd + 1.15), [4.4, 3.4, 1.4], 3.8, 'mercer');
+    // ---- Single portal lantern light + interaction ----
+    this.light(g, 0, 3.2, hd + 1.2, 0xd9b07a, 3.6, 13, 1.6);
+    this.addInteractable('mercer', 'E · BRASS DOORS', this.local(g, 0, 2.2, hd + 1.15), [4.4, 3.4, 1.4], 3.8, 'mercer');
   }
 
   /** Multi-storey concrete parking deck on E2 / B4 (open ground floor, four decks, stair core, dead cars). */
@@ -3555,10 +3673,8 @@ export class VioletOuterCity {
     this.signPlate(this.root, 'park_stairs', 'STAIRS', { bg: '#1d1a22', fg: '#e8dfc2', accent: '#8b7b5a', w: 256, h: 72 }, 92.55, 2.95, 124.2, 1.4, 0.36, 0.06, -Math.PI / 2);
     this.colLocal(g, 12.7, -5.1, 5.32, 4.52, 0.06, 14.4);
 
-    // Two caged lamps under the ground deck + one on the third deck
-    this.light(g, -3.0, 3.05, 0.2, 0xd8c8ff, 3.2, 15, 1.7);
-    this.light(g, 6.0, 3.05, 3.6, 0xffd9b0, 2.8, 14, 1.7);
-    this.light(g, 0, 9.6, 0, 0xcbbcf0, 2.6, 17, 1.7);
+    // Single caged lamp under the ground deck
+    this.light(g, 0.0, 3.05, 1.2, 0xb8aec8, 3.2, 16, 1.6);
 
     // Dead cars parked on the upper decks
     const lvCar = (lx: number, lz: number, ly: number, mat: THREE.Material) => {
@@ -3839,7 +3955,7 @@ export class VioletOuterCity {
       const orb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 6), m.lampGlow);
       orb.position.set(0, 3.76, cz);
       g.add(orb);
-      this.light(g, 0, 3.95, cz, 0xffdca8, 5.2, 15, 1.6);
+      if (cz === 4.2) this.light(g, 0, 3.95, cz, 0xe8c48e, 4.6, 18, 1.45);
     }
     // ---- Reception desk ----
     this.box(g, m.woodDoor, 0, 0.62, 0.9, 5.0, 1.0, 0.85, 1.8);
@@ -3870,8 +3986,7 @@ export class VioletOuterCity {
     this.cyl(g, m.brass, -2.15, 1.46, 0.95, 0.022, 0.022, 0.44, 6);
     this.box(g, m.awningGreen, -2.15, 1.7, 1.06, 0.36, 0.16, 0.3, 1);
     this.box(g, m.lampGlow, -2.15, 1.61, 1.06, 0.26, 0.03, 0.2, 1);
-    this.light(g, -2.15, 1.5, 1.12, 0xffe0ad, 2.4, 7, 1.7);
-    this.addInteractable('hotel_bell', 'E · RING THE DESK BELL', this.local(g, 1.5, 1.32, 0.98), [0.7, 0.6, 0.7], 2.4, 'hotel_bell');
+    this.addInteractable('hotel_bell', 'E · DESK BELL', this.local(g, 1.5, 1.32, 0.98), [0.7, 0.6, 0.7], 2.4, 'hotel_bell');
 
     // ---- Key rack on the rear wall (local z = -3.86) ----
     this.box(g, m.woodDoor, 0, 2.62, -3.92, 5.9, 2.42, 0.1, 1.8);
@@ -4146,56 +4261,53 @@ export class VioletOuterCity {
     // --- Tower fill: the remaining downtown blocks (all fronts face +Z, toward the approaching player) ---
     // W1/B4: Mutual Life (50 m deco)
     {
-      const g = this.makeTower(-82.5, 129.3, 0, 32, 16, 50, { wall: m.limestone, trimMat: m.stoneDark, style: 'deco', seed: 9001, litChance: 0.32 });
+      const g = this.makeTower(-82.5, 129.3, 0, 32, 16, 50, { wall: m.limestone, trimMat: m.stoneDark, style: 'deco', seed: 9001, litChance: 0.12 });
       wallBoard(g, 'mutual_life', 'MUTUAL LIFE', decoOpts, 0, 6.35, 8.36, 11.6, 1.2, 'z+');
       const yA = 4.8 + (50 - 4.8) * 0.64;
       roofBoard(g, 'mutual_roof', 'MUTUAL', decoOpts, yA + 2.25, 7.0, 13.0, 2.3);
-      this.light(g, 0, 5.8, 9.4, 0xffe2b0, 2.6, 10, 1.6);
     }
     // W2/B4: dark brick block
-    this.makeTower(-132.1, 129.3, 0, 30, 16, 37, { wall: m.brickDark, trimMat: m.limestone, style: 'brick', seed: 9107, litChance: 0.3 });
+    this.makeTower(-132.1, 129.3, 0, 30, 16, 37, { wall: m.brickDark, trimMat: m.limestone, style: 'brick', seed: 9107, litChance: 0.10 });
     // E2/B4: slab block closing the south-east corner
-    this.makeTower(132.1, 129.3, 0, 30, 16, 34, { wall: m.stuccoTan, trimMat: m.stoneDark, style: 'slab', seed: 9108, litChance: 0.3 });
+    this.makeTower(132.1, 129.3, 0, 30, 16, 34, { wall: m.stuccoTan, trimMat: m.stoneDark, style: 'slab', seed: 9108, litChance: 0.10 });
     // E2/B5: concrete slab
-    this.makeTower(132.1, 95.7, 0, 30, 20, 40, { wall: m.concrete, trimMat: m.stoneDark, style: 'slab', seed: 9106, litChance: 0.3 });
+    this.makeTower(132.1, 95.7, 0, 30, 20, 40, { wall: m.concrete, trimMat: m.stoneDark, style: 'slab', seed: 9106, litChance: 0.10 });
     // W2/B5: slate-blue slab
-    this.makeTower(-132.1, 95.7, 0, 30, 20, 44, { wall: m.slateBlue, trimMat: m.stoneDark, style: 'slab', seed: 9102, litChance: 0.3 });
+    this.makeTower(-132.1, 95.7, 0, 30, 20, 44, { wall: m.slateBlue, trimMat: m.stoneDark, style: 'slab', seed: 9102, litChance: 0.10 });
     // W1/B5: Vesper Savings (58 m deco)
     {
-      const g = this.makeTower(-82.5, 95.7, 0, 31, 20, 58, { wall: m.limestone, trimMat: m.stoneDark, style: 'deco', seed: 9103, litChance: 0.34 });
+      const g = this.makeTower(-82.5, 95.7, 0, 31, 20, 58, { wall: m.limestone, trimMat: m.stoneDark, style: 'deco', seed: 9103, litChance: 0.12 });
       wallBoard(g, 'vesper_sav', 'VESPER SAVINGS', decoOptsGold, 0, 6.4, 10.36, 12.6, 1.2, 'z+');
       const yA = 4.8 + (58 - 4.8) * 0.64;
       roofBoard(g, 'vesper_sav_roof', 'VESPER SAVINGS', decoOptsGold, yA + 2.3, 9.0, 16.0, 2.35);
-      this.light(g, 0, 5.9, 11.4, 0xffd9a0, 2.6, 11, 1.6);
     }
     // E1/B5: Kessler Building (62 m deco, tallest thing on the block)
     {
-      const g = this.makeTower(82.5, 95.7, 0, 31, 20, 62, { wall: m.stoneDark, trimMat: m.limestone, style: 'deco', seed: 9105, litChance: 0.28 });
+      const g = this.makeTower(82.5, 95.7, 0, 31, 20, 62, { wall: m.stoneDark, trimMat: m.limestone, style: 'deco', seed: 9105, litChance: 0.10 });
       wallBoard(g, 'kessler', 'KESSLER BUILDING', decoOptsCool, 0, 6.4, 10.36, 13.0, 1.2, 'z+');
       const yA = 4.8 + (62 - 4.8) * 0.64;
       roofBoard(g, 'kessler_roof', 'KESSLER', decoOptsCool, yA + 2.35, 9.0, 14.0, 2.45);
-      this.light(g, 0, 5.9, 11.4, 0xb8c4ff, 2.8, 11, 1.6);
     }
     // W0/B5: narrow brick neighbour squeezed between the hotel and Meridian W
-    this.makeTower(-44.15, 96.0, 0, 11.0, 20.4, 31, { wall: m.brickDark, trimMat: m.stoneDark, style: 'brick', seed: 9104, litChance: 0.3 });
+    this.makeTower(-44.15, 96.0, 0, 11.0, 20.4, 31, { wall: m.brickDark, trimMat: m.stoneDark, style: 'brick', seed: 9104, litChance: 0.10 });
 
-    // --- 9th St: lamps along both pavements ---
-    for (const [lx, real] of [[-132, false], [-82, false], [-45, true], [24, true], [82, true], [132, false]] as Array<[number, boolean]>) {
-      this.addStreetLamp(lx, 108.1, -Math.PI / 2, { real, color: 0xc9d2ff, intensity: 4.6 });
+    // --- 9th St: emissive-only side lamps (keep PointLights strictly for Vesper Ave core) ---
+    for (const lx of [-132, -82, -45, 24, 82, 132]) {
+      this.addStreetLamp(lx, 108.1, -Math.PI / 2, { real: false });
     }
-    for (const [lx, real] of [[-132, false], [-82, true], [-44, false], [31.5, false], [82, true], [132, false]] as Array<[number, boolean]>) {
-      this.addStreetLamp(lx, 119.9, Math.PI / 2, { real, color: 0xffd6a2, intensity: 4.6 });
+    for (const lx of [-132, -82, -44, 31.5, 82, 132]) {
+      this.addStreetLamp(lx, 119.9, Math.PI / 2, { real: false });
     }
 
-    // --- Vesper Ave downtown pavements: trees (kept clear of the hotel marquee), lamps, benches, clutter ---
+    // --- Vesper Ave downtown pavements: trees (kept clear of the hotel marquee), sparse sodium lamps, benches, clutter ---
     this.addTree(10.6, 87.6, 1.1, m.leafDark, true, 0.06);
     this.addTree(10.6, 99.4, 1.0, m.leaf, true, 0.06);
     this.addTree(-10.5, 88.0, 1.05, m.leafRust, true, 0.06);
     this.addTree(-10.6, 103.6, 1.05, m.leafDark, true, 0.06);
-    this.addStreetLamp(11.5, 93.0, Math.PI, { real: true, color: 0xffd2a0, intensity: 4.2 });
+    this.addStreetLamp(11.5, 93.0, Math.PI, { real: true, color: 0xd9a86c, intensity: 5.5 });
     this.addStreetLamp(11.5, 103.4, Math.PI, { real: false });
-    this.addStreetLamp(-11.5, 90.6, 0, { real: true, color: 0xffd2a0, intensity: 4.2 });
-    this.addStreetLamp(-11.5, 102.0, 0, { real: false });
+    this.addStreetLamp(-11.5, 90.6, 0, { real: false });
+    this.addStreetLamp(-11.5, 102.0, 0, { real: true, color: 0xd9a86c, intensity: 5.5 });
     this.addBench(10.85, 96.0, -Math.PI / 2);
     this.addBench(-11.85, 95.4, Math.PI / 2);
     this.addHydrant(-9.0, 92.2);
@@ -4308,31 +4420,28 @@ export class VioletOuterCity {
       this.col(wx, 179.0, 1.6, 191.4, 0.06, 8.0);
     }
 
-    // --- South boundary wall at Z = 273.6, with pilasters and the NO ROAD SOUTH board ---
+    // --- South boundary at Z = 273.6: haunted dark iron fence over low stone knee wall so the hedge & dead trees show through! ---
     {
       const wz = 273.6;
-      this.wbox(m.concrete, 0, 2.6, wz, 301.2, 5.2, 0.8, 3);
-      this.wbox(m.stoneDark, 0, 5.34, wz, 301.6, 0.3, 1.12, 2.6);
-      this.wbox(m.stoneDark, 0, 0.56, wz, 301.6, 1.0, 1.1, 2.6);
+      // Low weathered stone knee curb (0.42m tall — NEVER a 5.2m brutalist prison concrete slab!)
+      this.wbox(m.stoneDark, 0, 0.21, wz, 301.2, 0.42, 0.44, 2.6);
+      // Dark wrought-iron fence rails & piers spanning the neighborhood edge
+      this.addFenceLine(-150.0, wz, 150.0, wz, [], 1.55, 0.42, m.iron, false);
       for (let px = -144; px <= 144; px += 12) {
-        if (Math.abs(px) < 6.5) continue;
-        this.wbox(m.stoneDark, px, 2.8, wz - 0.12, 1.0, 5.6, 1.1, 1.8);
-        this.wbox(m.limestone, px, 5.72, wz - 0.12, 1.2, 0.26, 1.3, 1.4);
+        this.wbox(m.stoneDark, px, 1.08, wz, 0.62, 2.16, 0.62, 1.8);
+        this.wbox(m.limestone, px, 2.22, wz, 0.76, 0.14, 0.76, 1.4);
       }
-      this.col(0, wz + 0.1, 302, 1.4, 0.06, 5.6);
+      this.col(0, wz + 0.1, 302, 1.2, 0.06, 4.0);
 
-      // Notice board on two iron posts, facing north (-Z) into the city
-      const sz = wz - 0.6;
-      for (const lx of [-3.1, 3.1]) {
-        this.wbox(m.iron, lx, 6.0, sz - 0.16, 0.16, 1.7, 0.16, 1);
-        this.wbox(m.iron, lx, 5.5, sz + 0.12, 0.12, 0.12, 0.7, 1);
+      // Low weathered dead-end roadblock sign facing north (-Z) into Vesper Heights
+      const sz = wz - 0.55;
+      for (const lx of [-2.4, 2.4]) {
+        this.wbox(m.iron, lx, 1.45, sz, 0.11, 2.9, 0.11, 1);
       }
-      this.wbox(m.stoneDark, 0, 6.55, sz - 0.06, 9.7, 1.5, 0.26, 2);
-      this.wbox(m.limestone, 0, 7.38, sz - 0.06, 10.0, 0.2, 0.44, 1.6);
-      this.addSignBoard('edge_south', 'NO ROAD SOUTH', 0, 6.56, sz - 0.22, Math.PI, 9.2, 1.1, {
-        bg: '#1b1712', fg: '#f0d9a8', accent: '#a98346', w: 1024, h: 128,
+      this.wbox(m.stoneDark, 0, 2.68, sz + 0.04, 5.4, 0.96, 0.14, 2);
+      this.addSignBoard('edge_south', 'NO ROAD SOUTH', 0, 2.68, sz - 0.06, Math.PI, 5.1, 0.74, {
+        bg: '#161310', fg: '#ccb894', accent: '#6e5838', w: 768, h: 112,
       });
-      this.light(this.root, 0, 5.9, sz - 1.6, 0xffd59a, 3.0, 12, 1.5);
     }
   }
 
@@ -4349,8 +4458,15 @@ export class VioletOuterCity {
       cands[i] = cands[j];
       cands[j] = tmp;
     }
+    // Strongly bias candidate selection toward Vesper Ave street-facing corners (|x| <= 20)
+    // so players walking north organically encounter eerie corner peekers!
+    cands.sort((a, b) => {
+      const aVesper = Math.abs(a.x) <= 20 ? 0 : 1;
+      const bVesper = Math.abs(b.x) <= 20 ? 0 : 1;
+      return aVesper - bVesper;
+    });
 
-    // Only a handful of favourite corners along the whole route. At most three encounters ever happen
+    // Only a handful of favourite corners along the whole route. At most three sightings ever happen
     // in a walk and each one needs a long gap, so a sighting stays a genuinely rare event.
     const chosen: CornerCand[] = [];
     const bands: Array<[number, number, number]> = [
@@ -4365,11 +4481,11 @@ export class VioletOuterCity {
       for (const c of cands) {
         if (got >= want) break;
         if (c.z < z0 || c.z > z1) continue;
-        if (Math.abs(c.x) > 64) continue; // keep them on the main avenues the player walks
-        if (Math.hypot(c.x, c.z - 264) < 22) continue;
+        if (Math.abs(c.x) > 56) continue;
+        if (Math.hypot(c.x, c.z - 264) < 18) continue;
         let ok = true;
         for (const q of chosen) {
-          if (Math.hypot(q.x - c.x, q.z - c.z) < 20) {
+          if (Math.hypot(q.x - c.x, q.z - c.z) < 18) {
             ok = false;
             break;
           }
@@ -4386,14 +4502,15 @@ export class VioletOuterCity {
       const tilt = new THREE.Group();
       root.add(tilt);
       root.visible = false;
-      root.position.set(c.x - c.nx * 0.66, 2.1, c.z - c.nz * 0.66);
+      root.position.set(c.x - c.nx * 0.42, 1.78, c.z - c.nz * 0.42);
       this.root.add(root);
 
-      const rPeak = 0.32 + r() * 0.1;
-      const scale = 1.86 + r() * 0.38;
-      const noticeR = 30 + r() * 5;
-      const hideR = 8.6 + r() * 1.2;
-      const y = 2.04 + r() * 0.36;
+      // Uncannily human scale (0.88–1.06) instead of giant mascot scale!
+      const rPeak = 0.24 + r() * 0.08;
+      const scale = 0.88 + r() * 0.18;
+      const noticeR = 28 + r() * 5;
+      const hideR = 7.6 + r() * 1.2;
+      const y = 1.68 + r() * 0.24;
       const seed = i * 37.7 + r() * 10;
       const side = r() < 0.5 ? -1 : 1;
       root.scale.setScalar(scale);
@@ -4476,6 +4593,37 @@ export class VioletOuterCity {
       else k = 0.16 + 0.08 * Math.sin(elapsed * 31 + sd);
       const f = 0.18 + 0.95 * k;
       mat.color.setRGB(0.583 * f, 0.54 * f, 0.687 * f);
+    }
+
+    // --- Scrolling news ticker UV animation ---
+    for (const t of this.tickerTextures) {
+      t.offset.x = (t.offset.x + step * 0.055) % 1;
+    }
+
+    // --- Halvorsen's mannequins subtly shift & turn toward the window when the player looks away! ---
+    if (camera && Math.abs(playerPos.x - 10) < 16 && Math.abs(playerPos.z - 129.4) < 18) {
+      camera.getWorldDirection(this.camDirTmp);
+      const camPos = camera.position;
+      for (const mn of this.halvorsenMannequins) {
+        const dx = mn.worldPos.x - camPos.x;
+        const dy = mn.worldPos.y - camPos.y;
+        const dz = mn.worldPos.z - camPos.z;
+        const dl = Math.hypot(dx, dy, dz) || 1;
+        const lookDot = (dx * this.camDirTmp.x + dy * this.camDirTmp.y + dz * this.camDirTmp.z) / dl;
+        if (lookDot < 0.32) {
+          // Halvorsen's group is rotated -PI/2 around Y (local +Z faces world -X toward Vesper Ave)
+          const worldYaw = Math.atan2(playerPos.x - mn.worldPos.x, playerPos.z - mn.worldPos.z);
+          const localYaw = worldYaw + Math.PI * 0.5;
+          let deltaYaw = localYaw - mn.baseYaw;
+          while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+          while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+          mn.targetYaw = mn.baseYaw + THREE.MathUtils.clamp(deltaYaw * 0.55, -0.78, 0.78);
+          mn.targetHeadYaw = THREE.MathUtils.clamp(deltaYaw * 0.45, -0.52, 0.52);
+          // Snap silently while unseen so turning back catches them freshly turned toward you!
+          mn.group.rotation.y = mn.targetYaw;
+          if (mn.head) mn.head.rotation.y = mn.targetHeadYaw;
+        }
+      }
     }
 
     // --- Enterable auto-events (diner, cinema lobby, laundromat, hotel lobby) ---
@@ -4605,7 +4753,7 @@ export class VioletOuterCity {
         continue;
       }
       const e = p.ext * p.ext * (3 - 2 * p.ext); // smoothstep
-      const o = -0.66 + e * (p.rPeak + 0.66); // tucked inside the corner -> leaning out past it
+      const o = -0.42 + e * (p.rPeak + 0.42); // tucked inside the corner -> leaning out past it
       p.root.visible = true;
       p.root.position.set(
         p.x + p.nx * o,
@@ -4626,9 +4774,17 @@ export class VioletOuterCity {
       p.tilt.rotation.z = p.side * (0.06 + 0.26 * e) + Math.sin(elapsed * 0.85 + p.seed) * 0.04 * e;
       p.tilt.position.x = Math.sin(elapsed * 0.55 + p.seed) * 0.02 * e;
 
-      if (e > 0.6 && !p.seen) {
-        p.seen = true;
-        this.peekerSightings++;
+      // Only mark seen & spend sighting budget when the player is ACTUALLY looking toward the peeker (dot > 0.78)!
+      if (e > 0.55 && !p.seen && camOn && cam) {
+        const sx = p.root.position.x - cam.x;
+        const sy = p.root.position.y - cam.y;
+        const sz = p.root.position.z - cam.z;
+        const sl = Math.hypot(sx, sy, sz) || 1;
+        const lookDot = (sx * cd.x + sy * cd.y + sz * cd.z) / sl;
+        if (lookDot > 0.78) {
+          p.seen = true;
+          this.peekerSightings++;
+        }
       }
 
       if (e > 0.4 && dist < p.noticeR) {
@@ -4685,6 +4841,7 @@ interface OuterMats {
   carOchre: THREE.Material;
   carCream: THREE.Material;
   rubber: THREE.Material;
+  trafficCone: THREE.Material;
   lampGlow: THREE.Material;
   neonViolet: THREE.Material;
   neonPink: THREE.Material;

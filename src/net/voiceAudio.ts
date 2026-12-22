@@ -391,12 +391,85 @@ export class VoiceAudioManager {
     this.remoteChannels.delete(peerId);
   }
 
+  /** Chilling 0.85s analog radio-cutoff static + carrier drop when a teammate dies. */
+  public playTeammateRadioCutoff(): void {
+    const ctx = this.audio.getContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const dur = 0.88;
+    try {
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) {
+        d[i] = (Math.random() * 2 - 1) * (i < d.length * 0.65 ? 0.95 : 0.35);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buf;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1450, now);
+      bp.frequency.exponentialRampToValueAtTime(520, now + dur);
+      bp.Q.value = 2.2;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.24, now + 0.03);
+      gain.gain.setValueAtTime(0.19, now + 0.52);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      // Dying carrier-tone pitch drop right as the channel cuts dead
+      const carrier = ctx.createOscillator();
+      carrier.type = 'sine';
+      carrier.frequency.setValueAtTime(980, now + 0.42);
+      carrier.frequency.exponentialRampToValueAtTime(190, now + dur);
+      const carrierGain = ctx.createGain();
+      carrierGain.gain.setValueAtTime(0.0001, now);
+      carrierGain.gain.setValueAtTime(0.055, now + 0.42);
+      carrierGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      const dest = this.audio.getDrySfxBus?.() ?? ctx.destination;
+      noise.connect(bp);
+      bp.connect(gain);
+      gain.connect(dest);
+      carrier.connect(carrierGain);
+      carrierGain.connect(dest);
+
+      noise.start(now);
+      noise.stop(now + dur + 0.02);
+      carrier.start(now + 0.42);
+      carrier.stop(now + dur + 0.02);
+      window.setTimeout(() => {
+        try {
+          noise.disconnect();
+          bp.disconnect();
+          gain.disconnect();
+          carrier.disconnect();
+          carrierGain.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 1100);
+    } catch {
+      // ignore WebAudio startup edge cases
+    }
+  }
+
   public update(
     listenerHeadPos: THREE.Vector3,
     listenerArea: GameArea,
     listenerUnderground: boolean,
     listenerSpectating: boolean,
-    getRemoteInfo: (peerId: string) => { pos: THREE.Vector3; area: GameArea; underground: boolean } | null
+    getRemoteInfo: (peerId: string) => {
+      pos: THREE.Vector3;
+      area: GameArea;
+      underground: boolean;
+      alive?: boolean;
+      occluded?: boolean;
+    } | null
   ): void {
     // 1. Detect local voice activity
     if (this.isTransmitting() && this.localAnalyser && this.localAnalyserData) {
@@ -437,6 +510,25 @@ export class VoiceAudioManager {
         ch.echoWetGain.gain.setTargetAtTime(0.0, now, 0.06);
         ch.radioGain.gain.setTargetAtTime(0.14, now, 0.06);
         ch.staticGain.gain.setTargetAtTime(ch.speechEnvelope * 0.022, now, 0.05);
+        ch.lastRadioMode = true;
+        continue;
+      }
+
+      // Dead-player isolation: living explorers NEVER hear dead spectators backseating!
+      // Dead spectators can whisper softly to each other on a ghostly dead-carrier channel.
+      const remoteDead = info.alive === false;
+      if (remoteDead) {
+        ch.proxGain.gain.setTargetAtTime(0.0, now, 0.05);
+        ch.echoWetGain.gain.setTargetAtTime(0.0, now, 0.05);
+        if (!listenerSpectating) {
+          ch.radioGain.gain.setTargetAtTime(0.0, now, 0.05);
+          ch.staticGain.gain.setTargetAtTime(0.0, now, 0.05);
+          ch.isSpeaking = false;
+        } else {
+          ch.radioGain.gain.setTargetAtTime(0.11, now, 0.07);
+          ch.radioLp1.frequency.setTargetAtTime(1180, now, 0.08);
+          ch.staticGain.gain.setTargetAtTime(ch.speechEnvelope * 0.024, now, 0.04);
+        }
         ch.lastRadioMode = true;
         continue;
       }
@@ -487,15 +579,21 @@ export class VoiceAudioManager {
       }
 
       // Air absorption & proximity-bass loss: crisp 14kHz right beside you -> muffled 950Hz far away
+      // Wall/door occlusion drops lowpass to ~720Hz, cuts proximity gain 55%, and boosts concrete echo
+      const occluded = info.occluded === true;
       const airT = THREE.MathUtils.clamp((dist - 2.2) / 18.0, 0, 1);
-      const airLpHz = 14000 * Math.pow(950 / 14000, airT); // perceptual logarithmic sweep
+      let airLpHz = 14000 * Math.pow(950 / 14000, airT); // perceptual logarithmic sweep
       const bodyHpHz = THREE.MathUtils.lerp(70, 290, airT);
+      if (occluded) {
+        airLpHz = Math.min(airLpHz, 720);
+        proxLevel *= 0.45;
+      }
 
       // Spatial slapback echo grows with distance (tight concrete bounce underground, wider plains echo outside)
       const echoT = THREE.MathUtils.clamp((dist - 3.0) / 13.0, 0, 1);
       const echoDelaySec = listenerUnderground ? 0.058 : 0.112;
       const echoFbVal = listenerUnderground ? 0.38 : 0.24;
-      const echoWet = echoT * (listenerUnderground ? 0.52 : 0.34);
+      const echoWet = Math.min(0.75, echoT * (listenerUnderground ? 0.52 : 0.34) * (occluded ? 1.45 : 1.0));
 
       ch.proxAirLp.frequency.setTargetAtTime(airLpHz, now, 0.06);
       ch.proxHp.frequency.setTargetAtTime(bodyHpHz, now, 0.06);

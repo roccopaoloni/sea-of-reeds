@@ -124,6 +124,9 @@ export class UIManager {
   private lastMpLobbyHtml = '';
   private lastMpVoiceHtml = '';
   private lastInHub = false;
+  private cableHasNoCarrier = false;
+  private kitFlashTimer = 0;
+  private kitVisible = false;
 
   private touchMode = false;
   private promptLabel: string | null = null;
@@ -150,7 +153,7 @@ export class UIManager {
         <div class="cam-stamp hidden" id="u-stamp"><span class="dot" id="u-stamp-dot"></span><span id="u-stamp-txt"></span></div>
         <div class="cam-tele-row">
           <div class="cam-cable hidden" id="u-cable"></div>
-          <div class="sig-bars hidden" id="u-signal"><i></i><i></i><i></i><i></i></div>
+          <div class="sig-tele hidden" id="u-signal"></div>
         </div>
       </div>
       <div class="spectator-banner hidden" id="u-spectator"></div>
@@ -340,6 +343,12 @@ export class UIManager {
     const key = `${text ?? ''}|${warning ? 1 : 0}|${customColorCss ?? ''}`;
     if (key === this.lastCableKey) return;
     this.lastCableKey = key;
+    this.cableHasNoCarrier = Boolean(text && text.toUpperCase().includes('NO CARRIER'));
+    if (this.cableHasNoCarrier) {
+      this.signalEl.classList.add('hidden');
+    } else if (this.lastSignalLevel >= 0) {
+      this.signalEl.classList.remove('hidden');
+    }
     if (!text) {
       this.cableEl.classList.add('hidden');
       return;
@@ -351,7 +360,7 @@ export class UIManager {
     this.cableEl.classList.remove('hidden');
   }
 
-  /** 0..4 signal strength bars (hidden in Annex Hub; degrades dynamically with dread/entity proximity). */
+  /** Authentic 1974 CRT carrier telemetry (hidden in Annex Hub; degrades dynamically with dread/entity proximity). */
   public setSignalStrength(bars: number | null): void {
     const val = bars === null ? -1 : Math.max(0, Math.min(4, Math.round(bars)));
     if (val === this.lastSignalLevel) return;
@@ -360,8 +369,11 @@ export class UIManager {
       this.signalEl.classList.add('hidden');
       return;
     }
-    this.signalEl.classList.remove('hidden');
-    this.signalEl.dataset.lvl = String(val);
+    const state = val >= 3 ? 'ok' : val === 2 ? 'drift' : 'lost';
+    const label = state === 'ok' ? 'CARRIER OK' : state === 'drift' ? 'DRIFT' : 'NO CARRIER';
+    this.signalEl.textContent = label;
+    this.signalEl.dataset.state = state;
+    this.signalEl.classList.toggle('hidden', this.cableHasNoCarrier);
   }
 
   public setObjectiveHint(text: string | null): void {
@@ -387,6 +399,17 @@ export class UIManager {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) {
         this.toastEl.classList.add('hidden');
+      }
+    }
+    if (this.kitVisible) {
+      const finderUp = !!this.root.querySelector('.finder:not(.hidden)');
+      if (finderUp) {
+        this.kitEl.classList.remove('kit-faded');
+      } else if (this.kitFlashTimer > 0) {
+        this.kitFlashTimer -= dt;
+        if (this.kitFlashTimer <= 0) {
+          this.kitEl.classList.add('kit-faded');
+        }
       }
     }
   }
@@ -427,9 +450,20 @@ export class UIManager {
         const meta = DISC_COLORS[p.color];
         const isMe = p.id === myId;
         const isTalk = speakingSlots.has(p.slot) || (isMe && micTransmitting);
-        const statusSuffix = !p.alive ? ' · LOST' : p.extracted ? ' · SAFE' : '';
-        return `<span class="mp-pip ${isTalk ? 'speaking' : ''} ${!p.alive ? 'down' : ''}">
-          <span class="mp-pip-dot" style="background:${meta.css};"></span>
+        // Co-op paranoia: hide explicit live LOST/SAFE status during active test runs (full status stays in Hub & Pause)
+        const statusSuffix = inHub
+          ? !p.alive
+            ? ' · LOST'
+            : p.extracted
+              ? ' · SAFE'
+              : ''
+          : !p.alive
+            ? ' · NO CARRIER'
+            : '';
+        const dotColor = !inHub && !p.alive ? '#5b5d58' : meta.css;
+        const downCls = inHub && !p.alive ? 'down' : !inHub && !p.alive ? 'carrier-lost' : '';
+        return `<span class="mp-pip ${isTalk ? 'speaking' : ''} ${downCls}">
+          <span class="mp-pip-dot" style="background:${dotColor};"></span>
           UNIT-${String(p.slot).padStart(2, '0')}${isMe ? '*' : ''}${statusSuffix}
         </span>`;
       })
@@ -477,12 +511,14 @@ export class UIManager {
     }
   }
 
-  /** Compact diegetic bottom-right Field Kit strip (Lantern / Film / Revolver / Disc). */
+  /** Contextual 1974 Field Kit flash (appears briefly for 2.4s on toggle/equip/fire or while aiming camera). */
   public setKitState(kit: KitHUDState | null): void {
     if (!kit || !kit.equipped) {
-      if (this.lastKitKey !== '') {
+      if (this.lastKitKey !== '' || this.kitVisible) {
         this.lastKitKey = '';
-        this.kitEl.classList.add('hidden');
+        this.kitVisible = false;
+        this.kitFlashTimer = 0;
+        this.kitEl.classList.add('hidden', 'kit-faded');
       }
       return;
     }
@@ -509,7 +545,9 @@ export class UIManager {
         : `<span class="kit-chip ${kit.pistolDrawn ? 'on' : ''} ${kit.ammo === 0 ? 'empty' : ''}"><kbd>R</kbd>${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`;
 
     this.kitEl.innerHTML = `${discHtml}${lampHtml}${filmHtml}${gunHtml}`;
-    this.kitEl.classList.remove('hidden');
+    this.kitVisible = true;
+    this.kitFlashTimer = 2.4;
+    this.kitEl.classList.remove('hidden', 'kit-faded');
   }
 
   public setAmmoDisplay(visible: boolean, rounds: number, maxRounds = 5, strange = false): void {
@@ -535,20 +573,23 @@ export class UIManager {
     this.ammoEl.classList.remove('hidden');
   }
 
-  /** Sprint stamina meter. Hidden in the hub/inside sequences where sprinting is unavailable. */
+  /** Sprint stamina meter. Auto-hides smoothly when full (>= 0.98) so exploration stays uncluttered. */
   public setStamina(ratio: number | null, exhausted = false): void {
     if (ratio === null) {
       if (this.lastStaminaKey !== '') {
         this.lastStaminaKey = '';
         this.staminaEl.classList.add('hidden');
+        this.staminaEl.classList.remove('stamina-full');
       }
       return;
     }
+    const isFull = ratio >= 0.98 && !exhausted;
     const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
-    const key = `${pct}|${exhausted ? 1 : 0}`;
+    const key = `${pct}|${exhausted ? 1 : 0}|${isFull ? 1 : 0}`;
     if (key === this.lastStaminaKey) return;
     this.lastStaminaKey = key;
     this.staminaEl.classList.remove('hidden');
+    this.staminaEl.classList.toggle('stamina-full', isFull);
     this.staminaEl.classList.toggle('exhausted', exhausted || pct <= 2);
     this.staminaFillEl.style.width = `${pct}%`;
   }
@@ -597,13 +638,14 @@ export class UIManager {
             <button class="nav-link" id="t-settings">SETTINGS</button>
             <button class="nav-link" id="t-credits">CREDITS</button>
           </nav>
-          <div class="tapes"><label>DIRECT TAPES</label>${tapes}</div>
+          <div class="tapes-wrap">
+            <button class="tapes-toggle" id="t-tapes-toggle" aria-expanded="false">ARCHIVE TAPES ▸</button>
+            <div class="tapes hidden" id="t-tapes-drawer">${tapes}</div>
+          </div>
           ${p.endings.length ? `<div class="ends">${ends}</div>` : ''}
         </div>
         <div class="title-foot">
-          <span class="touch-desktop">WASD MOVE · SHIFT SPRINT · C CROUCH · E INTERACT · F LANTERN · R/1 REVOLVER · LMB FIRE/EXPOSE · HOLD RMB CAMERA · ESC PAUSE</span>
-          <span class="touch-mobile">LEFT THUMB MOVE · RIGHT THUMB LOOK · USE / JUMP / RUN / CROUCH · FIRE / AIM · LAMP / GUN · PAUSE</span><br>
-          HEADPHONES RECOMMENDED. LISTEN FOR THE CARRIER TONE.
+          HEADPHONES RECOMMENDED.
         </div>
       </div>
     `;
@@ -613,6 +655,15 @@ export class UIManager {
         fn();
       });
     };
+    const tapesToggle = this.modalEl.querySelector<HTMLButtonElement>('#t-tapes-toggle');
+    const tapesDrawer = this.modalEl.querySelector<HTMLElement>('#t-tapes-drawer');
+    tapesToggle?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      if (!tapesDrawer) return;
+      const open = tapesDrawer.classList.toggle('hidden') === false;
+      tapesToggle.textContent = open ? 'ARCHIVE TAPES ▾' : 'ARCHIVE TAPES ▸';
+      tapesToggle.setAttribute('aria-expanded', String(open));
+    });
     on('t-hub', this.actions.onStartHub);
     on('t-new', this.actions.onNewSubject);
     on('t-blue', this.actions.onStartBlueDirect);
@@ -652,19 +703,37 @@ export class UIManager {
     const pre = this.modalEl.querySelector('pre')!;
     const buttons = [...this.modalEl.querySelectorAll<HTMLButtonElement>('li button')];
     let timer = 0;
+    let currentBody = '';
+    let typing = false;
+    const finishTyping = (): void => {
+      if (!typing) return;
+      window.clearInterval(timer);
+      timer = 0;
+      typing = false;
+      pre.textContent = currentBody;
+      pre.classList.remove('typing');
+    };
     const open = (i: number): void => {
       window.clearInterval(timer);
       buttons.forEach((b, k) => b.classList.toggle('on', k === i));
-      const body = files[i].body;
+      currentBody = files[i].body;
       let n = 0;
+      typing = true;
+      pre.classList.add('typing');
       pre.textContent = '';
       pre.scrollTop = 0;
       timer = window.setInterval(() => {
         n += 5;
-        pre.textContent = body.slice(0, n);
-        if (n >= body.length || !pre.isConnected) window.clearInterval(timer);
+        pre.textContent = currentBody.slice(0, n);
+        if (n >= currentBody.length || !pre.isConnected) {
+          window.clearInterval(timer);
+          timer = 0;
+          typing = false;
+          pre.classList.remove('typing');
+        }
       }, 14);
     };
+    pre.addEventListener('click', finishTyping);
     buttons.forEach((b, i) =>
       b.addEventListener('click', () => {
         this.actions.onClickSound();
@@ -672,8 +741,15 @@ export class UIManager {
       })
     );
     open(0);
+    const prevClose = this.modalClose;
+    this.modalClose = () => {
+      window.clearInterval(timer);
+      timer = 0;
+      prevClose?.();
+    };
     this.modalEl.querySelector('#crt-exit')?.addEventListener('click', () => {
       window.clearInterval(timer);
+      timer = 0;
       this.actions.onClickSound();
       this.actions.onCloseModal();
     });
@@ -730,12 +806,12 @@ export class UIManager {
     this.beginModal('complete');
     const detail =
       reason === 'giant_stare'
-        ? 'Visual lock persisted beyond safe exposure. Feed collapsed as colossal Unclean closed on lens.'
+        ? 'OPTICAL OVERLOAD. FEED TERMINATED.'
         : reason === 'giant_close'
-          ? 'Proximity threshold breached. Tether severed beneath colossal Unclean entity.'
+          ? 'TETHER SEVERED. NO CARRIER.'
           : reason === 'watchers'
-            ? 'Carrier tone severed. Telemetry terminated as unmarked figures closed around subject position.'
-            : 'Aperture sealed prior to retrieval. Tether slack — no carrier signal.';
+            ? 'CARRIER LOST. THIRTY-SEVEN FIGURES ON FINAL FRAME.'
+            : 'APERTURE CLOSED. TETHER SLACK.';
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:440px;">
         <div class="modal-title" style="letter-spacing:0.18em;">SIGNAL LOST</div>
@@ -846,10 +922,20 @@ export class UIManager {
   }
 
   private renderPauseRosterRows(lobby: LobbySnapshot, myId?: string): string {
+    const viewerDead = lobby.players.find((q) => q.id === myId)?.alive === false;
+    const maskDead = lobby.activeArea !== 'hub' && !viewerDead;
     return lobby.players
       .map((p) => {
         const meta = DISC_COLORS[p.color];
-        const status = !p.alive ? 'SIGNAL LOST' : p.extracted ? 'EXTRACTED' : p.hasDisc ? 'DISC HELD' : 'READY';
+        const status = !p.alive
+          ? maskDead
+            ? 'NO CARRIER'
+            : 'SIGNAL LOST'
+          : p.extracted
+            ? 'EXTRACTED'
+            : p.hasDisc
+              ? 'DISC HELD'
+              : 'READY';
         return `<div class="lobby-roster-row">
           <span>
             <span class="mp-pip-dot" style="display:inline-block; margin-right:7px; background:${meta.css};"></span>
@@ -940,7 +1026,7 @@ export class UIManager {
 
           <div class="set-sec-title">DISPLAY &amp; PS1 PIPELINE</div>
           <div class="settings-grid">
-            <label class="toggle-row highlight"><span>Potato Mode (Low-Spec PC)</span><input type="checkbox" id="s-potato" ${s.potatoMode ? 'checked' : ''}></label>
+            <label class="toggle-row highlight"><span>Low-Spec Mode</span><input type="checkbox" id="s-potato" ${s.potatoMode ? 'checked' : ''}></label>
             <div class="setting-row">
               <label>Resolution <span id="v-res-note">${s.potatoMode ? '(CAPPED 240p)' : ''}</span></label>
               <select id="s-res">
@@ -954,7 +1040,7 @@ export class UIManager {
             <label class="toggle-row"><span>Analog 1974 Tape FX</span><input type="checkbox" id="s-analog" ${s.analogEffects ? 'checked' : ''}></label>
             <label class="toggle-row"><span>CRT Scanlines</span><input type="checkbox" id="s-scan" ${s.scanlines ? 'checked' : ''}></label>
             <label class="toggle-row"><span>Vignette</span><input type="checkbox" id="s-vig" ${s.vignette ? 'checked' : ''}></label>
-            <label class="toggle-row ${s.potatoMode ? 'dimmed' : ''}" id="row-shad"><span>Flashlight Shadows ${s.potatoMode ? '(OFF IN POTATO)' : ''}</span><input type="checkbox" id="s-shad" ${s.flashlightShadows ? 'checked' : ''} ${s.potatoMode ? 'disabled' : ''}></label>
+            <label class="toggle-row ${s.potatoMode ? 'dimmed' : ''}" id="row-shad"><span>Flashlight Shadows ${s.potatoMode ? '(DISABLED)' : ''}</span><input type="checkbox" id="s-shad" ${s.flashlightShadows ? 'checked' : ''} ${s.potatoMode ? 'disabled' : ''}></label>
           </div>
 
           <div class="set-sec-title">AUDIO &amp; RADIO</div>
@@ -1065,7 +1151,7 @@ export class UIManager {
       if (rowShad) {
         rowShad.classList.toggle('dimmed', isPotato);
         const span = rowShad.querySelector('span');
-        if (span) span.textContent = isPotato ? 'Flashlight Shadows (OFF IN POTATO)' : 'Flashlight Shadows';
+        if (span) span.textContent = isPotato ? 'Flashlight Shadows (DISABLED)' : 'Flashlight Shadows';
       }
       if (resNote) resNote.textContent = isPotato ? '(CAPPED 240p)' : '';
     });
@@ -1228,7 +1314,7 @@ export class UIManager {
               (p, idx) =>
                 `<button class="archive-polaroid ${p.figure ? 'anomalous' : ''}" data-photo="${idx}" title="Inspect photograph">
                   <img src="${p.url}" alt="" />
-                  <span>${this.esc(p.area.toUpperCase())}${p.figure ? ' · ANOMALY' : ''}</span>
+                  <span>${this.esc(p.area.toUpperCase())}${p.figure ? ' · FLAGGED' : ''}</span>
                 </button>`
             )
             .join('')
@@ -1239,7 +1325,7 @@ export class UIManager {
         <div class="modal-box archive-board">
           <div class="modal-title">ANNEX 093 // EVIDENCE CORKBOARD</div>
           <div class="archive-stat">
-            ANOMALOUS PHOTOGRAPHS: <strong class="${evidenceCount >= evidenceNeeded ? 'ok' : 'warn'}">${evidenceCount} / ${evidenceNeeded}</strong>
+            RECOVERED PRINTS · <strong class="${evidenceCount >= evidenceNeeded ? 'ok' : 'warn'}">${evidenceCount} FLAGGED</strong>
           </div>
           <div class="archive-photos">${photoGrid}</div>
           <div class="set-sec-title">RECOVERED DOCUMENTS (${docs.length})</div>
@@ -1271,7 +1357,7 @@ export class UIManager {
             <div class="photo-lightbox">
               <div class="lightbox-card">
                 <img src="${p.url}" alt="" />
-                <div class="lightbox-cap">${this.esc(p.area.toUpperCase())}${p.figure ? ' — FIGURE PRESENT ON FILM' : ' — NO ANOMALY'}</div>
+                <div class="lightbox-cap">${this.esc(p.area.toUpperCase())}${p.figure ? ' — SUBJECT NOT ALONE' : ' — CLEAR'}</div>
               </div>
               <div class="modal-actions" style="justify-content:center;">
                 <button class="btn primary" id="lb-back">BACK TO BOARD</button>
@@ -1352,7 +1438,7 @@ export class UIManager {
           return;
         }
         opts.onTouchBeep(true);
-        statusEl.textContent = spec.num === 1 ? 'LOCKED — FINISH FLOOR 74' : 'NO RESPONSE';
+        statusEl.textContent = spec.num === 1 ? 'KEYED OUT' : 'NO RESPONSE';
       });
     });
 

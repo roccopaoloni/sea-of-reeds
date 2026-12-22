@@ -8,6 +8,10 @@ export const worldFx = {
   uLampPos: { value: new THREE.Vector3(0, -9999, 0) },
   uLampDir: { value: new THREE.Vector3(0, 0, -1) },
   uLamp: { value: 0 },
+  /** Nearest active co-op teammate lantern so their beam reveals custom-shader monsters in pitch black. */
+  uLamp2Pos: { value: new THREE.Vector3(0, -9999, 0) },
+  uLamp2Dir: { value: new THREE.Vector3(0, 0, -1) },
+  uLamp2: { value: 0 },
   /** x, z, radius, strength. Slot 0 is the player. Slots 1..3 are entities. */
   uPushers: {
     value: [
@@ -31,6 +35,17 @@ export function updateWorldFx(camera: THREE.Camera, lamp: number): void {
   const p = worldFx.uPushers.value[0];
   p.x = tmpPos.x;
   p.y = tmpPos.z;
+}
+
+export function setSecondLamp(pos: THREE.Vector3 | null, dir: THREE.Vector3 | null, strength: number): void {
+  if (!pos || !dir || strength <= 0.001) {
+    worldFx.uLamp2.value = 0;
+    worldFx.uLamp2Pos.value.set(0, -9999, 0);
+    return;
+  }
+  worldFx.uLamp2Pos.value.copy(pos);
+  worldFx.uLamp2Dir.value.copy(dir).normalize();
+  worldFx.uLamp2.value = strength;
 }
 
 export function setPusher(slot: 1 | 2 | 3, x: number, z: number, radius: number, strength: number): void {

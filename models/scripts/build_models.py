@@ -90,8 +90,8 @@ def build_materials_ac():
     )
     mats["mirror"] = make_ps1_material(
         "AC_TarnishedMirror",
-        tex_tarnished_mirror(128, 128, tint=(0.30, 0.42, 0.40), ripple=(0.70, 0.86, 0.82), seed=230),
-        roughness=0.16, metallic=0.62, emission_strength=0.38, use_vcol=False
+        tex_tarnished_mirror(128, 128, tint=(0.15, 0.21, 0.21), ripple=(0.34, 0.44, 0.43), seed=230),
+        roughness=0.22, metallic=0.58, emission_strength=0.06, use_vcol=False
     )
     # Neutral pale carved-stone albedo so Three.js dynamically tints SCP-093 cleanly to ANY canon color!
     mats["disc"] = make_ps1_material(

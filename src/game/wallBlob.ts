@@ -180,16 +180,16 @@ function createWallBlobMaterial(
   });
 }
 
-/** Garbled nonsensical half-words leaking out of the unintelligible wet murmuring. */
+/** Quiet, broken human fragments leaking out of the wall amalgam. */
 const BROKEN_WHISPERS: string[] = [
-  '…mrrgh— …turn the spoon… …don’t… …hhhh…',
-  '…khh… …wet salt… …no eyes, no… …coat rack…',
-  '…gghh— …don’t look at… …tuesday’s milk… …can’t fit…',
-  '…hhh— …put the bulb… …fold the stairs… …ugly…',
-  '…mnhh… …seven teeth in the… …wall is warm… …please…',
-  '…shhh… …five fingers left… …turn it off… …bread…',
-  '…krrk… …mother’s sleeve… …too bright… …not a door…',
-  '…hhnn— …still buttoning… …go up… …don’t count us…',
+  '…turn the lamp off… please…',
+  '…don’t look at me…',
+  '…it’s warm in the wall…',
+  '…is that Treven…',
+  '…too bright… close the hatch…',
+  '…still room… don’t count…',
+  '…Lisstieria… don’t go up the ladder…',
+  '…three shots… why are we still talking…',
 ];
 
 interface OozeDrop {
@@ -233,6 +233,8 @@ export class WallBlob {
   private portPlugNode: THREE.Object3D | null = null;
   private dripCurtainNode: THREE.Object3D | null = null;
   private bodyNode: THREE.Object3D | null = null;
+  /** Unscaled sibling pivot mirroring bodyNode position/rotation so child head & arms never pancake-flatten! */
+  private limbRig: THREE.Group | null = null;
   private headNode: THREE.Object3D | null = null;
   private armLNode: THREE.Object3D | null = null;
   private armRNode: THREE.Object3D | null = null;
@@ -336,12 +338,19 @@ export class WallBlob {
           }
         });
 
-        // Chain head & arms onto WallBlob_Body so they squeeze out of the Ethernet port together cohesively!
+        // Parent head & arms under an unscaled sibling pivot (limbRig) that mirrors bodyNode's position/rotation,
+        // while offsetting each limb by bodyNode's scale (sx, sy, sz) so limbs stay anchored without pancake squashing!
         clone.updateMatrixWorld(true);
-        if (this.bodyNode) {
+        if (this.bodyNode && this.bodyNode.parent) {
+          const rig = new THREE.Group();
+          rig.position.copy(this.bodyNode.position);
+          rig.rotation.copy(this.bodyNode.rotation);
+          this.bodyNode.parent.add(rig);
+          rig.updateMatrixWorld(true);
           for (const child of [this.headNode, this.armLNode, this.armRNode, this.armExtraNode]) {
-            if (child) this.bodyNode.attach(child);
+            if (child) rig.attach(child);
           }
+          this.limbRig = rig;
         }
         for (const node of [
           this.portPlugNode,
@@ -493,6 +502,9 @@ export class WallBlob {
     }
 
     // 3. Amalgam Body: Pivoted at port (0, 1.26, 0) — squeezes narrow out of the socket, then bloats & sags!
+    let bodySx = 1;
+    let bodySy = 1;
+    let bodySz = 1;
     if (this.bodyNode) {
       const rp = this.restPos.get(this.bodyNode)!;
       const rr = this.restRot.get(this.bodyNode)!;
@@ -504,10 +516,10 @@ export class WallBlob {
 
         // Starts tightly pinched inside the 0.14m Ethernet socket, expands radially ONLY after protruding!
         const bulge = THREE.MathUtils.smoothstep(bodyT, 0.15, 1.0);
-        const sx = THREE.MathUtils.lerp(0.16, 1.0, bulge) + this.pain * 0.035 * Math.sin(elapsed * 26);
-        const sy = THREE.MathUtils.lerp(0.16, 1.0, bulge) - this.cower * 0.04;
-        const sz = Math.max(0.02, bodyT * (wallSquash - retreatStrain));
-        this.bodyNode.scale.set(sx, sy, sz);
+        bodySx = THREE.MathUtils.lerp(0.16, 1.0, bulge) + this.pain * 0.035 * Math.sin(elapsed * 26);
+        bodySy = THREE.MathUtils.lerp(0.16, 1.0, bulge) - this.cower * 0.04;
+        bodySz = Math.max(0.02, bodyT * (wallSquash - retreatStrain));
+        this.bodyNode.scale.set(bodySx, bodySy, bodySz);
 
         const heave = Math.sin(elapsed * 1.75) * 0.018 * bodyT;
         const spasm = this.pain * Math.sin(elapsed * 29.0) * 0.028;
@@ -523,12 +535,21 @@ export class WallBlob {
           rr.z + Math.sin(elapsed * 1.1) * 0.035 * bodyT + spasm
         );
       }
+      if (this.limbRig) {
+        this.limbRig.visible = this.bodyNode.visible;
+        this.limbRig.position.copy(this.bodyNode.position);
+        this.limbRig.rotation.copy(this.bodyNode.rotation);
+        this.limbRig.scale.set(1, 1, 1);
+      }
     }
 
     // 4. Primary Weeping Head & Emaciated Arms: unfurl out of the emerging chest mass in Stage 4!
+    // Each limb's attachment point tracks (rp.x * bodySx, rp.y * bodySy, rp.z * bodySz) while its own scale stays uniform.
     if (this.headNode) {
+      const rp = this.restPos.get(this.headNode)!;
       const rr = this.restRot.get(this.headNode)!;
       this.headNode.visible = this.emerged && limbsT > 0.02;
+      this.headNode.position.set(rp.x * bodySx, rp.y * bodySy, rp.z * bodySz);
       const hs = THREE.MathUtils.lerp(0.28, 1.0, limbsT);
       this.headNode.scale.setScalar(hs);
       const idleDroop = 0.22 + Math.sin(elapsed * 1.55) * 0.06 + (1.0 - limbsT) * 0.55;
@@ -544,8 +565,10 @@ export class WallBlob {
 
     const armScale = THREE.MathUtils.lerp(0.22, 1.0, limbsT);
     if (this.armLNode) {
+      const rp = this.restPos.get(this.armLNode)!;
       const rr = this.restRot.get(this.armLNode)!;
       this.armLNode.visible = this.emerged && limbsT > 0.02;
+      this.armLNode.position.set(rp.x * bodySx, rp.y * bodySy, rp.z * bodySz);
       this.armLNode.scale.setScalar(armScale);
       const idleSway = Math.sin(elapsed * 1.7) * 0.07;
       const tuck = (1.0 - limbsT) * 0.85;
@@ -554,8 +577,10 @@ export class WallBlob {
       this.armLNode.rotation.set(rr.x + lift + idleSway, rr.y - coverIn, rr.z + this.cower * 0.34);
     }
     if (this.armRNode) {
+      const rp = this.restPos.get(this.armRNode)!;
       const rr = this.restRot.get(this.armRNode)!;
       this.armRNode.visible = this.emerged && limbsT > 0.02;
+      this.armRNode.position.set(rp.x * bodySx, rp.y * bodySy, rp.z * bodySz);
       this.armRNode.scale.setScalar(armScale);
       const idleSway = Math.cos(elapsed * 1.55) * 0.07;
       const tuck = (1.0 - limbsT) * 0.85;
@@ -564,8 +589,10 @@ export class WallBlob {
       this.armRNode.rotation.set(rr.x + lift + idleSway, rr.y + coverIn, rr.z - this.cower * 0.34);
     }
     if (this.armExtraNode) {
+      const rp = this.restPos.get(this.armExtraNode)!;
       const rr = this.restRot.get(this.armExtraNode)!;
       this.armExtraNode.visible = this.emerged && limbsT > 0.05;
+      this.armExtraNode.position.set(rp.x * bodySx, rp.y * bodySy, rp.z * bodySz);
       this.armExtraNode.scale.setScalar(armScale);
       const twitch = Math.sin(elapsed * (3.5 + this.pain * 16.0)) * (0.10 + this.pain * 0.28);
       this.armExtraNode.rotation.set(rr.x + this.cower * 0.42 + twitch, rr.y + 0.22 * this.cower, rr.z + twitch * 0.6);

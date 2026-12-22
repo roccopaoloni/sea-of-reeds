@@ -196,21 +196,23 @@ export function budgetLights(scene: THREE.Scene, camera: THREE.Camera): void {
     spotScores[j + 1].w = curW;
     spotScores[j + 1].l = curL;
   }
+  // Reserve slot 0 for the shadow pad whenever shadowsEnabled is true and no active scene spotlight casts shadows
+  // (shadow-casting spotlights receive +10000 weight, so if one is active it is always sorted at index 0)
+  const hasActiveShadowSpot =
+    shadowsEnabled && sCount > 0 && spotScores[0].w > 0 && !!spotScores[0].l?.castShadow;
+  const needShadowPad = shadowsEnabled && !hasActiveShadowSpot;
+  const maxSceneSpots = needShadowPad ? Math.max(0, SPOTS - 1) : SPOTS;
+
   let usedSpots = 0;
-  let usedShadowSpot = false;
   for (let i = 0; i < sCount; i++) {
     const l = spotScores[i].l!;
-    const on = spotScores[i].w > 0 && usedSpots < SPOTS;
+    const on = spotScores[i].w > 0 && usedSpots < maxSceneSpots;
     l.layers.mask = on ? 1 : 0;
-    if (on) {
-      usedSpots++;
-      if (l.castShadow && shadowsEnabled) usedShadowSpot = true;
-    }
+    if (on) usedSpots++;
   }
   for (let i = sCount; i < spotScores.length; i++) spotScores[i].l = null;
 
   // Keep NUM_SPOT_LIGHT_SHADOWS constant when shadows are enabled so toggling the flashlight never stalls!
-  const needShadowPad = shadowsEnabled && !usedShadowSpot;
   pad.spots[0].castShadow = needShadowPad;
   const padSpotsNeeded = SPOTS - usedSpots;
   for (let i = 0; i < pad.spots.length; i++) {

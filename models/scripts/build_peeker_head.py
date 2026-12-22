@@ -1,17 +1,19 @@
 """
 Sea of Reeds (SCP-093): Violet Outer City — Corner Peeker Head
 ==============================================================
-Sculpts the pale porcelain head that leans around building corners in the expanded outer city:
+Sculpts an uncanny, ash-pale desiccated human head that leans around building corners
+in the expanded outer city (Silent Hill / Puppet Combo PS1 analog-horror dread):
 
   peeker_head.glb
-    - Peeker_Head  : elongated hairless cranium, heavy knitted brow, deep hollow eye sockets with
-                     dark tear tracks, sharp cheekbones, gaunt sunken cheeks, long open hanging jaw
-                     with needle teeth, slits for nostrils, crazed & cracked porcelain glaze
-                     (black seams), and a sinewy severed neck stump with a torn base.
-                     Face looks toward Blender -Y  ->  Three.js +Z (the peeker root's forward axis).
+    - Peeker_Head  : gaunt elongated human cranium, sunken temples & cheeks, thin gaunt
+                     cheekbones, deep-set shadowed human orbital sockets, narrow gaunt
+                     nose bridge, parted dark breath-cavity mouth (NO comical Halloween
+                     vampire fangs or puffed claymation cheeks!), wispy matted dark shadow
+                     hairline clinging to scalp/nape, sinewy desiccated neck. Matte cracked
+                     grime roughness=0.90, faceted PS1 shading (smooth=False).
+                     Face looks toward Blender -Y  ->  Three.js +Z (peeker forward axis).
                      Origin = eye level / head centre. Blender +Z is up -> Three.js +Y.
-    - Peeker_Gleam : two tiny emissive pin-pricks set deep inside the hollow sockets (the only
-                     thing that catches light in the dark maw of the face).
+    - Peeker_Gleam_L / R : two subtle dim pinpoint stares recessed deep inside the shadowed sockets.
 
 Run (headless):
   "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" --background --python models/scripts/build_peeker_head.py
@@ -34,6 +36,7 @@ from ps1_kit import (
     export_collection_glb,
     make_collection,
     make_ps1_material,
+    quantize_ps1,
     reset_scene,
 )
 from sdf_sculpt import Field
@@ -65,272 +68,235 @@ def _periodic_noise(w, h, seed, freq):
     return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy
 
 
-def tex_peeker_porcelain(w=128, h=128, seed=10931):
-    """Cold bone-white porcelain: faint violet-grey mottling, grime settled in low spots, and a fine
-    network of hairline craze lines (tiny random-walk cracks) across the glaze."""
-    n_lo = _periodic_noise(w, h, seed, 3) * 0.55 + _periodic_noise(w, h, seed + 1, 7) * 0.30 + _periodic_noise(w, h, seed + 2, 17) * 0.15
-    n_hi = _periodic_noise(w, h, seed + 5, 31) * 0.6 + _periodic_noise(w, h, seed + 6, 64) * 0.4
-    grime = np.clip((_periodic_noise(w, h, seed + 9, 5) - 0.52) * 2.6, 0, 1)
+def tex_desiccated_ash_skin(w=128, h=128, seed=10931):
+    """Matte ash-pale desiccated corpse skin with soot mottling, damp pores, and fine hairline cracks."""
+    n_lo = (
+        _periodic_noise(w, h, seed, 3) * 0.52
+        + _periodic_noise(w, h, seed + 1, 8) * 0.32
+        + _periodic_noise(w, h, seed + 2, 19) * 0.16
+    )
+    n_hi = _periodic_noise(w, h, seed + 5, 32) * 0.6 + _periodic_noise(w, h, seed + 6, 64) * 0.4
+    grime = np.clip((_periodic_noise(w, h, seed + 9, 5) - 0.48) * 2.5, 0, 1)
 
-    r = 0.865 + (n_lo - 0.5) * 0.085 + (n_hi - 0.5) * 0.035 - grime * 0.16
-    g = 0.835 + (n_lo - 0.5) * 0.080 + (n_hi - 0.5) * 0.035 - grime * 0.15
-    b = 0.880 + (n_lo - 0.5) * 0.070 + (n_hi - 0.5) * 0.030 - grime * 0.11
+    # Ash-pale desiccated tone (muted grey-bone, NOT cartoonish snow-white!)
+    r = 0.72 + (n_lo - 0.5) * 0.10 + (n_hi - 0.5) * 0.045 - grime * 0.20
+    g = 0.70 + (n_lo - 0.5) * 0.095 + (n_hi - 0.5) * 0.045 - grime * 0.20
+    b = 0.69 + (n_lo - 0.5) * 0.085 + (n_hi - 0.5) * 0.040 - grime * 0.18
     rgb = np.stack([r, g, b], -1)
 
-    # Hairline crazing: random-walk crackle lines, toroidal so the texture tiles cleanly
+    # Fine desiccated surface cracks
     rng = np.random.default_rng(seed + 77)
     crack = np.zeros((h, w), dtype=np.float32)
-    for _ in range(46):
+    for _ in range(38):
         x = rng.uniform(0, w)
         y = rng.uniform(0, h)
         ang = rng.uniform(0, math.tau)
-        steps = int(rng.integers(7, 34))
+        steps = int(rng.integers(8, 30))
         for _s in range(steps):
-            ang += rng.normal(0.0, 0.42)
+            ang += rng.normal(0.0, 0.40)
             x += math.cos(ang) * 1.15
             y += math.sin(ang) * 1.15
             ix, iy = int(round(x)) % w, int(round(y)) % h
-            crack[iy, ix] = max(crack[iy, ix], rng.uniform(0.55, 1.0))
-    # soften cracks one pixel sideways so they survive bilinear filtering without vanishing
-    soft = np.maximum(crack, np.maximum(np.roll(crack, 1, 1) * 0.55, np.roll(crack, 1, 0) * 0.55))
-    rgb *= (1.0 - soft[..., None] * 0.46)
-    # brown-grey age staining in the deepest grime
-    stain = np.clip(grime * (0.4 + 0.6 * n_lo), 0, 1)[..., None]
-    rgb = rgb * (1.0 - stain * 0.35) + np.array([0.34, 0.28, 0.27], dtype=np.float32) * (stain * 0.35)
+            crack[iy, ix] = max(crack[iy, ix], rng.uniform(0.50, 0.95))
+    soft = np.maximum(crack, np.maximum(np.roll(crack, 1, 1) * 0.45, np.roll(crack, 1, 0) * 0.45))
+    rgb *= (1.0 - soft[..., None] * 0.42)
 
-    rgb = np.clip(rgb, 0.05, 1.0)
-    return np.dstack([rgb, np.ones((h, w), dtype=np.float32)]).astype(np.float32)
+    # Ash-soot staining in recesses
+    stain = np.clip(grime * (0.45 + 0.55 * n_lo), 0, 1)[..., None]
+    rgb = rgb * (1.0 - stain * 0.38) + np.array([0.24, 0.22, 0.24], dtype=np.float32) * (stain * 0.38)
+
+    rgb = np.clip(rgb, 0.04, 1.0)
+    return quantize_ps1(np.dstack([rgb, np.ones((h, w), dtype=np.float32)]).astype(np.float32), levels=18)
 
 
 def build_peeker_head():
     reset_scene()
     col = make_collection("PeekerHead")
-    skin_mat = make_ps1_material("Peeker_Porcelain", tex_peeker_porcelain(), roughness=0.44, metallic=0.02, use_vcol=True)
+    skin_mat = make_ps1_material("Peeker_Porcelain", tex_desiccated_ash_skin(), roughness=0.90, metallic=0.0, use_vcol=True)
 
     # -----------------------------------------------------------------------
     # Face looks toward Blender -Y.  Origin = eye level / head centre.
     # Blender (x, y, z) -> Three.js (x, z, -y).
     # -----------------------------------------------------------------------
-    f = Field((-0.36, -0.40, -0.82), (0.36, 0.38, 0.44), 0.0042)
+    f = Field((-0.30, -0.34, -0.74), (0.30, 0.34, 0.38), 0.0046)
 
-    # ===================== CRANIUM (hairless, too tall) =====================
-    f.add(f.ellipsoid((0.0, 0.03, 0.075), (0.215, 0.245, 0.265)), 0.0)          # main skull
-    f.add(f.ellipsoid((0.0, 0.075, 0.19), (0.175, 0.19, 0.20)), 0.10)           # elongated crown
-    f.add(f.ellipsoid((0.0, 0.125, 0.01), (0.185, 0.17, 0.20)), 0.09)           # occiput bulge
-    f.add(f.ellipsoid((0.0, -0.115, -0.035), (0.165, 0.135, 0.225)), 0.09)      # flat gaunt face plate
+    # ===================== GAUNT DESICCATED HUMAN CRANIUM =====================
+    # Narrower, anatomically uncanny elongated human proportions (NO puffed cartoon balloon!)
+    f.add(f.ellipsoid((0.0, 0.035, 0.068), (0.162, 0.210, 0.228)))
+    f.add(f.ellipsoid((0.0, 0.085, 0.145), (0.138, 0.165, 0.162)), 0.08)
+    f.add(f.ellipsoid((0.0, 0.115, 0.005), (0.140, 0.145, 0.155)), 0.07)
+    # Lean elongated upper/mid face plane
+    f.add(f.ellipsoid((0.0, -0.095, -0.045), (0.126, 0.115, 0.195)), 0.07)
 
-    # Heavy knitted brow ridge (frowns down to the nose bridge, arches up at the outer corners)
+    # Subtle solemn gaunt supraorbital brow ridge
     f.add(f.chain(
-        [(-0.16, -0.195, 0.15), (-0.08, -0.24, 0.112), (0.0, -0.258, 0.088),
-         (0.08, -0.24, 0.112), (0.16, -0.195, 0.15)],
-        [0.03, 0.038, 0.043, 0.038, 0.03], 0.05
-    ), 0.036)
-    # Glabella knot between the brows
-    f.add(f.ellipsoid((0.0, -0.255, 0.085), (0.036, 0.028, 0.03)), 0.025)
+        [(-0.115, -0.162, 0.098), (-0.058, -0.196, 0.088), (0.0, -0.205, 0.078),
+         (0.058, -0.196, 0.088), (0.115, -0.162, 0.098)],
+        [0.018, 0.022, 0.022, 0.022, 0.018], 0.03
+    ), 0.028)
 
-    # Sharp zygomatic arches -> sunken temples above, hollow cheeks below
+    # Thin gaunt zygomatic cheekbones (lean, NOT puffed Halloween balls!)
     for sx in (-1, 1):
-        f.add(f.capsule((sx * 0.155, -0.135, -0.015), (sx * 0.092, -0.228, -0.058), 0.038, 0.042), 0.042)
-    # Temple hollows
-    for sx in (-1, 1):
-        f.cut(f.ellipsoid((sx * 0.192, -0.045, 0.085), (0.058, 0.085, 0.11)), 0.05)
-    # Gaunt cheek hollows below the cheekbones
-    for sx in (-1, 1):
-        f.cut(f.ellipsoid((sx * 0.105, -0.248, -0.125), (0.042, 0.055, 0.066)), 0.035)
-        f.mark_dark(f.ellipsoid((sx * 0.105, -0.24, -0.125), (0.05, 0.07, 0.075)))
+        f.add(f.capsule((sx * 0.122, -0.095, -0.012), (sx * 0.074, -0.184, -0.046), 0.024, 0.026), 0.032)
+        # Sunken hollow temples above zygomatic arch
+        f.cut(f.ellipsoid((sx * 0.155, -0.035, 0.075), (0.044, 0.068, 0.088)), 0.036)
+        f.mark_dark(f.ellipsoid((sx * 0.140, -0.035, 0.075), (0.038, 0.058, 0.078)))
+        # Deeply gaunt sunken hollow cheeks below cheekbones
+        f.cut(f.ellipsoid((sx * 0.096, -0.188, -0.125), (0.042, 0.052, 0.072)), 0.030)
+        f.mark_dark(f.ellipsoid((sx * 0.092, -0.168, -0.125), (0.046, 0.058, 0.076)))
 
-    # ===================== EYE SOCKETS (deep black hollows) =====================
+    # ===================== DEEP-SET SHADOWED HUMAN EYE SOCKETS =====================
     for sx in (-1, 1):
-        f.cut(f.ellipsoid((sx * 0.083, -0.228, 0.045), (0.060, 0.105, 0.068), rot_y=-sx * 0.16), 0.02)
-        f.mark_dark(f.ellipsoid((sx * 0.083, -0.205, 0.045), (0.070, 0.12, 0.081)))
-    # Lower orbital rims (thin bone under the sockets)
-    for sx in (-1, 1):
-        f.add(f.capsule((sx * 0.035, -0.235, -0.02), (sx * 0.135, -0.20, -0.01), 0.020, 0.024), 0.03)
+        f.cut(f.ellipsoid((sx * 0.058, -0.192, 0.032), (0.042, 0.078, 0.036), rot_y=-sx * 0.10), 0.015)
+        f.mark_dark(f.ellipsoid((sx * 0.058, -0.165, 0.032), (0.050, 0.092, 0.046)))
+        # Thin drawn lower orbital rim
+        f.add(f.capsule((sx * 0.026, -0.194, -0.010), (sx * 0.098, -0.168, -0.004), 0.013, 0.015), 0.020)
 
-    # ===================== NOSE (narrow bridge, hole-like nostril slits) =====================
-    f.add(f.capsule((0.0, -0.25, 0.065), (0.0, -0.288, -0.018), 0.023, 0.029), 0.028)
-    f.add(f.ellipsoid((0.0, -0.30, -0.046), (0.03, 0.032, 0.028)), 0.02)
+    # ===================== LEAN GAUNT NOSE & SHADOWED NOSTRILS =====================
+    f.add(f.capsule((0.0, -0.204, 0.054), (0.0, -0.242, -0.034), 0.016, 0.020), 0.022)
+    f.add(f.ellipsoid((0.0, -0.246, -0.048), (0.020, 0.022, 0.018)), 0.016)
     for sx in (-1, 1):
-        f.add(f.ellipsoid((sx * 0.03, -0.276, -0.05), (0.021, 0.024, 0.02)), 0.02)
-    f.cut(f.ellipsoid((0.0, -0.30, -0.078), (0.022, 0.038, 0.03)), 0.012)       # nasal aperture
-    f.mark_dark(f.ellipsoid((0.0, -0.29, -0.078), (0.028, 0.045, 0.036)))
-    for sx in (-1, 1):
-        f.cut(f.ellipsoid((sx * 0.022, -0.30, -0.062), (0.011, 0.024, 0.008)), 0.006)
-        f.mark_dark(f.ellipsoid((sx * 0.022, -0.298, -0.062), (0.015, 0.03, 0.012)))
+        f.add(f.ellipsoid((sx * 0.021, -0.226, -0.054), (0.014, 0.016, 0.014)), 0.014)
+        f.cut(f.ellipsoid((sx * 0.014, -0.244, -0.064), (0.008, 0.018, 0.007)), 0.005)
+        f.mark_dark(f.ellipsoid((sx * 0.014, -0.238, -0.064), (0.011, 0.022, 0.010)))
 
-    # ===================== GAPING MOUTH (a long dark maw) =====================
-    f.cut(f.ellipsoid((0.0, -0.268, -0.175), (0.108, 0.14, 0.10)), 0.022)
-    f.mark_dark(f.ellipsoid((0.0, -0.24, -0.17), (0.125, 0.165, 0.12)))
-    # Upper gum ridge / maxilla rim above the maw
-    f.add(f.chain([(-0.098, -0.20, -0.062), (0.0, -0.252, -0.072), (0.098, -0.20, -0.062)], [0.022, 0.026, 0.022], 0.03), 0.024)
-
-    # ===================== HANGING MANDIBLE (unhinged, long) =====================
+    # ===================== ELONGATED GAUNT JAW & PARTED DARK MOUTH CAVITY =====================
+    # Long sunken human mandible (uncanny slack stare, NO cartoon vampire fangs!)
     for sx in (-1, 1):
         f.add(f.chain(
-            [(sx * 0.142, -0.045, -0.045), (sx * 0.132, -0.085, -0.19), (sx * 0.10, -0.118, -0.33)],
-            [0.036, 0.032, 0.03], 0.03
-        ), 0.032)
-        f.add(f.capsule((sx * 0.10, -0.118, -0.33), (sx * 0.048, -0.198, -0.348), 0.03, 0.034), 0.03)
-    f.add(f.ellipsoid((0.0, -0.203, -0.343), (0.062, 0.05, 0.043)), 0.03)           # chin block
-    f.add(f.ellipsoid((0.0, -0.212, -0.372), (0.036, 0.03, 0.022)), 0.025)          # pointed chin knob
+            [(sx * 0.106, -0.042, -0.045), (sx * 0.094, -0.088, -0.165), (sx * 0.064, -0.145, -0.258)],
+            [0.028, 0.025, 0.024], 0.024
+        ), 0.028)
+    f.add(f.ellipsoid((0.0, -0.172, -0.268), (0.054, 0.048, 0.044)), 0.028)  # gaunt pointed chin
+    f.add(f.ellipsoid((0.0, -0.184, -0.292), (0.030, 0.026, 0.020)), 0.020)
 
-    # ===================== NEEDLE TEETH (ten uneven pale fangs, added after the cavity cut) =====================
-    # Upper row hangs down from the maxilla rim
-    for tx, rz in ((-0.076, 0.032), (-0.04, 0.047), (0.0, 0.034), (0.04, 0.047), (0.076, 0.032)):
-        ty = -0.238 + 0.09 * tx * tx
-        tz = -0.068 - rz * 0.72
-        f.add(f.ellipsoid((tx, ty, tz), (0.0125, 0.016, rz)), 0.004)
-    # Lower row juts up from the dropped jaw
-    for tx, rz in ((-0.058, 0.028), (-0.02, 0.038), (0.02, 0.038), (0.058, 0.028)):
-        ty = -0.193 + 0.18 * tx * tx
-        tz = -0.305 + rz * 0.68
-        f.add(f.ellipsoid((tx, ty, tz), (0.0115, 0.015, rz)), 0.004)
+    # Drawn thin upper/lower lips framing a narrow parted dark breath cavity
+    f.add(f.chain([(-0.062, -0.184, -0.112), (0.0, -0.214, -0.106), (0.062, -0.184, -0.112)], [0.014, 0.016, 0.014], 0.018), 0.018)
+    f.add(f.chain([(-0.054, -0.178, -0.194), (0.0, -0.204, -0.202), (0.054, -0.178, -0.194)], [0.014, 0.017, 0.014], 0.018), 0.018)
+    # Dark hollow parted mouth cavity
+    f.cut(f.ellipsoid((0.0, -0.218, -0.154), (0.058, 0.095, 0.048)), 0.014)
+    f.mark_dark(f.ellipsoid((0.0, -0.192, -0.154), (0.068, 0.115, 0.058)))
 
-    # ===================== CRACKS & CHIPS IN THE PORCELAIN =====================
-    crack_lines = [
-        # forehead: main hairline fissure running down from the crown toward the brow
-        ([(-0.045, -0.055, 0.305), (-0.018, -0.11, 0.282), (0.012, -0.15, 0.252),
-          (-0.018, -0.178, 0.225), (0.03, -0.205, 0.19), (0.008, -0.24, 0.152)], 0.0082, 0.011),
-        # forehead branch toward the left temple
-        ([(-0.02, -0.118, 0.297), (-0.088, -0.105, 0.262), (-0.132, -0.082, 0.212)], 0.009, 0.012),
-        # left cheek: from under the socket down the hollow to the jaw line
-        ([(-0.128, -0.208, 0.0), (-0.108, -0.238, -0.04), (-0.118, -0.226, -0.085),
-          (-0.098, -0.23, -0.13), (-0.108, -0.205, -0.175)], 0.0095, 0.013),
-        # right temple / cheekbone
-        ([(0.162, -0.13, 0.135), (0.148, -0.185, 0.092), (0.165, -0.16, 0.042), (0.145, -0.198, 0.0)], 0.009, 0.012),
-        # jaw
-        ([(0.06, -0.232, -0.318), (0.03, -0.252, -0.333), (0.0, -0.245, -0.36)], 0.008, 0.011),
-        # back of the skull
-        ([(-0.06, 0.2, 0.23), (-0.02, 0.24, 0.17), (-0.05, 0.235, 0.1), (-0.02, 0.26, 0.04)], 0.0085, 0.011),
+    # ===================== WISPY MATTED DARK SHADOW HAIRLINE =====================
+    # Thin clinging matted strands clinging across the crown, temples, and nape
+    hair_strands = [
+        # Forehead / receding temple wisps
+        [(-0.04, -0.135, 0.245), (-0.075, -0.158, 0.175), (-0.095, -0.165, 0.105)],
+        [( 0.05, -0.130, 0.242), ( 0.092, -0.152, 0.165), ( 0.112, -0.150, 0.088)],
+        [(-0.11, -0.085, 0.225), (-0.148, -0.078, 0.125), (-0.146, -0.065, 0.015)],
+        [( 0.11, -0.085, 0.225), ( 0.148, -0.075, 0.120), ( 0.144, -0.060, 0.005)],
+        # Matted crown-to-nape cap & hanging back locks
+        [(-0.09, 0.04, 0.275), (-0.125, 0.13, 0.14), (-0.115, 0.16, -0.05), (-0.085, 0.15, -0.22)],
+        [( 0.09, 0.04, 0.275), ( 0.125, 0.13, 0.14), ( 0.115, 0.16, -0.05), ( 0.085, 0.15, -0.22)],
+        [( 0.00, 0.06, 0.285), ( 0.01,  0.18, 0.15), ( 0.00,  0.20, -0.04), (-0.01, 0.17, -0.24)],
     ]
-    for pts, r, rd in crack_lines:
-        n = len(pts)
-        rr = [r * (0.72 + 0.28 * (1.0 - abs((i / (n - 1)) * 2.0 - 1.0))) for i in range(n)]
-        rdd = [x * 1.32 for x in rr]
-        f.cut(f.chain(pts, rr, 0.006))
-        f.mark_dark(f.chain(pts, rdd, 0.008))
+    for pts in hair_strands:
+        n_p = len(pts)
+        rads = [0.016 - 0.003 * (i / max(n_p - 1, 1)) for i in range(n_p)]
+        f.add(f.chain(pts, rads, 0.012), 0.018)
 
-    # Small missing chips along the crown / cheekbone
-    f.cut(f.ellipsoid((0.152, 0.02, 0.298), (0.026, 0.04, 0.022)), 0.01)
-    f.cut(f.ellipsoid((-0.152, -0.17, -0.03), (0.02, 0.026, 0.022)), 0.008)
-    f.mark_dark(f.ellipsoid((0.152, 0.02, 0.298), (0.034, 0.05, 0.03)))
+    # ===================== SUBTLE DESICCATED SURFACE CRACKS =====================
+    for pts, r in (
+        ([(-0.025, -0.125, 0.220), (-0.005, -0.168, 0.178), (0.012, -0.194, 0.130)], 0.0055),
+        ([(0.095, -0.168, 0.005), (0.088, -0.182, -0.055), (0.098, -0.172, -0.120)], 0.0060),
+    ):
+        rr = [r] * len(pts)
+        f.cut(f.chain(pts, rr, 0.004))
+        f.mark_dark(f.chain(pts, [x * 1.4 for x in rr], 0.005))
 
-    # ===================== SINEWY SEVERED NECK =====================
+    # ===================== SINEWY DESICCATED NECK =====================
     f.add(f.chain(
-        [(0.0, 0.05, -0.13), (0.0, 0.072, -0.32), (0.0, 0.088, -0.52), (0.0, 0.102, -0.70)],
-        [0.09, 0.076, 0.065, 0.058], 0.045
-    ), 0.04)
+        [(0.0, 0.042, -0.10), (0.0, 0.058, -0.28), (0.0, 0.072, -0.48), (0.0, 0.084, -0.64)],
+        [0.074, 0.060, 0.052, 0.046], 0.036
+    ), 0.034)
     for sx in (-1, 1):
-        # sternocleidomastoid cords standing out from the throat
-        f.add(f.capsule((sx * 0.058, 0.0, -0.15), (sx * 0.026, 0.038, -0.46), 0.017, 0.014), 0.03)
-    f.add(f.ellipsoid((0.0, -0.016, -0.335), (0.021, 0.019, 0.03)), 0.022)          # adam's apple
-    # sagging throat folds (shallow, tucked into the neck surface)
-    f.add(f.chain([(-0.05, 0.012, -0.455), (0.0, 0.004, -0.472), (0.05, 0.012, -0.455)], [0.006, 0.007, 0.006], 0.02), 0.03)
-    f.add(f.chain([(-0.044, 0.02, -0.575), (0.0, 0.014, -0.592), (0.044, 0.02, -0.575)], [0.005, 0.006, 0.005], 0.02), 0.03)
+        f.add(f.capsule((sx * 0.046, 0.0, -0.12), (sx * 0.022, 0.032, -0.42), 0.014, 0.011), 0.024)
+    f.add(f.ellipsoid((0.0, -0.012, -0.295), (0.017, 0.016, 0.024)), 0.018)  # gaunt throat cartilage
+    # Ragged severed lower neck end
+    f.cut(f.box((0.0, 0.06, -0.86), (0.36, 0.36, 0.22)))
+    f.cut(f.ellipsoid((0.022, 0.04, -0.61), (0.028, 0.025, 0.048)), 0.012)
+    f.cut(f.ellipsoid((-0.025, 0.11, -0.625), (0.026, 0.032, 0.042)), 0.012)
+    f.mark_dark(f.ellipsoid((0.0, 0.075, -0.665), (0.078, 0.082, 0.068)))
 
-    # Torn stump: clip below Z = -0.70, then bite chunks out of the rim so it reads as ripped away
-    f.cut(f.box((0.0, 0.07, -0.96), (0.42, 0.42, 0.26)))
-    f.cut(f.ellipsoid((0.028, 0.045, -0.665), (0.034, 0.03, 0.055)), 0.015)
-    f.cut(f.ellipsoid((-0.03, 0.125, -0.682), (0.03, 0.04, 0.05)), 0.015)
-    f.cut(f.ellipsoid((0.0, 0.15, -0.67), (0.024, 0.036, 0.045)), 0.015)
-    f.mark_dark(f.ellipsoid((0.0, 0.085, -0.735), (0.09, 0.095, 0.075)))
-
-    # Subtle porcelain unevenness (hand-thrown, not machined)
-    f.noise(0.0011, 42.0, seed=931)
+    f.noise(0.0018, 36.0, seed=931)
 
     def head_tint(co, no):
         x, y, z = co[:, 0], co[:, 1], co[:, 2]
         front = np.clip(-no[:, 1], 0.0, 1.0)
-        bone = np.array([0.93, 0.905, 0.95], dtype=np.float32)
-        stain = np.array([0.60, 0.55, 0.56], dtype=np.float32)
-        bruise = np.array([0.58, 0.45, 0.58], dtype=np.float32)
-        tear = np.array([0.20, 0.085, 0.08], dtype=np.float32)
-        ivory = np.array([0.86, 0.80, 0.63], dtype=np.float32)
-        rot = np.array([0.30, 0.25, 0.30], dtype=np.float32)
+        ash = np.array([0.86, 0.84, 0.85], dtype=np.float32)
+        grime = np.array([0.46, 0.43, 0.45], dtype=np.float32)
+        bruise = np.array([0.36, 0.30, 0.38], dtype=np.float32)
+        hair_col = np.array([0.11, 0.10, 0.12], dtype=np.float32)
+        rot = np.array([0.22, 0.19, 0.22], dtype=np.float32)
 
-        c = np.tile(bone, (len(x), 1))
+        c = np.tile(ash, (len(x), 1))
 
-        # cold grey-violet mottling & grime, heavier on the neck and back of the skull
-        mott = 0.5 + 0.5 * np.sin(x * 31.0 + np.sin(z * 21.0 + y * 17.0) * 2.3) * np.sin(z * 27.0 - y * 19.0)
-        low = np.clip((-0.02 - z) / 0.5, 0.0, 1.0)
-        dark_back = np.clip(no[:, 1] * 0.9 + 0.1, 0.0, 1.0)
-        m = np.clip(mott * 0.35 + low * 0.4 + dark_back * 0.3, 0, 1) * 0.42
-        c = c * (1.0 - m[:, None]) + stain[None, :] * m[:, None]
+        # Soot & grime settling into neck and lower cheeks
+        mott = 0.5 + 0.5 * np.sin(x * 29.0 + np.sin(z * 19.0 + y * 17.0) * 2.1) * np.sin(z * 25.0 - y * 17.0)
+        low = np.clip((-0.06 - z) / 0.48, 0.0, 1.0)
+        m = np.clip(mott * 0.32 + low * 0.38, 0, 1) * 0.46
+        c = c * (1.0 - m[:, None]) + grime[None, :] * m[:, None]
 
-        # purplish bruising inside an oval halo around each eye socket & under the lower lip
+        # Deep hollowed bruising around eye sockets & parted lips
         for sx in (-1, 1):
-            r2 = ((x - sx * 0.083) / 0.092) ** 2 + ((z - 0.04) / 0.085) ** 2
-            mask = np.exp(-r2 * 1.7) * front * np.clip((0.17 - z) / 0.05, 0, 1)
-            c = c * (1.0 - mask[:, None] * 0.5) + bruise[None, :] * (mask[:, None] * 0.5)
-        rlip = ((x / 0.12) ** 2 + ((z + 0.30) / 0.05) ** 2)
-        mlip = np.exp(-rlip * 1.6) * front * 0.35
+            r2 = ((x - sx * 0.058) / 0.068) ** 2 + ((z - 0.032) / 0.058) ** 2
+            mask = np.exp(-r2 * 1.8) * front * np.clip((0.12 - z) / 0.04, 0, 1)
+            c = c * (1.0 - mask[:, None] * 0.62) + bruise[None, :] * (mask[:, None] * 0.62)
+        rlip = ((x / 0.082) ** 2 + ((z + 0.154) / 0.052) ** 2)
+        mlip = np.exp(-rlip * 1.6) * front * 0.48
         c = c * (1.0 - mlip[:, None]) + bruise[None, :] * mlip[:, None]
 
-        # old dried tear tracks: two dark brown rivulets from each socket down the cheeks
-        for sx in (-1, 1):
-            track_x = sx * (0.082 + 0.035 * np.clip(0.02 - z, 0, 0.2))
-            wx = np.exp(-((x - track_x) / 0.011) ** 2)
-            wz = np.clip((0.0 - z) / 0.03, 0, 1) * np.clip((z + 0.215) / 0.05, 0, 1)
-            mt = wx * wz * np.clip((y + 0.14) / -0.06, 0, 1) * front * 0.85
-            c = c * (1.0 - mt[:, None]) + tear[None, :] * mt[:, None]
-        # thin drool / dried blood from the corners of the hanging mouth down the jaw
-        for sx in (-1, 1):
-            track_x = sx * (0.106 - 0.02 * np.clip(-0.25 - z, 0, 0.12))
-            wx = np.exp(-((x - track_x) / 0.010) ** 2)
-            wz = np.clip((-0.25 - z) / 0.02, 0, 1) * np.clip((z + 0.36) / 0.04, 0, 1)
-            mt = wx * wz * np.clip((y + 0.12) / -0.05, 0, 1) * front * 0.8
-            c = c * (1.0 - mt[:, None]) + tear[None, :] * mt[:, None]
+        # Wispy matted dark shadow hairline across crown, temples, and back of skull
+        crown_hair = np.clip((z - 0.140 + y * 0.48 + np.sin(x * 42.0) * 0.024) / 0.036, 0.0, 1.0)
+        back_hair = np.clip((y + 0.025 + np.sin(x * 34.0) * 0.025) / 0.045, 0.0, 1.0) * np.clip((z + 0.28) / 0.06, 0.0, 1.0)
+        temple_wisp = (
+            np.clip((np.abs(x) - 0.095) / 0.025, 0.0, 1.0)
+            * np.clip((z + 0.04) / 0.05, 0.0, 1.0)
+            * np.clip((y + 0.18) / 0.07, 0.0, 1.0)
+        )
+        hmask = np.clip(np.maximum(crown_hair, np.maximum(back_hair * 0.96, temple_wisp * 0.88)), 0.0, 0.96)
+        c = c * (1.0 - hmask[:, None]) + hair_col[None, :] * hmask[:, None]
 
-        # old ivory teeth in the maw
-        in_mouth = (np.clip((-0.058 - z) / 0.02, 0, 1) * np.clip((z + 0.33) / 0.03, 0, 1)
-                    * np.clip((0.104 - np.abs(x)) / 0.02, 0, 1) * np.clip((-0.14 - y) / 0.06, 0, 1))
-        c = c * (1.0 - in_mouth[:, None]) + ivory[None, :] * in_mouth[:, None]
-
-        # stump darkens toward the torn bottom
-        cut_end = np.clip((-0.62 - z) / 0.1, 0.0, 1.0) * 0.8
+        # Torn bottom neck rot darkening
+        cut_end = np.clip((-0.55 - z) / 0.10, 0.0, 1.0) * 0.82
         c = c * (1.0 - cut_end[:, None]) + rot[None, :] * cut_end[:, None]
-        return np.clip(c, 0.0, 1.0)
+        return np.clip(c, 0.02, 1.0)
 
-    f.to_object("Peeker_Head", 6400, skin_mat, col, loc=(0.0, 0.0, 0.0), uv_scale=2.4,
-                 tint=head_tint, ao_strength=0.9, cavity_boost=0.42, dark_strength=0.97,
-                 ao_dist=0.03)
+    # Crisp faceted PS1 shading (smooth=False!) & lean horror poly budget
+    head_obj = f.to_object(
+        "Peeker_Head", 2200, skin_mat, col, loc=(0.0, 0.0, 0.0),
+        uv_scale=2.6, smooth=False, tint=head_tint,
+        ao_strength=0.98, cavity_boost=0.52, dark_strength=0.99, ao_dist=0.026,
+    )
 
-    # ===================== GLEAM: pin-prick eyes deep inside the sockets =====================
+    # ===================== GLEAM: subtle dim pinpoint stare deep inside sockets =====================
     gleam_arr = np.ones((8, 8, 4), dtype=np.float32)
-    gleam_arr[..., 0], gleam_arr[..., 1], gleam_arr[..., 2] = 0.86, 0.83, 0.97
+    gleam_arr[..., 0], gleam_arr[..., 1], gleam_arr[..., 2] = 0.72, 0.70, 0.80
     gleam_mat = make_ps1_material(
-        "Peeker_Gleam", gleam_arr, roughness=0.3, metallic=0.0,
-        emission_strength=1.35, emission_arr=gleam_arr, use_vcol=False
+        "Peeker_Gleam", gleam_arr, roughness=0.5, metallic=0.0,
+        emission_strength=0.85, emission_arr=gleam_arr, use_vcol=False,
     )
     for i, sx in enumerate((-1, 1)):
         bm = bmesh.new()
-        bmesh.ops.create_icosphere(bm, subdivisions=1, radius=0.0145)
+        bmesh.ops.create_icosphere(bm, subdivisions=1, radius=0.0065)
         create_mesh_obj(
             f"Peeker_Gleam_{'L' if i == 0 else 'R'}", bm, mat=gleam_mat, col=col,
-            loc=(sx * 0.083, -0.186, 0.044), uv_scale=4.0, auto_uv=True, smooth=True
+            loc=(sx * 0.058, -0.156, 0.032), uv_scale=4.0, auto_uv=True, smooth=False,
         )
 
     out_assets = os.path.join(ASSETS_DIR, "peeker_head.glb")
     out_public = os.path.join(PUBLIC_MODELS_DIR, "peeker_head.glb")
     export_collection_glb(col, out_assets)
     shutil.copy2(out_assets, out_public)
-    print(f"[EXPORTED] {out_public}")
-
-    preview = os.environ.get("PEEKER_PREVIEW")
-    if preview:
-        from ps1_kit import add_light, render_shot
-        add_light("key", "AREA", 260.0, (0.95, 0.9, 1.0), (-1.1, -1.7, 1.0), radius=1.2)
-        add_light("rim", "AREA", 160.0, (0.66, 0.55, 1.0), (1.4, 1.2, 0.9), radius=1.0)
-        add_light("fill", "POINT", 30.0, (0.8, 0.75, 0.95), (0.0, -1.4, -0.9), radius=0.4)
-        render_shot(os.path.join(preview, "peeker_front.png"), (0.0, -2.1, 0.02), (0.0, 0.0, -0.12), lens=62.0, res=(720, 720))
-        render_shot(os.path.join(preview, "peeker_threequarter.png"), (1.25, -1.7, 0.22), (0.0, 0.0, -0.14), lens=62.0, res=(720, 720))
-        render_shot(os.path.join(preview, "peeker_side.png"), (2.0, -0.25, 0.0), (0.0, 0.02, -0.14), lens=62.0, res=(720, 720))
+    verts = sum(len(o.data.vertices) for o in col.all_objects if o.type == 'MESH')
+    tris = sum(len(o.data.polygons) for o in col.all_objects if o.type == 'MESH')
+    print(f"[EXPORTED] {out_public} ({verts} verts, {tris} tris)")
 
 
 def main():
     os.makedirs(ASSETS_DIR, exist_ok=True)
     os.makedirs(PUBLIC_MODELS_DIR, exist_ok=True)
-    print("[PEEKER] Sculpting porcelain corner-peeker head...")
+    print("[PEEKER] Sculpting uncanny ash-pale desiccated corner-peeker head...")
     build_peeker_head()
 
 

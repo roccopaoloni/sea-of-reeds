@@ -40,6 +40,7 @@ from ps1_kit import (
     make_collection,
     make_ps1_material,
     paint_gradient_vcol,
+    quantize_ps1,
     reset_scene,
 )
 from sdf_sculpt import Field
@@ -73,48 +74,49 @@ def _periodic_noise(w, h, seed, freq):
     return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy
 
 
-def tex_amalgam_flesh(w=256, h=256, seed=9601):
-    """Drowned pallid tallow-flesh marbled with livor mortis bruising, dark veins & coagulated amber tar."""
+def tex_amalgam_flesh(w=128, h=128, seed=9601):
+    """Stark gaunt corpse-pale ash-tallow skin marbled with livor bruising, dark veins & coagulated dried-blood tar."""
     n1 = (
-        _periodic_noise(w, h, seed, 4) * 0.42
-        + _periodic_noise(w, h, seed + 1, 10) * 0.30
-        + _periodic_noise(w, h, seed + 2, 24) * 0.18
-        + _periodic_noise(w, h, seed + 3, 64) * 0.10
+        _periodic_noise(w, h, seed, 4) * 0.44
+        + _periodic_noise(w, h, seed + 1, 10) * 0.32
+        + _periodic_noise(w, h, seed + 2, 24) * 0.16
+        + _periodic_noise(w, h, seed + 3, 56) * 0.08
     )
     v1 = np.abs(_periodic_noise(w, h, seed + 11, 8) - 0.5)
-    v2 = np.abs(_periodic_noise(w, h, seed + 12, 22) - 0.5)
-    veins = np.clip(1.0 - (v1 * 0.68 + v2 * 0.42) * 19.0, 0, 1) ** 1.65
-    bruise = np.clip((_periodic_noise(w, h, seed + 17, 5) - 0.48) * 2.4, 0, 1)
-    tar_streak = np.clip(
-        (_periodic_noise(w, h, seed + 21, 5) * 0.60 + _periodic_noise(w, h, seed + 22, 16) * 0.40 - 0.54) * 3.2,
+    v2 = np.abs(_periodic_noise(w, h, seed + 12, 20) - 0.5)
+    veins = np.clip(1.0 - (v1 * 0.68 + v2 * 0.42) * 18.0, 0, 1) ** 1.6
+    bruise = np.clip((_periodic_noise(w, h, seed + 17, 5) - 0.50) * 2.5, 0, 1)
+    ichor_streak = np.clip(
+        (_periodic_noise(w, h, seed + 21, 5) * 0.60 + _periodic_noise(w, h, seed + 22, 16) * 0.40 - 0.58) * 3.2,
         0, 1
     )
-    # Pale sickly drowned cadaverous skin with muted violet-brown bruising (NOT clown-red blotches!)
-    r = 0.50 + (n1 - 0.5) * 0.16 - bruise * 0.15 - veins * 0.20
-    g = 0.44 + (n1 - 0.5) * 0.15 - bruise * 0.19 - veins * 0.21
-    b = 0.39 + (n1 - 0.5) * 0.14 - bruise * 0.11 - veins * 0.15
-    # Glossy necrotic dark amber-brown tar clinging to skin folds
-    r = r * (1.0 - tar_streak * 0.72) + 0.15 * tar_streak * 0.72
-    g = g * (1.0 - tar_streak * 0.82) + 0.065 * tar_streak * 0.82
-    b = b * (1.0 - tar_streak * 0.90) + 0.020 * tar_streak * 0.90
+    # Starker pale cadaverous bone-ash skin so trapped ribs & faces read vividly against dark tar!
+    r = 0.62 + (n1 - 0.5) * 0.15 - bruise * 0.18 - veins * 0.24
+    g = 0.58 + (n1 - 0.5) * 0.14 - bruise * 0.20 - veins * 0.26
+    b = 0.52 + (n1 - 0.5) * 0.13 - bruise * 0.14 - veins * 0.22
+    # Dried-blood / black-tar smears clinging to folds
+    r = r * (1.0 - ichor_streak * 0.78) + 0.10 * ichor_streak * 0.78
+    g = g * (1.0 - ichor_streak * 0.88) + 0.025 * ichor_streak * 0.88
+    b = b * (1.0 - ichor_streak * 0.90) + 0.022 * ichor_streak * 0.90
     rgb = np.stack([r, g, b], -1)
-    return np.dstack([np.clip(rgb, 0.012, 1.0), np.ones((h, w))]).astype(np.float32)
+    return quantize_ps1(np.dstack([np.clip(rgb, 0.012, 1.0), np.ones((h, w))]).astype(np.float32), levels=16)
 
 
-def tex_tar_hernia(w=256, h=256, seed=9611):
-    """Thick glossy coagulated dark amber-black organic tar oozing from the concrete port."""
+def tex_tar_hernia(w=128, h=128, seed=9611):
+    """Dark coagulated dried-blood & black-tar ichor (matte-viscous PS1 dread, NO glossy chocolate syrup!)."""
     n1 = (
         _periodic_noise(w, h, seed, 5) * 0.46
         + _periodic_noise(w, h, seed + 1, 13) * 0.34
         + _periodic_noise(w, h, seed + 2, 32) * 0.20
     )
     swirl = _periodic_noise(w, h, seed + 7, 7) * 0.60 + _periodic_noise(w, h, seed + 8, 19) * 0.40
-    clot = np.clip((0.50 - _periodic_noise(w, h, seed + 14, 10)) * 2.6, 0, 1)
-    r = 0.18 + swirl * 0.16 + (n1 - 0.5) * 0.11 - clot * 0.10
-    g = 0.075 + swirl * 0.08 + (n1 - 0.5) * 0.06 - clot * 0.055
-    b = 0.025 + swirl * 0.03 + (n1 - 0.5) * 0.025 - clot * 0.020
+    clot = np.clip((0.52 - _periodic_noise(w, h, seed + 14, 9)) * 2.8, 0, 1)
+    # Near-black soot-tar marbled with dark coagulated dried arterial crimson-rust
+    r = 0.095 + swirl * 0.11 + (n1 - 0.5) * 0.06 - clot * 0.065
+    g = 0.024 + swirl * 0.028 + (n1 - 0.5) * 0.02 - clot * 0.016
+    b = 0.022 + swirl * 0.024 + (n1 - 0.5) * 0.018 - clot * 0.014
     rgb = np.stack([r, g, b], -1)
-    return np.dstack([np.clip(rgb, 0.008, 1.0), np.ones((h, w))]).astype(np.float32)
+    return quantize_ps1(np.dstack([np.clip(rgb, 0.008, 1.0), np.ones((h, w))]).astype(np.float32), levels=12)
 
 
 def build_wall_blob(col, mats):
@@ -147,13 +149,13 @@ def build_wall_blob(col, mats):
     def plug_tint(co, no):
         r = np.hypot(co[:, 0], co[:, 2])
         t = np.clip(co[:, 1] / 0.16, 0.0, 1.0)
-        core = np.array([0.20, 0.09, 0.04], dtype=np.float32)
-        lip = np.array([0.52, 0.28, 0.16], dtype=np.float32)
+        core = np.array([0.16, 0.05, 0.045], dtype=np.float32)
+        lip = np.array([0.42, 0.15, 0.13], dtype=np.float32)
         edge = np.clip(r / 0.36, 0.0, 1.0)[:, None]
-        return (core[None, :] * (1.0 - t[:, None]) + lip[None, :] * t[:, None]) * (1.0 - edge * 0.45)
+        return (core[None, :] * (1.0 - t[:, None]) + lip[None, :] * t[:, None]) * (1.0 - edge * 0.48)
 
-    fp.to_object("WallBlob_PortPlug", 950, tar_mat, col, loc=(0.0, 0.0, PORT_Z), uv_scale=2.2,
-                 tint=plug_tint, ao_strength=0.92, cavity_boost=0.52, dark_strength=0.96)
+    fp.to_object("WallBlob_PortPlug", 920, tar_mat, col, loc=(0.0, 0.0, PORT_Z), uv_scale=2.2,
+                 smooth=False, tint=plug_tint, ao_strength=0.96, cavity_boost=0.55, dark_strength=0.98)
 
     # -----------------------------------------------------------------------
     # 2. WallBlob_DripCurtain — Flat wall-hugging viscous tar trails streaming DOWN from port to floor!
@@ -199,12 +201,12 @@ def build_wall_blob(col, mats):
 
     def drip_tint(co, no):
         t = np.clip((co[:, 1] - 0.015) / 0.28, 0.0, 1.0)
-        low = np.array([0.18, 0.085, 0.038], dtype=np.float32)
-        high = np.array([0.52, 0.28, 0.14], dtype=np.float32)
+        low = np.array([0.16, 0.055, 0.050], dtype=np.float32)
+        high = np.array([0.44, 0.16, 0.14], dtype=np.float32)
         return low[None, :] * (1.0 - t[:, None]) + high[None, :] * t[:, None]
 
-    fd.to_object("WallBlob_DripCurtain", 1500, tar_mat, col, loc=(0.0, 0.0, PORT_Z), uv_scale=2.0,
-                 tint=drip_tint, ao_strength=0.92, cavity_boost=0.50, dark_strength=0.92)
+    fd.to_object("WallBlob_DripCurtain", 1400, tar_mat, col, loc=(0.0, 0.0, PORT_Z), uv_scale=2.0,
+                 smooth=False, tint=drip_tint, ao_strength=0.96, cavity_boost=0.52, dark_strength=0.95)
 
     # -----------------------------------------------------------------------
     # 3. WallBlob_Body — Organically Tapered, Hunched, Gravity-Sagging Amalgam Torso!
@@ -244,19 +246,20 @@ def build_wall_blob(col, mats):
         ), 0.022)
     fb.cut(fb.ellipsoid((0.0, 0.53, 0.12), (0.048, 0.042, 0.036)), 0.022)
 
-    # 5 pairs of crisp protruding arched human ribs wrapping around the gaunt chest!
+    # 5 pairs of stark protruding arched human ribs wrapping around the gaunt chest!
     for ri in range(5):
         rz = -0.20 + ri * 0.050
-        w_rib = 0.27 - ri * 0.008 if ri < 2 else 0.26
+        w_rib = 0.275 - ri * 0.008 if ri < 2 else 0.265
         for s in (-1, 1):
             fb.add(fb.chain(
-                [(0.01, 0.55 - abs(ri - 2) * 0.014, rz + 0.010),
-                 (s * (w_rib * 0.72), 0.49, rz),
-                 (s * w_rib, 0.35, rz - 0.018)],
-                [0.015, 0.018, 0.014], 0.014
-            ), 0.022)
-    # Subtle starved concave hollow below sternum (gentle anatomical dip, NO dark black hole!)
-    fb.cut(fb.ellipsoid((0.0, 0.59, -0.26), (0.095, 0.052, 0.058)), 0.040)
+                [(0.01, 0.565 - abs(ri - 2) * 0.014, rz + 0.010),
+                 (s * (w_rib * 0.72), 0.505, rz),
+                 (s * w_rib, 0.36, rz - 0.018)],
+                [0.018, 0.022, 0.016], 0.014
+            ), 0.018)
+    # Starved sunken hollow below sternum + deep intercostal rib shadow
+    fb.cut(fb.ellipsoid((0.0, 0.60, -0.26), (0.098, 0.058, 0.062)), 0.035)
+    fb.mark_dark(fb.ellipsoid((0.0, 0.55, -0.26), (0.082, 0.048, 0.050)))
 
     # Knotted crooked secondary spine ridge bulging up the left shoulder flank
     for vi in range(5):
@@ -266,11 +269,11 @@ def build_wall_blob(col, mats):
 
     # THREE UNMISTAKABLE, DEEPLY CARVED AGONIZED HUMAN FACES pressed out through the taut skin!
     # Face 1: Weeping agonized face emerging from left upper chest/shoulder
-    fb.press_face((-0.21, 0.49, 0.02), (-0.36, 0.90, 0.12), 0.21, scream=0.95, roll=0.42, relief=1.22)
+    fb.press_face((-0.21, 0.49, 0.02), (-0.36, 0.90, 0.12), 0.22, scream=1.0, roll=0.42, relief=1.34)
     # Face 2: Upside-down gasping drowned face in lower right sagging belly sac
-    fb.press_face((0.15, 0.50, -0.36), (0.28, 0.93, -0.16), 0.20, scream=1.0, roll=2.84, relief=1.20)
+    fb.press_face((0.15, 0.50, -0.36), (0.28, 0.93, -0.16), 0.21, scream=1.05, roll=2.84, relief=1.32)
     # Face 3: Smaller gaunt contorted face pressed near upper right shoulder
-    fb.press_face((0.23, 0.44, 0.08), (0.46, 0.86, 0.16), 0.17, scream=0.85, roll=-0.36, relief=1.06)
+    fb.press_face((0.23, 0.44, 0.08), (0.46, 0.86, 0.16), 0.18, scream=0.92, roll=-0.36, relief=1.18)
 
     # TWO DESPERATE TRAPPED HANDS tenting the taut wet membrane from INSIDE!
     fb.press_hand((-0.09, 0.56, -0.32), (-0.18, 0.96, -0.16), 0.19, roll=-0.30, splay=1.18)
@@ -281,16 +284,16 @@ def build_wall_blob(col, mats):
     fb.noise(0.0080, 20.0, seed=602)
 
     def body_tint(co, no):
-        # Wall root darkens smoothly into glossy dark amber-tar; protruding chest/faces read bruised drowned tallow!
-        front = np.clip((co[:, 1] - 0.08) / 0.42, 0.0, 1.0) ** 0.72
-        tar = np.array([0.24, 0.12, 0.07], dtype=np.float32)
-        pale = np.array([0.92, 0.82, 0.75], dtype=np.float32)
-        sag = np.clip((-co[:, 2] - 0.20) / 0.36, 0.0, 1.0)[:, None]
+        # Wall root darkens into coagulated black-crimson tar; protruding ribs & trapped faces read stark gaunt pale!
+        front = np.clip((co[:, 1] - 0.10) / 0.36, 0.0, 1.0) ** 0.65
+        tar = np.array([0.14, 0.055, 0.052], dtype=np.float32)
+        pale = np.array([0.98, 0.94, 0.89], dtype=np.float32)
+        sag = np.clip((-co[:, 2] - 0.22) / 0.36, 0.0, 1.0)[:, None]
         col_out = tar[None, :] * (1.0 - front[:, None]) + pale[None, :] * front[:, None]
-        return col_out * (1.0 - sag * 0.22)
+        return col_out * (1.0 - sag * 0.20)
 
-    fb.to_object("WallBlob_Body", 3800, flesh_mat, col, loc=(0.0, 0.0, PORT_Z), uv_scale=2.0,
-                 tint=body_tint, ao_strength=0.95, cavity_boost=0.58, dark_strength=0.98)
+    fb.to_object("WallBlob_Body", 3400, flesh_mat, col, loc=(0.0, 0.0, PORT_Z), uv_scale=2.0,
+                 smooth=False, tint=body_tint, ao_strength=1.02, cavity_boost=0.64, dark_strength=0.99)
 
     # -----------------------------------------------------------------------
     # 4. WallBlob_HeadMain — Long Sinewy Neck & Haunting Gaunt Weeping Skull
@@ -325,9 +328,9 @@ def build_wall_blob(col, mats):
                         [0.015, 0.011, 0.006], 0.010), 0.012)
     fh.noise(0.0036, 32.0, seed=603)
 
-    head_tint = lambda co, no: np.tile([0.94, 0.84, 0.77], (len(co), 1)) * (0.60 + 0.40 * np.clip((co[:, 1] + 0.04) / 0.30, 0, 1))[:, None]
-    fh.to_object("WallBlob_HeadMain", 1480, flesh_mat, col, loc=(0.01, 0.38, PORT_Z + 0.06), uv_scale=2.5,
-                 tint=head_tint, ao_strength=0.96, cavity_boost=0.60, dark_strength=0.99)
+    head_tint = lambda co, no: np.tile([0.98, 0.93, 0.88], (len(co), 1)) * (0.58 + 0.42 * np.clip((co[:, 1] + 0.04) / 0.28, 0, 1))[:, None]
+    fh.to_object("WallBlob_HeadMain", 1320, flesh_mat, col, loc=(0.01, 0.38, PORT_Z + 0.06), uv_scale=2.5,
+                 smooth=False, tint=head_tint, ao_strength=1.02, cavity_boost=0.64, dark_strength=0.99)
 
     # -----------------------------------------------------------------------
     # 5. WallBlob_ArmL & WallBlob_ArmR — Emaciated Articulated Arms for Shielding Its Face!
@@ -356,9 +359,9 @@ def build_wall_blob(col, mats):
             p1 = (wr[0] + ox, wr[1] + 0.052 + oy, wr[2] - 0.020 + oz)
             fa.add(fa.chain([p0, pm, p1], [0.0115, 0.009, 0.0055], 0.0055), 0.009)
         fa.noise(0.0036, 26.0, seed=610 + (0 if s < 0 else 1))
-        arm_tint = lambda co, no: np.tile([0.90, 0.80, 0.73], (len(co), 1)) * (0.44 + 0.56 * np.clip(co[:, 1] / 0.52, 0, 1))[:, None]
-        fa.to_object(f"WallBlob_Arm{tag}", 920, flesh_mat, col, loc=sh_loc, uv_scale=2.4,
-                     tint=arm_tint, ao_strength=0.94, cavity_boost=0.50)
+        arm_tint = lambda co, no: np.tile([0.95, 0.90, 0.85], (len(co), 1)) * (0.44 + 0.56 * np.clip(co[:, 1] / 0.52, 0, 1))[:, None]
+        fa.to_object(f"WallBlob_Arm{tag}", 840, flesh_mat, col, loc=sh_loc, uv_scale=2.4,
+                     smooth=False, tint=arm_tint, ao_strength=0.98, cavity_boost=0.55)
 
     # -----------------------------------------------------------------------
     # 6. WallBlob_ArmExtra — Stunted Fused Third Forearm clutching weakly at its lower flank
@@ -369,9 +372,9 @@ def build_wall_blob(col, mats):
     for ox, oy, oz in [(-0.026, 0.075, -0.01), (0.0, 0.095, -0.02), (0.025, 0.085, -0.02), (0.044, 0.062, -0.015)]:
         fe.add(fe.capsule((0.11, 0.28, -0.17), (0.11 + ox, 0.28 + oy, -0.17 + oz), 0.0072, 0.0040), 0.0065)
     fe.noise(0.0032, 28.0, seed=615)
-    ex_tint = lambda co, no: np.tile([0.86, 0.76, 0.69], (len(co), 1))
-    fe.to_object("WallBlob_ArmExtra", 440, flesh_mat, col, loc=(-0.18, 0.39, PORT_Z - 0.34), uv_scale=2.5,
-                 tint=ex_tint, ao_strength=0.92, cavity_boost=0.46)
+    ex_tint = lambda co, no: np.tile([0.92, 0.87, 0.82], (len(co), 1))
+    fe.to_object("WallBlob_ArmExtra", 400, flesh_mat, col, loc=(-0.18, 0.39, PORT_Z - 0.34), uv_scale=2.5,
+                 smooth=False, tint=ex_tint, ao_strength=0.96, cavity_boost=0.50)
 
 
 def main():
@@ -380,8 +383,8 @@ def main():
     reset_scene()
 
     mats = {
-        "amalgam_flesh": make_ps1_material("WB_AmalgamFlesh", tex_amalgam_flesh(), roughness=0.44, metallic=0.02, use_vcol=True),
-        "tar_hernia": make_ps1_material("WB_TarHernia", tex_tar_hernia(), roughness=0.14, metallic=0.06, use_vcol=True),
+        "amalgam_flesh": make_ps1_material("WB_AmalgamFlesh", tex_amalgam_flesh(), roughness=0.82, metallic=0.0, use_vcol=True),
+        "tar_hernia": make_ps1_material("WB_TarHernia", tex_tar_hernia(), roughness=0.68, metallic=0.02, use_vcol=True),
     }
 
     col = make_collection("GreenWallBlob")

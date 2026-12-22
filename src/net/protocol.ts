@@ -1,4 +1,10 @@
 import { DiscColor } from '../content/intake';
+import type { YellowWorldSnapshot } from '../game/yellowTestWorld';
+import type { GreenUncleanSyncState } from '../game/greenTestWorld';
+import type { VioletClimaxSyncState } from '../game/violetTestWorld';
+import type { RedMonsterSync } from '../game/redTestWorld';
+
+export type { YellowWorldSnapshot, GreenUncleanSyncState, VioletClimaxSyncState, RedMonsterSync };
 
 export type GameArea = 'hub' | 'blue' | 'green' | 'violet' | 'yellow' | 'red';
 
@@ -130,6 +136,7 @@ export type GreenActionType =
   | 'open_children_door'
   | 'wipe_window'
   | 'groaning_vibration'
+  | 'pistol_shot_unclean'
   | 'player_killed'
   | 'player_extracted';
 
@@ -278,8 +285,9 @@ export type NetMessage =
       blueState?: BlueWorldSnapshot;
       greenState?: GreenWorldSnapshot;
       violetState?: VioletWorldSnapshot;
+      yellowState?: YellowWorldSnapshot;
       redState?: RedWorldSnapshot;
-      /** Everything that has happened in Yellow so far, in order. Red uses `redState`. */
+      /** Everything that has happened in Yellow so far, in order. Red/Yellow also use snapshots. */
       levelActions?: string[];
     }
   | { type: 'lobby_state'; lobby: LobbySnapshot }
@@ -302,10 +310,16 @@ export type NetMessage =
   | { type: 'green_snapshot'; state: GreenWorldSnapshot }
   | { type: 'violet_action'; payload: VioletActionPayload }
   | { type: 'violet_snapshot'; state: VioletWorldSnapshot }
+  | { type: 'yellow_snapshot'; state: YellowWorldSnapshot }
   | { type: 'red_snapshot'; state: RedWorldSnapshot }
+  | { type: 'green_monster_sync'; state: GreenUncleanSyncState }
+  | { type: 'violet_climax_sync'; state: VioletClimaxSyncState }
+  | { type: 'red_monster_sync'; state: RedMonsterSync }
   | { type: 'giant_event'; event: GiantSyncEvent }
   | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number }
   | { type: 'director_haunt_req'; peerId: string; kind?: DirectorHauntKind }
-  | { type: 'director_haunt'; targetId: string; kind?: DirectorHauntKind };
+  | { type: 'director_haunt'; targetId: string; kind?: DirectorHauntKind }
+  | { type: 'camera_flash'; peerId: string; pos: [number, number, number] }
+  | { type: 'remote_shot'; peerId: string; pos: [number, number, number] };
 
 export type DirectorHauntKind = 'behind' | 'order' | 'silence';

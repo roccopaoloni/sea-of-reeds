@@ -103,7 +103,7 @@ def tex_r2_cadaver_arm(w=256, h=256, seed=9751):
 def build_sludge_horror():
     reset_scene()
     col = make_collection("BlueSludgeHorror")
-    sludge_mat = make_ps1_material("BS_Sludge", tex_sludge_melted(), roughness=0.14, metallic=0.08, use_vcol=True)
+    sludge_mat = make_ps1_material("BS_Sludge", tex_sludge_melted(), roughness=0.72, metallic=0.02, use_vcol=True)
 
     # -----------------------------------------------------------------------
     # 1. Sludge_BackMass — Back wall cascade (Blender wall = X=0, protrudes +X, Z=0..2.9, Y=-1.6..1.6)
@@ -164,7 +164,7 @@ def build_sludge_horror():
         return deep[None, :] * (1.0 - out[:, None]) + pale[None, :] * out[:, None]
 
     fw.to_object("Sludge_BackMass", 3500, sludge_mat, col, loc=(0.0, 0.0, 0.0), uv_scale=1.2,
-                 tint=wall_tint, ao_strength=0.94, cavity_boost=0.56, dark_strength=0.98)
+                 tint=wall_tint, ao_strength=0.94, cavity_boost=0.56, dark_strength=0.98, smooth=False)
 
     # -----------------------------------------------------------------------
     # 2. Sludge_FloorMound — Bloated floor sludge swell with upturned drowned face & reaching hand!
@@ -187,7 +187,7 @@ def build_sludge_horror():
         return deep[None, :] * (1.0 - up[:, None]) + pale[None, :] * up[:, None]
 
     ff.to_object("Sludge_FloorMound", 1850, sludge_mat, col, loc=(0.0, 0.0, 0.0), uv_scale=1.6,
-                 tint=floor_tint, ao_strength=0.94, cavity_boost=0.56, dark_strength=0.98)
+                 tint=floor_tint, ao_strength=0.94, cavity_boost=0.56, dark_strength=0.98, smooth=False)
 
     out_assets = os.path.join(ASSETS_DIR, "blue_sludge_horror.glb")
     out_public = os.path.join(PUBLIC_MODELS_DIR, "blue_sludge_horror.glb")
@@ -199,7 +199,7 @@ def build_sludge_horror():
 def build_r2_arm():
     reset_scene()
     col = make_collection("BlueR2Arm")
-    skin_mat = make_ps1_material("R2_CadaverSkin", tex_r2_cadaver_arm(), roughness=0.38, metallic=0.03, use_vcol=True)
+    skin_mat = make_ps1_material("R2_CadaverSkin", tex_r2_cadaver_arm(), roughness=0.78, metallic=0.02, use_vcol=True)
 
     # -----------------------------------------------------------------------
     # R2_Arm — High-detail emaciated reaching human forearm & 5-fingered gnarled clawing hand!
@@ -252,7 +252,7 @@ def build_r2_arm():
         return c * (1.0 - sleeve * 0.85) + cloth[None, :] * (sleeve * 0.85)
 
     fa.to_object("R2_Arm", 2200, skin_mat, col, loc=(0.0, 0.0, 0.0), uv_scale=3.2,
-                 tint=arm_tint, ao_strength=0.95, cavity_boost=0.55, dark_strength=0.92)
+                 tint=arm_tint, ao_strength=0.95, cavity_boost=0.55, dark_strength=0.92, smooth=False)
 
     out_assets = os.path.join(ASSETS_DIR, "blue_r2_arm.glb")
     out_public = os.path.join(PUBLIC_MODELS_DIR, "blue_r2_arm.glb")

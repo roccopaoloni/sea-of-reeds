@@ -155,14 +155,20 @@ export class ReedField {
             wp.y = mix(wp.y, root.y + 0.05 + h * (0.05 + vRand * 0.09), f);
           }
           wp.xz += off;
-          vWorld = wp.xyz;
-          vec4 mv = viewMatrix * wp;
-          vDist = -mv.z;
+          vec4 mvRoot = viewMatrix * root;
+          float rootDist = -mvRoot.z;
           // Early vertex-level frustum/fog culling: collapse out-of-range reeds so zero fragments run!
-          if (vDist > 74.0 || vDist < -2.5) {
+          if (rootDist > 74.0 || rootDist < -2.5) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
           }
+          // Smoothly taper blade height over outer 10m (64m..74m) before cull radius to eliminate hard pop-in ring!
+          float distFade = 1.0 - smoothstep(64.0, 74.0, rootDist);
+          wp.y = mix(root.y, wp.y, distFade);
+          wp.xz = mix(root.xz, wp.xz, 0.35 + 0.65 * distFade);
+          vWorld = wp.xyz;
+          vec4 mv = viewMatrix * wp;
+          vDist = -mv.z;
           gl_Position = projectionMatrix * mv;
           ${PS1_SNAP_GLSL}
         }
@@ -181,7 +187,9 @@ export class ReedField {
         varying float vRand;
         void main() {
           vec4 tx = texture2D(uMap, vUv);
-          if (tx.a < 0.5) discard;
+          float outerFade = smoothstep(64.0, 74.0, vDist);
+          float dither = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
+          if (tx.a < 0.5 || dither < outerFade) discard;
           vec3 albedo = pow(tx.rgb, vec3(2.2)) * (0.72 + vRand * 0.5);
           vec3 col = albedo * uTint * (0.10 + 0.90 * vUv.y * vUv.y);
           vec3 tl = vWorld - uLampPos;

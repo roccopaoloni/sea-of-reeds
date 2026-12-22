@@ -55,6 +55,14 @@ export interface PlayerBody {
   crouch: number;
 }
 
+export interface ExtraPlayerTarget {
+  id: string;
+  pos: THREE.Vector3;
+  speed: number;
+  crouch: number;
+  lanternOn: boolean;
+}
+
 /** What a level may ask of the game around it. */
 export interface LevelHost {
   readonly audio: AudioEngine;
@@ -71,6 +79,10 @@ export interface LevelHost {
   readonly online?: boolean;
   readonly myId?: string;
   readonly playerCount?: number;
+  /** Live captured Polaroids from the current session (latest print URL + anomalous flag). */
+  photos?: () => Array<{ url: string; figure: boolean }>;
+  /** Other living squad members in the same area (for co-op monster targeting on Host). */
+  extraPlayers?: () => ExtraPlayerTarget[];
   isDown(code: string): boolean;
   glitch(n: number): void;
   flash(n: number): void;

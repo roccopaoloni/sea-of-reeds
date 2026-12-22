@@ -124,136 +124,244 @@ def tex_dark_viscera(w=64, h=64, seed=9322):
     return quantize_ps1(rgba, levels=12)
 
 
+def tex_watcher_cloth(w=64, h=64, seed=9333):
+    """Ragged weathered 1950s ash-charcoal photographic cloth with damp vertical grime & grain."""
+    n1 = (
+        _periodic_noise(w, h, seed, 4) * 0.45
+        + _periodic_noise(w, h, seed + 1, 10) * 0.33
+        + _periodic_noise(w, h, seed + 2, 22) * 0.14
+        + _hash_noise(w, h, seed + 3, 1) * 0.08
+    )
+    crease = np.sin(np.linspace(0, 14 * math.pi, w))[None, :] * 0.035
+    damp = np.clip((_periodic_noise(w, h, seed + 13, 5) - 0.50) * 2.5, 0, 1)
+    tone = 0.64 + (n1 - 0.5) * 0.24 + crease - damp * 0.22
+    rgb = np.stack([tone * 0.98, tone * 0.97, tone * 0.99], -1)
+    rgba = np.dstack([np.clip(rgb, 0.04, 1.0), np.ones((h, w))]).astype(np.float32)
+    return quantize_ps1(rgba, levels=14)
+
+
+def tex_throat_tissue(w=64, h=64, seed=9344):
+    """Dark wet arterial crimson & pallid bruised ribbed muscle tissue with deep cavity grit."""
+    n = (
+        _periodic_noise(w, h, seed, 4) * 0.45
+        + _periodic_noise(w, h, seed + 1, 11) * 0.35
+        + _hash_noise(w, h, seed + 2, 1) * 0.20
+    )
+    fibers = np.sin(np.linspace(0, 18 * math.pi, h))[:, None] * 0.045
+    vein = np.clip(1.0 - np.abs(_periodic_noise(w, h, seed + 9, 8) - 0.5) * 16.0, 0, 1) ** 1.5
+    pallid = np.clip((n - 0.56) * 2.8, 0, 1)
+    r = 0.28 + (n - 0.5) * 0.18 + fibers + pallid * 0.16 - vein * 0.16
+    g = 0.075 + (n - 0.5) * 0.07 + fibers * 0.35 + pallid * 0.13 - vein * 0.06
+    b = 0.068 + (n - 0.5) * 0.06 + fibers * 0.30 + pallid * 0.11 - vein * 0.05
+    rgba = np.dstack([np.clip(np.stack([r, g, b], -1), 0.012, 1.0), np.ones((h, w))]).astype(np.float32)
+    return quantize_ps1(rgba, levels=14)
+
+
 # ---------------------------------------------------------------------------
-# Watchers: people from an old photograph, in a different film stock to everything around them
+# Watchers: gaunt analog-horror apparitions from an overexposed 1950s negative
 # ---------------------------------------------------------------------------
 
-PALE = 0.74
+PALE = 0.66
 
 
 def _wiped_head(f, c, r, hat=None, hair=None):
-    """An ordinary head with the face smoothed off. The sockets are still there, faintly."""
+    """Gaunt elongated head with deep shadowed erased-face hollow where eyes & mouth were wiped away."""
     x, y, z = c
-    f.add(f.ellipsoid((x, y, z), (r * 0.80, r * 0.93, r * 1.22)))
-    f.add(f.ellipsoid((x, y + r * 0.18, z - r * 0.55), (r * 0.58, r * 0.62, r * 0.66)), r * 0.35)
+    # Narrower, gaunt elongated cranium & sunken jaw (never a smooth balloon!)
+    f.add(f.ellipsoid((x, y, z), (r * 0.74, r * 0.90, r * 1.24)))
+    f.add(f.ellipsoid((x, y + r * 0.16, z - r * 0.60), (r * 0.50, r * 0.56, r * 0.68)), r * 0.32)
+    # Sharp gaunt brow shelf & cheekbones framing the wiped facial hollow
+    f.add(f.ellipsoid((x, y + r * 0.72, z + r * 0.38), (r * 0.58, r * 0.22, r * 0.18)), r * 0.16)
     for s in (-1, 1):
-        f.cut(f.ellipsoid((x + s * r * 0.34, y + r * 0.98, z + r * 0.10), (r * 0.25, r * 0.22, r * 0.20)), r * 0.28)
-        f.add(f.ellipsoid((x + s * r * 0.80, y - r * 0.05, z - r * 0.05), (r * 0.10, r * 0.17, r * 0.26)), r * 0.06)
-    f.cut(f.ellipsoid((x, y + r * 0.98, z - r * 0.64), (r * 0.30, r * 0.16, r * 0.09)), r * 0.20)
+        # Sunken temples & gaunt cheeks
+        f.cut(f.ellipsoid((x + s * r * 0.78, y + r * 0.18, z + r * 0.16), (r * 0.24, r * 0.42, r * 0.48)), r * 0.16)
+        f.cut(f.ellipsoid((x + s * r * 0.54, y + r * 0.68, z - r * 0.42), (r * 0.24, r * 0.28, r * 0.38)), r * 0.16)
+        # Deep erased orbital shadow hollow
+        eye = f.ellipsoid((x + s * r * 0.30, y + r * 0.88, z + r * 0.10), (r * 0.26, r * 0.36, r * 0.22))
+        f.cut(eye, r * 0.14)
+        f.mark_dark(f.ellipsoid((x + s * r * 0.30, y + r * 0.74, z + r * 0.10), (r * 0.32, r * 0.40, r * 0.28)))
+        # Subtle flattened ears
+        f.add(f.ellipsoid((x + s * r * 0.73, y - r * 0.08, z - r * 0.05), (r * 0.08, r * 0.14, r * 0.24)), r * 0.05)
+    # Continuous wiped-face hollow concavity across the mid-face & erased mouth smear
+    f.cut(f.ellipsoid((x, y + r * 0.90, z - r * 0.12), (r * 0.42, r * 0.28, r * 0.38)), r * 0.18)
+    f.cut(f.ellipsoid((x, y + r * 0.88, z - r * 0.62), (r * 0.32, r * 0.28, r * 0.16)), r * 0.12)
+    f.mark_dark(f.ellipsoid((x, y + r * 0.72, z - r * 0.62), (r * 0.38, r * 0.34, r * 0.22)))
+
     if hair == 'bob':
-        f.add(f.ellipsoid((x, y - r * 0.22, z + r * 0.20), (r * 1.02, r * 1.02, r * 1.18)), r * 0.05)
-        f.cut(f.ellipsoid((x, y + r * 1.05, z - r * 0.18), (r * 0.74, r * 0.78, r * 1.05)), r * 0.06)
-        f.add(f.ellipsoid((x, y + r * 0.22, z - r * 0.10), (r * 0.70, r * 0.70, r * 1.06)), r * 0.04)
+        f.add(f.ellipsoid((x, y - r * 0.20, z + r * 0.18), (r * 0.94, r * 0.98, r * 1.14)), r * 0.05)
+        f.cut(f.ellipsoid((x, y + r * 0.98, z - r * 0.16), (r * 0.68, r * 0.74, r * 1.02)), r * 0.06)
+        # Clinging matted hair strands along jaw sides
+        for s in (-1, 1):
+            f.add(f.capsule((x + s * r * 0.72, y + r * 0.12, z + r * 0.42),
+                            (x + s * r * 0.68, y + r * 0.26, z - r * 0.92), r * 0.16, r * 0.10), r * 0.08)
     if hat == 'fedora':
-        f.add(f.ellipsoid((x, y - r * 0.05, z + r * 0.70), (r * 1.62, r * 1.80, r * 0.13), rot_x=0.10))
-        f.add(f.ellipsoid((x, y - r * 0.10, z + r * 1.06), (r * 0.92, r * 1.06, r * 0.66)), r * 0.10)
-        f.cut(f.ellipsoid((x, y - r * 0.05, z + r * 1.78), (r * 0.26, r * 0.95, r * 0.30)), r * 0.18)
+        # Battered crooked 1950s wool fedora pulled low over erased brow
+        f.add(f.ellipsoid((x, y - r * 0.02, z + r * 0.66), (r * 1.56, r * 1.72, r * 0.11), rot_x=0.14, rot_y=-0.08))
+        f.add(f.ellipsoid((x, y - r * 0.08, z + r * 1.04), (r * 0.86, r * 1.02, r * 0.64), rot_y=-0.06), r * 0.09)
+        f.cut(f.ellipsoid((x, y - r * 0.04, z + r * 1.72), (r * 0.24, r * 0.92, r * 0.32)), r * 0.14)
     elif hat == 'sunday':
-        f.add(f.ellipsoid((x, y - r * 0.10, z + r * 0.74), (r * 2.05, r * 1.95, r * 0.13), rot_x=0.16, rot_y=0.10))
-        f.add(f.ellipsoid((x, y - r * 0.12, z + r * 0.98), (r * 0.90, r * 0.94, r * 0.46)), r * 0.10)
+        # Drooping weathered brimmed mourning hat tilted askew
+        f.add(f.ellipsoid((x, y - r * 0.08, z + r * 0.72), (r * 1.88, r * 1.80, r * 0.10), rot_x=0.20, rot_y=0.14))
+        f.add(f.ellipsoid((x, y - r * 0.10, z + r * 0.96), (r * 0.84, r * 0.90, r * 0.44), rot_y=0.08), r * 0.09)
 
 
 def build_watcher(col, mat, kind):
-    """kind: man | woman | child. Feet at z = 0, facing +Y."""
-    neck_z = {'man': 1.60, 'woman': 1.50, 'child': 0.92}[kind]
-    sh_w = {'man': 0.205, 'woman': 0.165, 'child': 0.125}[kind]
-    sh_z = neck_z - (0.11 if kind != 'child' else 0.075)
+    """kind: man | woman | child. Feet at z = 0, facing +Y. Matte faceted PS1 analog horror."""
+    neck_z = {'man': 1.62, 'woman': 1.50, 'child': 0.94}[kind]
+    sh_w = {'man': 0.195, 'woman': 0.155, 'child': 0.118}[kind]
+    sh_z = neck_z - (0.115 if kind != 'child' else 0.075)
+    # Subtle eerie shoulder hunch & scoliotic asymmetry (never rigid plastic symmetry!)
+    sh_drop = {'man': 0.022, 'woman': -0.018, 'child': 0.014}[kind]
 
-    f = Field((-0.48, -0.40, -0.03), (0.48, 0.40, neck_z + 0.12), 0.0135)
+    f = Field((-0.46, -0.38, -0.03), (0.46, 0.38, neck_z + 0.14), 0.013)
     if kind == 'man':
-        # Long overcoat, hem a little too low, shoes just visible
-        f.add(f.chain([(0, 0, 1.40), (0, 0.0, 1.10), (0, -0.01, 0.70), (0, -0.02, 0.24)], [0.135, 0.145, 0.165, 0.205], 0.05))
-        f.add(f.capsule((-sh_w, 0, sh_z), (sh_w, 0, sh_z), 0.085), 0.09)
-        f.d = np.maximum(f.d, 0.20 - f.Z)
-        f.cut(f.box((0, 0.22, 0.45), (0.012, 0.12, 0.40)), 0.03)
+        # Gaunt stooped long charcoal wool overcoat with frayed split lower hem & dark damp grime
+        f.add(f.chain(
+            [(0.0, 0.03, 1.44), (0.01, 0.01, 1.12), (0.0, -0.01, 0.70), (0.0, -0.02, 0.22)],
+            [0.125, 0.132, 0.158, 0.205], 0.05
+        ))
+        f.add(f.capsule((-sh_w, 0.02, sh_z + sh_drop), (sh_w, 0.04, sh_z - sh_drop), 0.076, 0.070), 0.08)
+        # Raised hunched coat collar & lapels
         for s in (-1, 1):
-            f.add(f.capsule((s * 0.085, 0.0, 0.30), (s * 0.085, -0.01, 0.07), 0.062, 0.05))
-            f.add(f.ellipsoid((s * 0.095, 0.06, 0.045), (0.055, 0.135, 0.048)), 0.02)
-        f.add(f.capsule((0, 0, sh_z), (0, 0.02, neck_z + 0.08), 0.058, 0.05), 0.04)
-    elif kind == 'woman':
-        f.add(f.chain([(0, 0, 1.34), (0, 0, 1.08), (0, 0, 0.86), (0, 0, 0.46)], [0.115, 0.088, 0.16, 0.285], 0.05))
-        f.add(f.capsule((-sh_w, 0, sh_z), (sh_w, 0, sh_z), 0.066), 0.08)
-        f.add(f.ellipsoid((0, 0.06, 1.24), (0.125, 0.075, 0.085)), 0.06)
+            f.add(f.capsule((s * 0.075, 0.0, 1.60), (s * 0.055, 0.13, 1.24), 0.024, 0.018), 0.025)
+        # Vertical weathered coat folds & jagged frayed lower hem
         ang = np.arctan2(f.Y, f.X)
-        f.d = f.d + np.clip((1.0 - f.Z) * 0.022, 0, 0.016) * np.cos(ang * 11)
-        f.d = np.maximum(f.d, 0.43 - f.Z)
+        f.d = f.d + np.clip((1.1 - f.Z) * 0.018, 0, 0.015) * np.cos(ang * 7.0 + 0.4)
+        f.d = np.maximum(f.d, (0.20 + 0.028 * np.sin(ang * 5.0)) - f.Z)
+        f.cut(f.box((0, 0.22, 0.46), (0.018, 0.14, 0.42)), 0.025)
+        f.mark_dark(f.ellipsoid((0, 0.0, 0.24), (0.15, 0.15, 0.18)))
         for s in (-1, 1):
-            f.add(f.capsule((s * 0.065, 0, 0.50), (s * 0.06, 0, 0.08), 0.048, 0.030))
-            f.add(f.ellipsoid((s * 0.062, 0.05, 0.035), (0.036, 0.105, 0.035)), 0.02)
-        f.add(f.capsule((0, 0, sh_z), (0, 0.02, neck_z + 0.08), 0.046, 0.040), 0.04)
+            f.add(f.capsule((s * 0.082, 0.0, 0.32), (s * 0.082, -0.01, 0.06), 0.050, 0.038))
+            f.add(f.ellipsoid((s * 0.088, 0.06, 0.040), (0.048, 0.132, 0.042)), 0.018)
+        f.add(f.capsule((0, 0.02, sh_z), (0, 0.05, neck_z + 0.08), 0.048, 0.042), 0.035)
+    elif kind == 'woman':
+        # Gaunt stooped 1950s mourning dress with tattered pleated skirt & slender hunched shoulders
+        f.add(f.chain(
+            [(0.0, 0.025, 1.36), (0.0, 0.01, 1.08), (0.0, 0.0, 0.84), (0.0, -0.01, 0.40)],
+            [0.102, 0.082, 0.155, 0.275], 0.05
+        ))
+        f.add(f.capsule((-sh_w, 0.01, sh_z + sh_drop), (sh_w, 0.03, sh_z - sh_drop), 0.058, 0.054), 0.07)
+        f.add(f.ellipsoid((0, 0.055, 1.24), (0.112, 0.068, 0.080)), 0.055)
+        ang = np.arctan2(f.Y, f.X)
+        f.d = f.d + np.clip((1.05 - f.Z) * 0.024, 0, 0.018) * np.cos(ang * 11.0 + 0.3)
+        f.d = np.maximum(f.d, (0.39 + 0.030 * np.sin(ang * 6.0 + 0.8)) - f.Z)
+        f.mark_dark(f.ellipsoid((0, 0.0, 0.42), (0.18, 0.18, 0.18)))
+        for s in (-1, 1):
+            f.add(f.capsule((s * 0.060, 0, 0.48), (s * 0.058, 0, 0.06), 0.040, 0.026))
+            f.add(f.ellipsoid((s * 0.060, 0.05, 0.032), (0.034, 0.102, 0.032)), 0.016)
+        f.add(f.capsule((0, 0.02, sh_z), (0, 0.045, neck_z + 0.08), 0.040, 0.034), 0.035)
     else:
-        f.add(f.chain([(0, 0, 0.80), (0, 0, 0.62), (0, 0, 0.44)], [0.088, 0.092, 0.135], 0.04))
-        f.add(f.capsule((-sh_w, 0, sh_z), (sh_w, 0, sh_z), 0.052), 0.06)
-        f.d = np.maximum(f.d, 0.38 - f.Z)
+        # Gaunt uncanny child in weathered ash-stained coat/pinafore (realistic narrow proportions!)
+        f.add(f.chain(
+            [(0.0, 0.02, 0.82), (0.0, 0.01, 0.62), (0.0, 0.0, 0.38)],
+            [0.080, 0.086, 0.132], 0.04
+        ))
+        f.add(f.capsule((-sh_w, 0.01, sh_z + sh_drop), (sh_w, 0.025, sh_z - sh_drop), 0.044, 0.042), 0.055)
+        ang = np.arctan2(f.Y, f.X)
+        f.d = f.d + np.clip((0.75 - f.Z) * 0.016, 0, 0.012) * np.cos(ang * 7.0)
+        f.d = np.maximum(f.d, (0.35 + 0.022 * np.sin(ang * 5.0)) - f.Z)
+        f.mark_dark(f.ellipsoid((0, 0.0, 0.37), (0.10, 0.10, 0.12)))
         for s in (-1, 1):
-            f.add(f.capsule((s * 0.052, 0, 0.44), (s * 0.055, 0, 0.06), 0.040, 0.030))
-            f.add(f.ellipsoid((s * 0.057, 0.035, 0.032), (0.036, 0.078, 0.034)), 0.015)
-        f.add(f.capsule((0, 0, sh_z), (0, 0.01, neck_z + 0.07), 0.034, 0.030), 0.03)
-    f.noise(0.004, 34, seed=5)
+            f.add(f.capsule((s * 0.048, 0, 0.42), (s * 0.050, 0, 0.055), 0.032, 0.024))
+            f.add(f.ellipsoid((s * 0.052, 0.035, 0.028), (0.030, 0.074, 0.028)), 0.014)
+        f.add(f.capsule((0, 0.015, sh_z), (0, 0.035, neck_z + 0.07), 0.030, 0.026), 0.025)
+    f.noise(0.0065, 28, seed=5)
 
     def body_tint(p, n):
-        g = np.full(len(p), 0.15 if kind == 'man' else 0.36 if kind == 'woman' else 0.50)
+        # Matte weathered charcoal-ash palette with damp dark hem grime & subtle fabric aging
+        base_g = 0.19 if kind == 'man' else 0.28 if kind == 'woman' else 0.34
+        g = np.full(len(p), base_g, dtype=np.float32)
+        hem_z = 0.22 if kind == 'man' else (0.41 if kind == 'woman' else 0.37)
+        # Damp dark grime soaking up from the frayed coat/dress hem
+        hem_damp = np.clip(1.0 - np.abs(p[:, 2] - hem_z) / 0.24, 0.0, 1.0) * 0.48
+        g *= (1.0 - hem_damp)
         if kind == 'man':
-            g = np.where((np.abs(p[:, 0]) < 0.034) & (p[:, 1] > 0.05) & (p[:, 2] > 1.22), 0.58, g)
-            g = np.where(p[:, 2] < 0.20, 0.12, g)
+            # Faded dingy shirt/collar sliver inside coat lapels
+            g = np.where((np.abs(p[:, 0]) < 0.032) & (p[:, 1] > 0.05) & (p[:, 2] > 1.24), 0.46, g)
+            g = np.where(p[:, 2] < 0.20, 0.16, g)
         else:
-            hem = 0.43 if kind == 'woman' else 0.38
-            g = np.where(p[:, 2] < hem, 0.60, g)
-        g = np.where(p[:, 2] < 0.075, 0.06, g)
-        g = np.where(p[:, 2] > neck_z - 0.01, PALE * 0.82, g)
-        return np.repeat(g[:, None], 3, 1)
+            g = np.where(p[:, 2] < hem_z - 0.01, 0.50, g)
+        # Dark damp shoes
+        g = np.where(p[:, 2] < 0.075, 0.08, g)
+        # Gaunt pale-ash neck
+        g = np.where(p[:, 2] > neck_z - 0.015, PALE * 0.80, g)
+        return np.stack([g * 0.98, g * 0.97, g * 0.99], 1)
 
-    f.to_object('Watcher_Body', {'man': 900, 'woman': 900, 'child': 620}[kind], mat, col, tint=body_tint,
-                uv_scale=2.0, ao_dist=0.05)
+    f.to_object(
+        'Watcher_Body', {'man': 940, 'woman': 940, 'child': 660}[kind], mat, col,
+        smooth=False, tint=body_tint, uv_scale=2.2, ao_dist=0.05, ao_strength=1.08, cavity_boost=0.45, dark_strength=0.92,
+    )
 
-    # Head. Pivot at the base of the skull.
-    r = {'man': 0.118, 'woman': 0.108, 'child': 0.116}[kind]
-    f = Field((-0.30, -0.30, -0.10), (0.30, 0.32, 0.42), 0.0095)
-    _wiped_head(f, (0, 0.02, r * 1.02), r, hat={'man': 'fedora', 'woman': 'sunday', 'child': None}[kind],
+    # Head. Pivot at the base of the skull. Fixed child head radius (0.084 instead of giant 0.116 balloon!).
+    r = {'man': 0.112, 'woman': 0.102, 'child': 0.084}[kind]
+    f = Field((-0.28, -0.28, -0.10), (0.28, 0.30, 0.40), 0.0085)
+    _wiped_head(f, (0, 0.03, r * 1.04), r, hat={'man': 'fedora', 'woman': 'sunday', 'child': None}[kind],
                 hair={'man': None, 'woman': 'bob', 'child': 'bob'}[kind])
-    f.add(f.capsule((0, 0.0, -0.07), (0, 0.01, r * 0.5), 0.046 * (r / 0.118)), 0.02)
+    f.add(f.capsule((0, 0.0, -0.07), (0, 0.02, r * 0.52), 0.040 * (r / 0.112)), 0.02)
+    f.noise(0.0032, 34, seed=17)
 
     def head_tint(p, n):
-        z = (p[:, 2] - r * 1.02) / r
-        y = (p[:, 1] - 0.02) / r
-        g = np.full(len(p), PALE)
+        z = (p[:, 2] - r * 1.04) / r
+        y = (p[:, 1] - 0.03) / r
+        g = np.full(len(p), PALE, dtype=np.float32)
         if kind == 'man':
-            g = np.where(z > 0.60, 0.10, g)
+            g = np.where(z > 0.58, 0.13, g)
         else:
             rad = np.sqrt((p[:, 0] / r) ** 2 + (z + 0.12) ** 2 * 0.62)
-            g = np.where((y < 0.42) | (rad > 0.78), 0.11, g)
+            g = np.where((y < 0.38) | (rad > 0.76), 0.12, g)
             if kind == 'woman':
-                g = np.where(z > 0.66, 0.40, g)
-        return np.repeat(g[:, None], 3, 1)
+                g = np.where(z > 0.64, 0.24, g)
+        return np.stack([g * 0.98, g * 0.96, g * 0.99], 1)
 
-    f.to_object('Watcher_Head', 620, mat, col, loc=(0, 0.0, neck_z + 0.085), tint=head_tint, uv_scale=2.0, ao_dist=0.045)
+    f.to_object(
+        'Watcher_Head', 640, mat, col, loc=(0, 0.025, neck_z + 0.08),
+        smooth=False, tint=head_tint, uv_scale=2.2, ao_dist=0.04, ao_strength=1.08,
+        cavity_boost=0.50, dark_strength=0.84,
+    )
 
-    # Arms: hanging dead straight, hands too long
-    up, fo, ha = {'man': (0.33, 0.33, 0.25), 'woman': (0.30, 0.30, 0.23), 'child': (0.19, 0.19, 0.15)}[kind]
-    k = {'man': 1.0, 'woman': 0.8, 'child': 0.6}[kind]
+    # Arms: gaunt slightly crooked limbs with long unsettling skeletal hands
+    up, fo, ha = {'man': (0.34, 0.34, 0.26), 'woman': (0.30, 0.30, 0.23), 'child': (0.20, 0.20, 0.15)}[kind]
+    k = {'man': 0.95, 'woman': 0.76, 'child': 0.58}[kind]
     for s, tag in ((-1, 'L'), (1, 'R')):
         L = up + fo + ha
-        f = Field((-0.16, -0.13, -L - 0.12), (0.16, 0.15, 0.10), 0.0095)
-        f.add(f.chain([(0, 0, 0), (s * 0.02, -0.01, -up), (s * 0.012, 0.02, -up - fo)],
-                      [0.064 * k, 0.052 * k, 0.046 * k], 0.02))
-        wrist = (s * 0.012, 0.022, -up - fo)
-        f.add(f.ellipsoid((wrist[0], wrist[1], wrist[2] - 0.055 * k), (0.022 * k, 0.042 * k, 0.06 * k)), 0.015)
+        f = Field((-0.16, -0.14, -L - 0.12), (0.16, 0.16, 0.10), 0.009)
+        f.add(f.chain(
+            [(0, 0, 0), (s * 0.026, -0.018, -up), (s * 0.010, 0.035, -up - fo)],
+            [0.058 * k, 0.044 * k, 0.038 * k], 0.02
+        ))
+        wrist = (s * 0.010, 0.035, -up - fo)
+        f.add(f.ellipsoid((wrist[0], wrist[1], wrist[2] - 0.055 * k), (0.020 * k, 0.038 * k, 0.058 * k)), 0.014)
         for i in range(4):
-            yy = wrist[1] + (i - 1.5) * 0.021 * k
-            z0 = wrist[2] - 0.09 * k
-            ln = ha * (0.60 + 0.12 * (1.5 - abs(i - 1.4)))
-            f.add(f.chain([(wrist[0], yy, z0), (wrist[0] - s * 0.004, yy * 1.05, z0 - ln * 0.55),
-                           (wrist[0] - s * 0.014, yy, z0 - ln)], [0.0125 * k, 0.0115 * k, 0.009 * k]), 0.006)
-        f.add(f.capsule((wrist[0], wrist[1] + 0.035 * k, wrist[2] - 0.03 * k),
-                        (wrist[0] - s * 0.01, wrist[1] + 0.062 * k, wrist[2] - 0.125 * k), 0.013 * k, 0.010 * k), 0.01)
-        bare = -0.14 if kind != 'man' else -up - fo + 0.015
-        sleeve = {'man': 0.15, 'woman': 0.36, 'child': 0.50}[kind]
+            yy = wrist[1] + (i - 1.5) * 0.020 * k
+            z0 = wrist[2] - 0.088 * k
+            ln = ha * (0.62 + 0.12 * (1.5 - abs(i - 1.4)))
+            f.add(f.chain(
+                [(wrist[0], yy, z0), (wrist[0] - s * 0.006, yy * 1.06, z0 - ln * 0.55),
+                 (wrist[0] - s * 0.018, yy, z0 - ln)],
+                [0.0115 * k, 0.0095 * k, 0.007 * k]
+            ), 0.006)
+        f.add(f.capsule(
+            (wrist[0], wrist[1] + 0.034 * k, wrist[2] - 0.03 * k),
+            (wrist[0] - s * 0.012, wrist[1] + 0.058 * k, wrist[2] - 0.125 * k),
+            0.0115 * k, 0.0085 * k
+        ), 0.01)
+        f.noise(0.0035, 30, seed=21 + s)
+        bare = -0.16 if kind != 'man' else -up - fo + 0.015
+        sleeve = {'man': 0.19, 'woman': 0.28, 'child': 0.34}[kind]
 
-        def arm_tint(p, n, bare=bare, sleeve=sleeve):
-            return np.repeat(np.where(p[:, 2] > bare, sleeve, PALE * 0.9)[:, None], 3, 1)
+        def arm_tint(p, n, bare=bare, sleeve=sleeve, L=L):
+            g = np.where(p[:, 2] > bare, sleeve, PALE * 0.88).astype(np.float32)
+            # Dark grime on fingertips
+            tip = np.clip((-L + 0.12 - p[:, 2]) / 0.12, 0.0, 1.0) * 0.45
+            g *= (1.0 - tip)
+            return np.stack([g * 0.98, g * 0.97, g * 0.99], 1)
 
-        f.to_object(f'Watcher_Arm{tag}', 330, mat, col, loc=(s * (sh_w + 0.045 * k), 0.0, sh_z), tint=arm_tint,
-                    uv_scale=2.0, ao_dist=0.035)
+        dz_arm = sh_drop if s < 0 else -sh_drop
+        f.to_object(
+            f'Watcher_Arm{tag}', 350, mat, col,
+            loc=(s * (sh_w + 0.042 * k), 0.02, sh_z + dz_arm),
+            smooth=False, tint=arm_tint, uv_scale=2.2, ao_dist=0.035, ao_strength=1.06, cavity_boost=0.42,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -822,14 +930,14 @@ def build_flesh_throat(mats, col):
     ang = np.arctan2(f.Z, f.X)
     per = np.pi / 2.0  # one full wave over the 4 m tile
     rad = np.sqrt(f.X ** 2 + (f.Z * 1.06) ** 2)
-    f.d = (1.50 + 0.15 * np.sin(ang * 3 + np.sin(f.Y * per) * 0.8) + 0.13 * np.cos(f.Y * per * 2)
-           + 0.05 * np.sin(ang * 9 + f.Y * per * 2)) - rad
+    f.d = (1.50 + 0.16 * np.sin(ang * 3 + np.sin(f.Y * per) * 0.8) + 0.16 * np.cos(f.Y * per * 4)
+           + 0.06 * np.sin(ang * 9 + f.Y * per * 2)) - rad
     rng = np.random.default_rng(808)
     for i in range(9):
         a = i * 0.70 + 0.4
         y = -1.45 + (i * 1.27) % 2.9
         f.press_face((math.cos(a) * 1.52, y, math.sin(a) * 1.42), (-math.cos(a), rng.uniform(-0.45, 0.1), -math.sin(a)),
-                     rng.uniform(0.46, 0.60), scream=rng.uniform(0.5, 1.3), roll=rng.uniform(-0.9, 0.9))
+                     rng.uniform(0.48, 0.62), scream=rng.uniform(0.7, 1.35), roll=rng.uniform(-0.9, 0.9), relief=1.08)
     for i in range(6):
         a = i * 1.08 + 0.15
         y = -1.3 + (i * 1.71) % 2.6
@@ -841,14 +949,26 @@ def build_flesh_throat(mats, col):
         for q in range(5):
             side = np.cross(dirv, [0, 0, 1.0]) * (q - 2) * 0.034
             f.add(f.capsule(tuple(t + side), tuple(t + side * 1.9 + dirv * (0.19 - abs(q - 2) * 0.02)), 0.024, 0.018), 0.02)
-    f.noise(0.030, 7.0, seed=91)
+    f.noise(0.034, 7.5, seed=91)
     f.d = np.maximum(f.d, np.maximum(np.abs(f.Y) - 2.0, rad - 2.05))
 
     def tint(p, n):
-        z = np.clip((p[:, 2] + 1.6) / 3.0, 0, 1)
-        return np.stack([0.95 - 0.25 * (1 - z), 0.62 - 0.30 * (1 - z), 0.48 - 0.28 * (1 - z)], 1)
+        # Dark wet arterial crimson lining with bruised pallid ridges on protruding ribs & faces
+        r_dist = np.sqrt(p[:, 0] ** 2 + (p[:, 2] * 1.06) ** 2)
+        protrude = np.clip((1.52 - r_dist) / 0.42, 0.0, 1.0)
+        z = np.clip((p[:, 2] + 1.6) / 3.0, 0.0, 1.0)
+        crimson = np.stack([
+            0.52 + 0.24 * z,
+            0.16 + 0.10 * z,
+            0.14 + 0.08 * z,
+        ], 1)
+        pallid = np.array([0.92, 0.64, 0.56], dtype=np.float32)
+        return np.clip(crimson * (1.0 - protrude[:, None] * 0.55) + pallid[None, :] * (protrude[:, None] * 0.55), 0.03, 1.0)
 
-    obj = f.to_object('Throat_Ring', 6200, mats['skin'], col, uv_scale=0.55, tint=tint, ao_dist=0.22)
+    obj = f.to_object(
+        'Throat_Ring', 5200, mats['throat'], col, uv_scale=0.65,
+        smooth=False, tint=tint, ao_dist=0.26, ao_strength=1.28, cavity_boost=0.52, dark_strength=0.96,
+    )
     # Keep only the inner surface
     bm = bmesh.new()
     bm.from_mesh(obj.data)
@@ -869,7 +989,8 @@ def main():
     mats = {
         'skin': make_ps1_material('Horror_UncleanSkin', tex_tallow_skin(), roughness=0.94, use_vcol=True),
         'viscera': make_ps1_material('Horror_Viscera', tex_dark_viscera(), roughness=0.58, metallic=0.0, use_vcol=True),
-        'watcher': make_ps1_material('Horror_Watcher', np.ones((8, 8, 4), np.float32), roughness=0.9, use_vcol=True),
+        'watcher': make_ps1_material('Horror_Watcher', tex_watcher_cloth(), roughness=0.94, metallic=0.0, use_vcol=True),
+        'throat': make_ps1_material('Horror_ThroatTissue', tex_throat_tissue(), roughness=0.66, metallic=0.0, use_vcol=True),
     }
 
     def finish(col, fname):

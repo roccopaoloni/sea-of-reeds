@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { budgetLights } from '../engine/lightBudget';
+import { budgetLights, invalidateLightCache } from '../engine/lightBudget';
 import { HorrorAudio } from '../engine/horrorAudio';
 import { RadioVoiceEngine } from '../engine/radioVoice';
 import { SoloWatcher } from './watchers';
@@ -64,6 +64,7 @@ export class PhotoSystem {
     private voice: RadioVoiceEngine,
     uiRoot: HTMLElement
   ) {
+    this.bulb.userData.__cachedAsset = true;
     this.devCanvas.width = this.devCanvas.height = SIZE;
     this.devCtx = this.devCanvas.getContext('2d')!;
     this.devImg = this.devCtx.createImageData(SIZE, SIZE);
@@ -221,9 +222,12 @@ export class PhotoSystem {
     camera.getWorldQuaternion(this.shotCam.quaternion);
     const rig = camera.children.filter((c) => c.visible);
     rig.forEach((c) => (c.visible = false));
+    if (this.bulb.parent !== scene) {
+      scene.add(this.bulb);
+      invalidateLightCache(scene);
+    }
     this.bulb.position.copy(this.shotCam.position);
     this.bulb.intensity = 52;
-    scene.add(this.bulb);
 
     // Choose a varied staging style so photographic anomalies stay eerie and unpredictable:
     // 0: turned_away -> snaps toward lens on closer print
@@ -306,7 +310,7 @@ export class PhotoSystem {
     secondaryFig.group.scale.set(1, 1, 1);
     scene.remove(primaryFig.group);
     if (usePair) scene.remove(secondaryFig.group);
-    scene.remove(this.bulb);
+    this.bulb.intensity = 0;
     rig.forEach((c) => (c.visible = true));
 
     const photo: Photograph = { area, prints, figure: !!spot };

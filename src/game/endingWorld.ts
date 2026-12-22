@@ -19,6 +19,9 @@ export class EndingWorld extends LevelWorld {
   private people: Figure[] = [];
   private shots = 0;
   private muzzle = new THREE.PointLight(0xffc070, 0, 9, 1.6);
+  private muzzleSprite: THREE.Sprite | null = null;
+  private muzzleSpriteTimer = 0;
+  private guardRecoil: [number, number] = [0, 0];
   private walker: Figure | null = null;
   private walkerLamp = new THREE.PointLight(0xffc878, 9, 12, 1.5);
   private lostRift: Rift | null = null;
@@ -79,7 +82,41 @@ export class EndingWorld extends LevelWorld {
     s.add(booth);
     const shade = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.2, 10, 1, true), new THREE.MeshStandardMaterial({ color: 0x2c3a33, side: THREE.DoubleSide }));
     shade.position.set(0, 2.45, -0.6);
-    s.add(shade);
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x222422, roughness: 0.7, metalness: 0.45 });
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.36, 6), stemMat);
+    stem.position.set(0, 2.66, -0.6);
+    const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.04, 8), stemMat);
+    canopy.position.set(0, 2.80, -0.6);
+    // Wall-mounted reel-to-reel recorder cabinet body behind the tape reel at (1.3, 1.5, -3.36)
+    const recMat = new THREE.MeshStandardMaterial({ color: 0x282a26, roughness: 0.72, metalness: 0.35 });
+    const recBody = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 0.18), recMat);
+    recBody.position.set(1.3, 1.44, -3.41);
+    const recFace = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.22), new THREE.MeshStandardMaterial({ color: 0x161816, roughness: 0.5 }));
+    recFace.position.set(1.3, 1.24, -3.315);
+    const recLed = new THREE.Mesh(new THREE.CircleGeometry(0.018, 8), new THREE.MeshBasicMaterial({ color: 0xe84228 }));
+    recLed.position.set(1.46, 1.22, -3.31);
+    s.add(shade, stem, canopy, recBody, recFace, recLed);
+
+    // Additive radial muzzle-flash sprite for the 11 shots
+    const mfCanvas = document.createElement('canvas');
+    mfCanvas.width = 64;
+    mfCanvas.height = 64;
+    const mctx = mfCanvas.getContext('2d')!;
+    const mg = mctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    mg.addColorStop(0, 'rgba(255,250,220,1)');
+    mg.addColorStop(0.28, 'rgba(255,195,95,0.88)');
+    mg.addColorStop(0.65, 'rgba(235,105,30,0.32)');
+    mg.addColorStop(1, 'rgba(200,60,10,0)');
+    mctx.fillStyle = mg;
+    mctx.fillRect(0, 0, 64, 64);
+    const mfTex = new THREE.CanvasTexture(mfCanvas);
+    this.muzzleSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: mfTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+    );
+    this.muzzleSprite.scale.set(0.72, 0.72, 1);
+    this.muzzleSprite.visible = false;
+    s.add(this.muzzleSprite);
+
     ps1ifyStatic(s);
     for (const x of [-1.5, 1.5]) {
       const g = new Figure('./models/violet_escort.glb');
@@ -121,7 +158,7 @@ export class EndingWorld extends LevelWorld {
     this.outdoors = true;
     this.grade = [1, 0, 0];
     this.fog.color.setHex(0x0d1a26);
-    this.fog.density = 0.034;
+    this.fog.density = 0.022;
     this.scene.add(new THREE.HemisphereLight(0x5b7f9c, 0x10171a, 0.85));
     const tex = swatch(64, 64, 43, speckle('#2a2f24', ['#1f241b', '#3a4030'], 1.2));
     tex.repeat.set(50, 50);
@@ -145,9 +182,9 @@ export class EndingWorld extends LevelWorld {
     );
     this.scene.add(sky);
 
-    // Distant faceless Unclean silhouette crawling slowly across the misty dusk horizon!
+    // Distant faceless Unclean silhouette crawling slowly across the misty dusk horizon — clearly visible!
     this.horizonGiant = new Crawler(this.fog.color, 0, 1.0, this.fog.density);
-    this.horizonGiant.group.position.set(-28, 0, -58);
+    this.horizonGiant.group.position.set(-18, 0, -34);
     this.horizonGiant.group.rotation.y = Math.PI * 0.42;
     this.horizonGiant.mode = 'crawl';
     this.scene.add(this.horizonGiant.group);
@@ -176,9 +213,12 @@ export class EndingWorld extends LevelWorld {
     this.crowd = new WatcherCrowd({ farFadeStart: 60, farFadeEnd: 120 });
     this.crowd.turnRate = 0;
     this.crowd.headLead = 0;
+    // Curve the 37 Watchers into a subtle forward-sweeping crescent framing peripheral vision!
     for (let i = 0; i < 37; i++) {
       const k = i < 18 ? -(i + 1) : i - 17;
-      this.crowd.add(k * 0.98, 0, Math.sin(i * 2.3) * 0.25 + Math.abs(k) * -0.06, Math.PI, 0.97, ((i * 5) % 5 - 2) * 0.04);
+      const ak = Math.abs(k);
+      const cz = -Math.pow(ak, 1.32) * 0.14 + Math.sin(i * 2.3) * 0.18;
+      this.crowd.add(k * 0.88, 0, cz, Math.PI, 0.97, ((i * 5) % 5 - 2) * 0.04);
     }
     this.crowd.build(false);
     this.scene.add(this.crowd.group);
@@ -205,21 +245,70 @@ export class EndingWorld extends LevelWorld {
     const black = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.7), new THREE.MeshBasicMaterial({ color: 0x020202 }));
     black.position.set(0, 1.35, -2.58);
     s.add(black);
-    // What is left of the glass
-    const shard = new THREE.MeshStandardMaterial({ color: 0x9fb0b2, roughness: 0.15, metalness: 0.7, side: THREE.DoubleSide });
-    for (let i = 0; i < 34; i++) {
-      const size = 0.06 + ((i * 37) % 11) * 0.03;
-      const m = new THREE.Mesh(new THREE.CircleGeometry(size, 3), shard);
-      if (i < 14) {
-        const a = (i / 14) * Math.PI * 2;
-        m.position.set(Math.cos(a) * 2.1, 1.35 + Math.sin(a) * 1.28, -2.54);
-        m.rotation.z = a;
-        m.scale.setScalar(2.2);
+    // Dark riveted steel mirror frame around the blown-out 4.4m x 2.7m aperture
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.72, metalness: 0.55 });
+    s.add(
+      slab(frameMat, 0, 2.74, -2.55, 4.62, 0.1, 0.14, 1),
+      slab(frameMat, 0, 0.03, -2.55, 4.62, 0.08, 0.14, 1),
+      slab(frameMat, -2.24, 1.38, -2.55, 0.1, 2.76, 0.14, 1),
+      slab(frameMat, 2.24, 1.38, -2.55, 0.1, 2.76, 0.14, 1)
+    );
+    // What is left of the glass: razor-sharp jagged scalene silvered-glass shards (no uniform Dorito triangles!)
+    const shardMat = new THREE.MeshStandardMaterial({
+      color: 0x8ea4ac,
+      emissive: 0x142026,
+      emissiveIntensity: 0.28,
+      roughness: 0.12,
+      metalness: 0.88,
+      side: THREE.DoubleSide,
+    });
+    const makeJaggedShardGeo = (seed: number, len: number, width: number): THREE.BufferGeometry => {
+      const geo = new THREE.BufferGeometry();
+      const skew = (((seed * 73) % 100) / 100 - 0.5) * width * 0.9;
+      const midW = width * (0.35 + ((seed * 31) % 10) * 0.04);
+      const midL = len * (0.45 + ((seed * 19) % 10) * 0.03);
+      // Irregular 4-vertex jagged splinter tapering to a sharp needle point
+      const verts = new Float32Array([
+        0, -width * 0.48, 0,
+        midL, -midW * 0.35, 0.004,
+        len, skew, 0,
+        0, -width * 0.48, 0,
+        len, skew, 0,
+        midL * 0.72, width * 0.52, -0.003,
+      ]);
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const perimeterSpots: Array<[number, number, number]> = [
+      // Top edge (y = 2.69, jabbing downward)
+      [-1.88, 2.69, -Math.PI * 0.5 + 0.09], [-1.32, 2.69, -Math.PI * 0.5 - 0.06], [-0.68, 2.69, -Math.PI * 0.5 + 0.04],
+      [-0.08, 2.69, -Math.PI * 0.5 - 0.08], [0.58, 2.69, -Math.PI * 0.5 + 0.05], [1.24, 2.69, -Math.PI * 0.5 - 0.07],
+      [1.82, 2.69, -Math.PI * 0.5 + 0.06],
+      // Left edge (x = -2.19, jabbing right)
+      [-2.19, 2.32, 0.11], [-2.19, 1.78, -0.08], [-2.19, 1.24, 0.06], [-2.19, 0.68, -0.10], [-2.19, 0.25, 0.07],
+      // Right edge (x = +2.19, jabbing left)
+      [2.19, 2.28, Math.PI - 0.09], [2.19, 1.72, Math.PI + 0.08], [2.19, 1.14, Math.PI - 0.06], [2.19, 0.58, Math.PI + 0.11],
+      // Bottom sill (y = 0.06, jagged teeth upward)
+      [-1.45, 0.06, Math.PI * 0.5 - 0.08], [-0.42, 0.06, Math.PI * 0.5 + 0.07], [0.64, 0.06, Math.PI * 0.5 - 0.05], [1.56, 0.06, Math.PI * 0.5 + 0.09],
+    ];
+    for (let i = 0; i < 48; i++) {
+      if (i < perimeterSpots.length) {
+        const [sx, sy, rot] = perimeterSpots[i];
+        const len = 0.18 + ((i * 37) % 11) * 0.036;
+        const wid = 0.055 + ((i * 23) % 7) * 0.014;
+        const m = new THREE.Mesh(makeJaggedShardGeo(i + 1, len, wid), shardMat);
+        m.position.set(sx, sy, -2.545 + (i % 3) * 0.004);
+        m.rotation.z = rot;
+        s.add(m);
       } else {
-        m.position.set(Math.sin(i * 7.7) * 2.2, 0.02, -2.2 + ((i * 13) % 17) * 0.11);
-        m.rotation.set(-Math.PI / 2, 0, i);
+        const len = 0.07 + ((i * 41) % 9) * 0.022;
+        const wid = 0.03 + ((i * 17) % 6) * 0.011;
+        const m = new THREE.Mesh(makeJaggedShardGeo(i + 3, len, wid), shardMat);
+        m.position.set(Math.sin(i * 7.7) * 2.25, 0.018, -2.35 + ((i * 13) % 19) * 0.11);
+        m.rotation.set(-Math.PI / 2, 0, i * 1.37);
+        s.add(m);
       }
-      s.add(m);
     }
     this.lamp.position.set(0.6, 0.35, -1.1);
     this.lamp.intensity = 9;
@@ -290,29 +379,58 @@ export class EndingWorld extends LevelWorld {
     }
     if (past(18.6)) h.voice.line('end_unclean_4', true);
     const aim = THREE.MathUtils.smoothstep(this.t, 18.6, 20.6);
+    this.guardRecoil[0] = Math.max(0, this.guardRecoil[0] - dt * 6.5);
+    this.guardRecoil[1] = Math.max(0, this.guardRecoil[1] - dt * 6.5);
     this.people.slice(0, 2).forEach((g, idx) => {
-      g.reach = aim * 0.72;
+      g.reach = aim * 0.72 + this.guardRecoil[idx] * 0.28;
       const want = Math.atan2(p.pos.x - g.group.position.x, p.pos.z - g.group.position.z);
       g.group.rotation.y = THREE.MathUtils.lerp(g.group.rotation.y, want, dt * 3);
-      // Once you stand back up leaking Tears ichor, the guards recoil backward in terror!
+      // Once you stand back up leaking Tears ichor, the guards step backwards in terror using Walk(-0.85)!
       if (this.t > 28.4) {
-        g.group.position.z = THREE.MathUtils.lerp(g.group.position.z, -3.1, dt * 1.2);
-        g.group.position.x = THREE.MathUtils.lerp(g.group.position.x, idx === 0 ? -2.25 : 2.25, dt * 1.2);
+        const tz = -3.1;
+        const tx = idx === 0 ? -2.25 : 2.25;
+        const distLeft = Math.hypot(tx - g.group.position.x, tz - g.group.position.z);
+        g.group.position.z = THREE.MathUtils.lerp(g.group.position.z, tz, dt * 1.2);
+        g.group.position.x = THREE.MathUtils.lerp(g.group.position.x, tx, dt * 1.2);
+        g.play(distLeft > 0.08 ? 'Walk' : 'Idle', distLeft > 0.08 ? -0.85 : 1);
+      } else {
+        g.play('Idle', 1);
       }
     });
-    // Control steps back from the observation glass in horror
-    if (this.t > 28.4 && this.people[2]) {
-      this.people[2].group.position.z = THREE.MathUtils.lerp(this.people[2].group.position.z, -5.6, dt * 0.9);
+    // Control steps back from the observation glass in horror using Walk(-0.85)!
+    if (this.people[2]) {
+      if (this.t > 28.4) {
+        const ctrlLeft = Math.abs(-5.6 - this.people[2].group.position.z);
+        this.people[2].group.position.z = THREE.MathUtils.lerp(this.people[2].group.position.z, -5.6, dt * 0.9);
+        this.people[2].play(ctrlLeft > 0.08 ? 'Walk' : 'Idle', ctrlLeft > 0.08 ? -0.85 : 1);
+      } else {
+        this.people[2].play('Idle', 1);
+      }
     }
     if (aim > 0) this.dread = 0.6;
     this.muzzle.intensity = Math.max(0, this.muzzle.intensity - dt * 260);
+    if (this.muzzleSpriteTimer > 0) {
+      this.muzzleSpriteTimer = Math.max(0, this.muzzleSpriteTimer - dt);
+      if (this.muzzleSprite) {
+        this.muzzleSprite.visible = this.muzzleSpriteTimer > 0;
+        const s = 0.55 + (this.muzzleSpriteTimer / 0.07) * 0.35;
+        this.muzzleSprite.scale.set(s, s, 1);
+      }
+    }
     if (this.t > 23.4 && this.shots < 11) {
       const due = 23.4 + this.shots * 0.21 + (this.shots > 5 ? 0.5 : 0);
       if (this.t > due) {
         this.shots++;
-        const g = this.people[this.shots % 2].group.position;
-        this.muzzle.position.set(g.x * 0.8, 1.4, g.z + 0.7);
+        const shooterIdx = this.shots % 2;
+        const g = this.people[shooterIdx].group.position;
+        this.guardRecoil[shooterIdx] = 1.0;
+        this.muzzle.position.set(g.x * 0.82, 1.38, g.z + 0.72);
         this.muzzle.intensity = 40;
+        if (this.muzzleSprite) {
+          this.muzzleSprite.position.copy(this.muzzle.position);
+          this.muzzleSprite.visible = true;
+          this.muzzleSpriteTimer = 0.07;
+        }
         h.audio.playGunshot(this.muzzle.position);
         h.horror.earRing(0.55, 2.2);
         h.shake(0.05);
@@ -374,8 +492,11 @@ export class EndingWorld extends LevelWorld {
     const face = this.t > 20.5 ? 0 : Math.PI;
     w.group.rotation.y = THREE.MathUtils.lerp(w.group.rotation.y, face, dt * 1.9);
     w.update(dt);
-    this.walkerLamp.position.set(w.group.position.x + 0.3, 1.05, w.group.position.z - 0.5);
-    this.walkerLamp.intensity = 9 + Math.sin(elapsed * 9) * 0.6;
+    // Keep walkerLamp in front of the walker's chest as they turn (z + 0.55 when facing us!) so their harness illuminates!
+    const fwdZ = Math.cos(w.group.rotation.y);
+    const fwdX = Math.sin(w.group.rotation.y);
+    this.walkerLamp.position.set(w.group.position.x + fwdX * 0.55 + 0.18, 1.15, w.group.position.z + fwdZ * 0.55);
+    this.walkerLamp.intensity = 9.5 + Math.sin(elapsed * 9) * 0.6;
     p.pos.y = 0;
     if (this.t > 21) this.dread = 0.78;
     if (past(23.5)) h.horror.stinger(0.95, 2.8);
@@ -393,13 +514,15 @@ export class EndingWorld extends LevelWorld {
     if (this.dial) this.dial.intensity = 2.2 + Math.sin(elapsed * 3) * 0.3;
     if (past(2.2)) h.voice.line('end_clean_1', true);
     if (past(8.2)) h.voice.line('end_clean_2');
-    // Hide the 37 Watchers' appearance cleanly behind a brief lantern flicker blackout + spatial cues BEHIND you!
+    // Hide the 37 Watchers' appearance cleanly behind a brief lantern flicker blackout + spatial behind-the-ear whisper & rear footstep cue!
     if (past(13.2) && this.crowd) {
       h.blackout(0.28);
       this.crowd.group.visible = true;
-      // Directional sound directly behind you (+Z) so you instinctively turn around and see all 37 standing there!
+      // Spatial behind-the-ear whisper + heavy rear footstep (+Z) to reliably pull the player 180° around!
+      h.audio.playOneShot('sfx_step_thud', { volume: 0.78, rate: 0.66, lowpassHz: 1100, position: new THREE.Vector3(0.45, 0.2, 2.4) });
+      h.horror.breath(0.55, 1.2, true);
+      h.horror.childHum(new THREE.Vector3(-0.6, 1.35, 2.8), 1.4);
       h.horror.occludedKnock(new THREE.Vector3(0.4, 1.2, 3.6), 2, false);
-      h.horror.breath(0.35, 0.9);
     }
     if (past(16.8)) {
       h.voice.line('end_clean_3');

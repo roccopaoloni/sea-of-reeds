@@ -10,8 +10,8 @@ import * as THREE from 'three';
  * (main.ts imports it first).
  */
 
-/** Half-resolution of the virtual vertex grid. Fine enough to prevent dizzying floor/wall lurching. */
-const SNAP_GRID = 'vec2(320.0, 180.0)';
+/** Half-resolution of the virtual PS1 GTE vertex grid for authentic wobble without near-plane tearing. */
+const SNAP_GRID = 'vec2(160.0, 120.0)';
 
 /** Global runtime PS1 parameters (allows toggling PS1 snapping live in Settings). */
 export const ps1RuntimeConfig = {
@@ -21,10 +21,10 @@ export const ps1RuntimeConfig = {
 
 /** Append to a hand-written vertex shader after gl_Position is assigned. */
 export const PS1_SNAP_GLSL = `
-  if (gl_Position.w > 0.6) {
+  if (gl_Position.w > 0.35) {
     vec2 ps1Ndc = gl_Position.xy / gl_Position.w;
     vec2 ps1Snapped = floor(ps1Ndc * ${SNAP_GRID} + 0.5) / ${SNAP_GRID};
-    float ps1Fade = smoothstep(0.6, 2.4, gl_Position.w);
+    float ps1Fade = smoothstep(0.35, 1.3, gl_Position.w);
     gl_Position.xy = mix(ps1Ndc, ps1Snapped, ps1Fade) * gl_Position.w;
   }
 `;

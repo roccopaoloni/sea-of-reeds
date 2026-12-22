@@ -30,6 +30,9 @@ export class TouchControls {
   private cluster: HTMLElement;
   private spectate: HTMLElement;
   private useBtn: HTMLElement;
+  private aimBtn: HTMLElement;
+  private fireBtn: HTMLElement;
+  private gunBtn: HTMLElement;
   private runBtn: HTMLElement;
   private crouchBtn: HTMLElement;
   private micBtn: HTMLElement;
@@ -38,6 +41,9 @@ export class TouchControls {
   private online = false;
   private spectating = false;
   private promptActive = false;
+  private aimHeld = false;
+  private overrideCanAim: boolean | null = null;
+  private overrideCanFire: boolean | null = null;
 
   private joyPointer: number | null = null;
   private joyOriginX = 0;
@@ -97,6 +103,9 @@ export class TouchControls {
     this.cluster = root.querySelector<HTMLElement>('#tc-cluster')!;
     this.spectate = root.querySelector<HTMLElement>('#tc-spectate')!;
     this.useBtn = root.querySelector<HTMLElement>('#tc-use')!;
+    this.aimBtn = root.querySelector<HTMLElement>('#tc-aim')!;
+    this.fireBtn = root.querySelector<HTMLElement>('#tc-fire')!;
+    this.gunBtn = root.querySelector<HTMLElement>('#tc-gun')!;
     this.runBtn = root.querySelector<HTMLElement>('#tc-run')!;
     this.crouchBtn = root.querySelector<HTMLElement>('#tc-crouch')!;
     this.micBtn = root.querySelector<HTMLElement>('#tc-mic')!;
@@ -130,8 +139,14 @@ export class TouchControls {
       return () => this.input.setVirtualKey('Space', false);
     });
     this.bindButton(q('#tc-aim'), () => {
+      this.aimHeld = true;
       this.input.setVirtualRightMouse(true);
-      return () => this.input.setVirtualRightMouse(false);
+      this.syncContextualButtons();
+      return () => {
+        this.aimHeld = false;
+        this.input.setVirtualRightMouse(false);
+        this.syncContextualButtons();
+      };
     });
     this.bindButton(q('#tc-mic'), () => {
       this.input.setVirtualKey('KeyV', true);
@@ -203,9 +218,35 @@ export class TouchControls {
   }
 
   public setPromptActive(on: boolean): void {
-    if (this.promptActive === on) return;
-    this.promptActive = on;
-    this.useBtn.classList.toggle('hint', on);
+    if (this.promptActive !== on) {
+      this.promptActive = on;
+      this.useBtn.classList.toggle('hint', on);
+    }
+    this.syncContextualButtons();
+  }
+
+  /** Optional explicit override for contextual AIM / FIRE visibility. */
+  public setActionContext(opts: { canAim?: boolean | null; canFire?: boolean | null }): void {
+    if (opts.canAim !== undefined) this.overrideCanAim = opts.canAim;
+    if (opts.canFire !== undefined) this.overrideCanFire = opts.canFire;
+    this.syncContextualButtons();
+  }
+
+  private syncContextualButtons(): void {
+    const inHub = !!document.querySelector('.hud-layer.hub-mode');
+    const gunDrawn = !!document.querySelector('#u-ammo:not(.hidden)');
+    const finderUp = !!document.querySelector('.finder:not(.hidden)');
+    const showUse = this.promptActive;
+    const showAim = this.overrideCanAim !== null ? this.overrideCanAim : !inHub;
+    const showFire = this.overrideCanFire !== null ? this.overrideCanFire : gunDrawn || finderUp || this.aimHeld;
+    this.useBtn.classList.toggle('hidden', !showUse);
+    this.aimBtn.classList.toggle('hidden', !showAim);
+    this.gunBtn.classList.toggle('hidden', inHub);
+    this.fireBtn.classList.toggle('hidden', !showFire);
+    if (showFire) {
+      const nextLabel = finderUp || (this.aimHeld && !gunDrawn) ? 'EXPOSE' : 'FIRE';
+      if (this.fireBtn.textContent !== nextLabel) this.fireBtn.textContent = nextLabel;
+    }
   }
 
   private refreshVisibility(): void {
@@ -213,6 +254,15 @@ export class TouchControls {
     this.spectate.classList.toggle('hidden', !this.spectating);
     this.stick.classList.toggle('hidden', this.spectating);
     this.micBtn.classList.toggle('hidden', !this.online);
+    this.syncContextualButtons();
+  }
+
+  /** Viewport & DPI-normalized touch look gain so phones and tablets turn consistently per thumb swipe. */
+  private lookGain(): number {
+    const shortEdge = Math.max(240, Math.min(window.innerWidth, window.innerHeight));
+    const sizeScale = Math.min(1.65, Math.max(0.55, 420 / shortEdge));
+    const zoomScale = window.visualViewport?.scale ? Math.min(1.25, Math.max(0.75, 1 / window.visualViewport.scale)) : 1;
+    return TOUCH_LOOK_GAIN * sizeScale * zoomScale;
   }
 
   private measure(): void {
@@ -346,7 +396,8 @@ export class TouchControls {
       if (dx === 0 && dy === 0) return;
       this.lookLastX = e.clientX;
       this.lookLastY = e.clientY;
-      this.input.pushLookDelta(dx * TOUCH_LOOK_GAIN, dy * TOUCH_LOOK_GAIN);
+      const gain = this.lookGain();
+      this.input.pushLookDelta(dx * gain, dy * gain);
     }
   };
 

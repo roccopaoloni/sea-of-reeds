@@ -3,12 +3,11 @@ import { Crawler } from './crawler';
 import { DISC_COLORS } from '../content/intake';
 import { loadGLBModel } from '../engine/assetLoader';
 import { ReedField } from './reedField';
-import { WatcherCrowd } from './watchers';
+import { SoloWatcher, WatcherCrowd } from './watchers';
 import { batchStatic } from '../engine/batchStatic';
 import { PS1_SNAP_GLSL, ps1ifyStatic } from '../engine/ps1Materials';
 import { GreenActionType, GreenWorldSnapshot } from '../net/protocol';
 import { BoxCollider, makeBoxFromCenter } from './collision';
-import { HollowMilitia } from './canonMonsters';
 import { WallBlob } from './wallBlob';
 import { Interactable } from './interactable';
 import { BluePS1Textures, createBluePS1Textures } from './ps1Textures';
@@ -103,6 +102,27 @@ export interface GreenTestCallbacks {
   onNetworkAction?: (action: GreenActionType) => void;
 }
 
+export interface GreenUncleanSyncState {
+  active: boolean;
+  completed: boolean;
+  progress: number;
+  aggro: number;
+  hunting: boolean;
+  pos: [number, number, number];
+  yaw: number;
+  shotsHit: number;
+  stagger: number;
+  faceLunge: number;
+}
+
+export interface GreenExtraPlayerState {
+  pos: THREE.Vector3;
+  zone: GreenZone;
+  lanternOn?: boolean;
+  crouch?: number;
+  speedRatio?: number;
+}
+
 interface CrawlingTorsoRig {
   rig: UncleanGiantRig;
   root: THREE.Group;
@@ -121,6 +141,7 @@ interface CrawlingTorsoRig {
   curX: number;
   curZ: number;
   curYaw: number;
+  crawlPhase: number;
   phaseOffset: number;
   speed: number;
   scale: number;
@@ -227,7 +248,9 @@ export class GreenTestWorld {
   private tunnelPeeringFigure: THREE.Group;
   private tunnelVoidLight: THREE.PointLight;
   private bunkerBlob: WallBlob;
-  private farmlandMilitia: HollowMilitia;
+  private fenceWatcher: SoloWatcher;
+  private fenceWatcherSeen = false;
+  private scarecrowColliderIdx = -1;
   private grassInst: THREE.InstancedMesh | null = null;
   public playerSlowFactor = 1.0;
   private readonly _scareTo = new THREE.Vector3();
@@ -243,6 +266,7 @@ export class GreenTestWorld {
   private faceLight = new THREE.PointLight(0xa6e0b4, 0, 9, 1.4);
   private faceCues = new Set<string>();
   private faceLunge = 0;
+  private faceFlinchTimer = 0;
   private faceCentre: THREE.Vector3 | null = null;
   private faceNoise = 0;
   public uncleanStealthCompleted = false;
@@ -266,7 +290,7 @@ export class GreenTestWorld {
   public riftCloseProgress = 0;
   public signalLostReason: null | 'watchers' | 'rift_closed' = null;
   private houseLingerStage = 0;
-  private crowdStepTimer = 6.2;
+  private crowdStepTimer = 2.8;
   private watcherEncircleTimer = 0;
   private watcherCloseWarned = false;
   private riftWarn55 = false;
@@ -304,10 +328,10 @@ export class GreenTestWorld {
     this.scene.fog = this.fog;
     this.scene.background = this.surfaceFogColor.clone();
 
-    // Rich deep green world lighting with natural color separation underneath the green tinge
-    this.hemi = new THREE.HemisphereLight(0x96d6a2, 0x203224, 1.22);
+    // Initialize exterior lighting at exact steady-state target (no bright entry pop!)
+    this.hemi = new THREE.HemisphereLight(0x96d6a2, 0x203224, 0.72);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight(0xd2ebd0, 1.68);
+    this.sun = new THREE.DirectionalLight(0xd2ebd0, 0.80);
     this.sun.position.set(-48, 32, 24);
     this.scene.add(this.sun);
 
@@ -347,10 +371,13 @@ export class GreenTestWorld {
     this.bunkerBlob.group.position.set(21.35, GREEN_BUNKER_Y, -11.63);
     this.scene.add(this.bunkerBlob.group);
 
-    // 2) Distant Blessed Militia sentinel watching from the green farmland mist (vanishes when approached!)
-    this.farmlandMilitia = new HollowMilitia();
-    this.farmlandMilitia.group.position.set(-28.0, greenTerrainHeight(-28.0, -34.0), -34.0);
-    this.scene.add(this.farmlandMilitia.group);
+    // 2) Distant motionless monochrome Watcher silhouette by the west fence (vanishes on look-away/blink)
+    this.fenceWatcher = new SoloWatcher('man', 0.34);
+    const fwx = -26.4;
+    const fwz = -18.5;
+    this.fenceWatcher.group.position.set(fwx, greenTerrainHeight(fwx, fwz) - 0.04, fwz);
+    this.fenceWatcher.group.rotation.y = Math.atan2(18 - fwx, -4 - fwz);
+    this.scene.add(this.fenceWatcher.group);
 
     this.setupColliders();
     this.setupInteractables();
@@ -416,8 +443,12 @@ export class GreenTestWorld {
     const seen = dist > 0.01 && this._scareTo.divideScalar(dist).dot(this._scareDir) > 0.55;
     if (!seen) {
       if (this.hatchClosedAfterBunker) {
-        // Down from the field, and waiting in the yard
-        g.position.set(13.2, greenTerrainHeight(13.2, 3.6), 3.6);
+        // Down from the field, and waiting in the yard — keep collider synced to new position!
+        const sy = greenTerrainHeight(13.2, 3.6);
+        g.position.set(13.2, sy, 3.6);
+        if (this.scarecrowColliderIdx >= 0) {
+          this.exteriorColliders[this.scarecrowColliderIdx] = makeBoxFromCenter(13.2, sy + 1.2, 3.6, 0.6, 2.8, 0.6);
+        }
       }
       if (dist < 30 && playerPos.z < 22) {
         this.scarecrowFacing = Math.atan2(playerPos.x - g.position.x, playerPos.z - g.position.z) + Math.PI;
@@ -867,8 +898,8 @@ export class GreenTestWorld {
           vec4 texel = texture2D(uMap, vUv);
           if (texel.a < 0.45) discard;
           vec3 linTex = pow(texel.rgb, vec3(2.2));
-          // Deep verdant green tint matching SCP-093 Green Test ("All greens are deeper")
-          vec3 grassCol = linTex * vec3(0.40, 0.98, 0.46) * (0.44 + 0.60 * vShade);
+          // Muted eerie farmland green matching SCP-093 Green Test (no radioactive neon!)
+          vec3 grassCol = linTex * vec3(0.26, 0.50, 0.24) * (0.44 + 0.60 * vShade);
           float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
           vec3 col = mix(grassCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
           gl_FragColor = vec4(col, 1.0);
@@ -1167,6 +1198,7 @@ export class GreenTestWorld {
       curX: cfg.baseX,
       curZ: cfg.baseZ,
       curYaw: startYaw,
+      crawlPhase: cfg.phaseOffset,
       phaseOffset: cfg.phaseOffset,
       speed: cfg.speed,
       scale: cfg.scale,
@@ -1174,10 +1206,46 @@ export class GreenTestWorld {
     });
   }
 
+  public getSyncState(): GreenUncleanSyncState {
+    const r = this.torsoRigs[0];
+    return {
+      active: this.uncleanStealthActive,
+      completed: this.uncleanStealthCompleted,
+      progress: this.uncleanStealthProgress,
+      aggro: this.uncleanAggro,
+      hunting: this.uncleanHunting,
+      pos: r ? [r.curX, r.root.position.y, r.curZ] : [-48, 0, 52],
+      yaw: r ? r.curYaw : -Math.PI * 0.44,
+      shotsHit: this.uncleanShotsHit,
+      stagger: this.uncleanStaggerTimer,
+      faceLunge: this.faceLunge,
+    };
+  }
+
+  public applySyncState(s: GreenUncleanSyncState): void {
+    this.uncleanStealthActive = s.active;
+    this.uncleanStealthCompleted = s.completed;
+    this.uncleanStealthProgress = s.progress;
+    this.uncleanAggro = s.aggro;
+    this.uncleanHunting = s.hunting;
+    this.uncleanShotsHit = s.shotsHit;
+    this.uncleanStaggerTimer = s.stagger;
+    this.faceLunge = s.faceLunge;
+    this.uncleanGroup.visible = s.active;
+    const r = this.torsoRigs[0];
+    if (r) {
+      r.curX = s.pos[0];
+      r.curZ = s.pos[2];
+      r.curYaw = s.yaw;
+      r.root.position.set(s.pos[0], s.pos[1], s.pos[2]);
+      r.root.rotation.y = s.yaw;
+    }
+  }
+
   /**
-   * Player fires their .38 revolver during Green Test's Unclean encounter!
-   * Plants dark bullet wounds on its smooth face, sprays brown fluid, staggers briefly,
-   * AND immediately triggers full aggro pursuit straight toward the player!
+   * Player fires their .38 revolver at the peering shelterFace or crawling Unclean!
+   * Instead of an unfair wall-piercing kill, a solid hit makes it FLINCH BACK and recoil into the fog,
+   * buying breathing room and driving it onward.
    */
   public fireAtUnclean(camera: THREE.Camera): boolean {
     if (!this.uncleanStealthActive || this.uncleanKilledPlayer || this.torsoRigs.length === 0) {
@@ -1188,12 +1256,18 @@ export class GreenTestWorld {
     camera.getWorldPosition(camPos);
     camera.getWorldDirection(camDir);
 
-    // Gunshot noise immediately alerts & aggros the colossal Unclean even if you miss!
-    const wasHunting = this.uncleanHunting;
-    this.uncleanAggro = 1.0;
-    this.uncleanHunting = true;
-    if (!wasHunting) {
-      this.cb.onUncleanAggroBellow();
+    // Check if player shot the peering shelterFace at the torn bulkhead doorway first!
+    let hitShelterFace = false;
+    if (this.shelterFace.group.visible) {
+      const doorPos = new THREE.Vector3(18.0, -0.35, -2.5);
+      if (this.shelterFace.rig?.head) {
+        this.shelterFace.rig.head.getWorldPosition(doorPos);
+      }
+      const toDoor = doorPos.clone().sub(camPos);
+      const dDoor = toDoor.length();
+      if (dDoor < 16.0 && toDoor.normalize().dot(camDir) > 0.80) {
+        hitShelterFace = true;
+      }
     }
 
     const allMeshes = this.torsoRigs.flatMap((r) => r.hitMeshes);
@@ -1208,10 +1282,15 @@ export class GreenTestWorld {
       headW.copy(rig.root.position).add(new THREE.Vector3(0, 26, 0));
     }
     const dot = headW.clone().sub(camPos).normalize().dot(camDir);
-    if (hits.length === 0 && dot < 0.86) return false;
+    if (!hitShelterFace && hits.length === 0 && dot < 0.86) return false;
 
     this.uncleanShotsHit++;
-    this.uncleanStaggerTimer = 1.6;
+    if (this.cb.onNetworkAction) {
+      this.cb.onNetworkAction('pistol_shot_unclean');
+    } else {
+      this.applyUncleanShotRecoil();
+    }
+
     // Plant dark bullet crater on the smooth stretched-skin face
     const mark = new THREE.Mesh(
       new THREE.SphereGeometry(0.42, 8, 8),
@@ -1221,47 +1300,73 @@ export class GreenTestWorld {
     mark.position.set(Math.cos(ang) * 0.9, 1.8 + Math.sin(ang) * 1.1, -2.35);
     rig.woundMarks.add(mark);
 
-    // Spray dark brown fluid droplets from facial impact!
-    const sprayMat = new THREE.MeshBasicMaterial({ color: 0x4b2810 });
+    // Spray dark brown fluid droplets from impact point!
+    const sprayOrigin = hitShelterFace ? new THREE.Vector3(18.0, -0.35, -2.6) : headW;
+    const sprayMat = new THREE.MeshBasicMaterial({ color: 0x3b220d });
     for (let i = 0; i < 8; i++) {
-      const drop = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), sprayMat);
-      drop.position.copy(headW).add(new THREE.Vector3((Math.random() - 0.5) * 2.5, (Math.random() - 0.5) * 2.0, (Math.random() - 0.5) * 2.5));
+      const drop = new THREE.Mesh(new THREE.SphereGeometry(hitShelterFace ? 0.08 : 0.24, 6, 6), sprayMat);
+      const spread = hitShelterFace ? 0.45 : 2.5;
+      drop.position.copy(sprayOrigin).add(
+        new THREE.Vector3((Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread * 0.8, (Math.random() - 0.5) * spread)
+      );
       this.scene.add(drop);
+      const velScale = hitShelterFace ? 2.6 : 7.5;
       this.uncleanSprayDrops.push({
         mesh: drop,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 7.5, 2.0 + Math.random() * 4.5, (Math.random() - 0.5) * 7.5),
-        life: 1.1,
+        vel: new THREE.Vector3((Math.random() - 0.5) * velScale, 1.4 + Math.random() * 2.8, (Math.random() - 0.5) * velScale),
+        life: 1.0,
       });
     }
     return true;
   }
 
   /**
-   * The one that looks in. From the bottom of the steps the field cannot be seen, so the last third of the crossing
-   * comes to the door instead: the face fills it, and listens.
+   * The one that looks in. Players crouching still in darkness on the cellar steps (z <= -5.2)
+   * can safely watch it peer into the bulkhead without unfair kills!
    */
-  private updateShelterFace(dt: number, elapsed: number, playerPos: THREE.Vector3, playerSpeed: number, lanternOn: boolean, crouch: number, safe: boolean, isSpectating = false): void {
+  private updateShelterFace(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    playerSpeed: number,
+    lanternOn: boolean,
+    crouch: number,
+    safe: boolean,
+    isSpectating = false
+  ): void {
     const c = this.shelterFace;
     const u = this.uncleanStealthProgress;
+    if (this.faceFlinchTimer > 0) {
+      this.faceFlinchTimer = Math.max(0, this.faceFlinchTimer - dt);
+    }
     const cue = (id: 'arrive' | 'ghost' | 'lunge', at: boolean): void => {
       if (!at || this.faceCues.has(id)) return;
       this.faceCues.add(id);
       this.cb.onShelterFace(id);
     };
-    cue('arrive', u > 0.3);
-    cue('ghost', u > 0.8 && !this.uncleanHunting);
-    const here = THREE.MathUtils.smoothstep(u, 0.28, 0.42) * (1 - THREE.MathUtils.smoothstep(u, 0.68, 0.76));
+    cue('arrive', u > 0.24);
+    cue('ghost', u > 0.78 && !this.uncleanHunting);
+    const flinchMask = 1 - THREE.MathUtils.clamp(this.faceFlinchTimer / 1.2, 0, 1);
+    const here =
+      THREE.MathUtils.smoothstep(u, 0.22, 0.36) *
+      (1 - THREE.MathUtils.smoothstep(u, 0.72, 0.84)) *
+      flinchMask;
     const nearSteps = playerPos.z > -7.8 && playerPos.x > 15 && playerPos.x < 21;
-    // Coming up because the mimic voice lied, or making noise / shining light near the open bulkhead
-    if (!isSpectating && u > 0.76 && u < 1 && playerPos.z > -3.4 && nearSteps && !safe) this.faceNoise += dt * 1.4;
-    if (!isSpectating && here > 0.72 && nearSteps && !safe && (playerSpeed > 0.12 || lanternOn || crouch < 0.3)) this.faceNoise += dt;
-    else this.faceNoise = Math.max(0, this.faceNoise - dt * 0.65);
+    // Safe to watch crouched in darkness from cellar steps (z <= -5.2, lantern OFF, still)!
+    const exposedToDoor = playerPos.z > -5.2 || lanternOn || (nearSteps && (playerSpeed > 0.16 || crouch < 0.28));
+    if (!isSpectating && this.faceFlinchTimer <= 0 && u > 0.78 && u < 1 && playerPos.z > -3.4 && nearSteps && !safe) {
+      this.faceNoise += dt * 1.4;
+    }
+    if (!isSpectating && this.faceFlinchTimer <= 0 && here > 0.65 && nearSteps && !safe && exposedToDoor) {
+      this.faceNoise += dt;
+    } else {
+      this.faceNoise = Math.max(0, this.faceNoise - dt * 0.75);
+    }
 
-    if (this.faceNoise > 1.35 && this.faceLunge === 0) this.faceLunge = 0.02;
+    if (this.faceNoise > 1.45 && this.faceLunge === 0) this.faceLunge = 0.02;
     if (this.faceLunge > 0) {
-      // Ducking back deep into the dark cellar lets you escape an early lunge instead of unfair unavoidable death!
-      if ((safe || isSpectating) && this.faceLunge < 0.45) {
-        this.faceLunge = Math.max(0, this.faceLunge - dt * 1.2);
+      if ((safe || isSpectating || this.faceFlinchTimer > 0) && this.faceLunge < 0.45) {
+        this.faceLunge = Math.max(0, this.faceLunge - dt * 1.4);
       } else {
         this.faceLunge += dt;
       }
@@ -1270,7 +1375,8 @@ export class GreenTestWorld {
     const go = THREE.MathUtils.clamp(this.faceLunge / 0.75, 0, 1);
     const show = Math.max(here, go);
     c.group.visible = show > 0.01;
-    this.faceLight.intensity = 9 * show;
+    // Dimmed from blinding 9.0 down to eerie moonlit 2.6!
+    this.faceLight.intensity = 2.6 * show;
     if (!c.group.visible) return;
     c.mode = 'peer';
     c.lunge = go;
@@ -1284,7 +1390,6 @@ export class GreenTestWorld {
     const head = c.rig?.head;
     if (!head) return;
     c.group.updateMatrixWorld(true);
-    // The head hangs from the neck joint, so aim with the middle of the skull
     this.faceCentre ??= new THREE.Box3().setFromObject(head).getCenter(new THREE.Vector3()).sub(head.getWorldPosition(new THREE.Vector3()));
     const w = head.getWorldPosition(new THREE.Vector3()).add(this.faceCentre);
     const rest = new THREE.Vector3(18 + Math.sin(elapsed * 0.31) * 0.2, -0.15 + Math.sin(elapsed * 0.6) * 0.1, -1.6 - here * 0.7 - THREE.MathUtils.smoothstep(u, 0.46, 0.64) * 0.5);
@@ -1301,6 +1406,7 @@ export class GreenTestWorld {
   private clearShelterFace(): void {
     this.faceCues.clear();
     this.faceLunge = 0;
+    this.faceFlinchTimer = 0;
     this.faceNoise = 0;
     this.shelterFace.group.visible = false;
     this.faceLight.intensity = 0;
@@ -1361,7 +1467,7 @@ export class GreenTestWorld {
       if (z > -3.5 && z < 30.0) {
         const t = THREE.MathUtils.clamp((28.0 - z) / 30.5, 0, 1);
         const pathX = THREE.MathUtils.lerp(0.0, 17.5, t * t);
-        if (Math.abs(x - pathX) < 4.4) continue;
+        if (Math.abs(x - pathX) < 2.2) continue;
       }
 
       const y = greenTerrainHeight(x, z);
@@ -1384,9 +1490,10 @@ export class GreenTestWorld {
       makeBoxFromCenter(15.5, 3.0, -6.4, 2.8, 7.0, 0.8),    // South wall West of stairwell
       makeBoxFromCenter(23.5, 3.0, -6.4, 8.8, 7.0, 0.8),    // South wall East of stairwell
       makeBoxFromCenter(16.85, 0.5, -4.5, 0.35, 2.0, 3.8),
-      makeBoxFromCenter(19.15, 0.5, -4.5, 0.35, 2.0, 3.8),
-      makeBoxFromCenter(-2.5, 1.2, 2.0, 0.6, 2.8, 0.6)
+      makeBoxFromCenter(19.15, 0.5, -4.5, 0.35, 2.0, 3.8)
     );
+    this.scarecrowColliderIdx = this.exteriorColliders.length;
+    this.exteriorColliders.push(makeBoxFromCenter(-2.5, 1.2, 2.0, 0.6, 2.8, 0.6));
 
     this.cellarColliders.push(
       makeBoxFromCenter(14.3, -1.8, -13.0, 0.4, 3.5, 13.6),
@@ -1597,7 +1704,8 @@ export class GreenTestWorld {
       enabled: () => this.tunnelFigureTimer <= 0,
       label: 'E · CLIMB',
       onInteract: () => {
-        if (!this.ethernetInspected) {
+        // Diary + clippings suffice; Ethernet socket is an optional horror discovery (never hard-blocks exit!)
+        if (!this.diaryTaken || !this.clippingsTaken) {
           this.cb.onNeedEthernetFirst();
           return;
         }
@@ -1616,7 +1724,7 @@ export class GreenTestWorld {
       radius: 2.1,
       enabled: () => true,
       get label() {
-        if (!self.uncleanStealthCompleted) return 'E · UP';
+        if (!self.uncleanStealthCompleted) return 'HATCH · BOLTED FROM ABOVE';
         return 'E · UP';
       },
       onInteract: () => {
@@ -1662,7 +1770,7 @@ export class GreenTestWorld {
         if (self.laptopState === 'closed') return 'E · OPEN IT';
         if (self.laptopState === 'booting') return 'FAITHFUL OS · SHUTTING DOWN...';
         if (self.laptopState === 'dead') return 'E · TRY IT';
-        return 'LAPTOP FUSED TO RECLINER CUSHION';
+        return 'IT WON’T MOVE';
       },
       onInteract: () => {
         if (this.laptopState === 'closed') {
@@ -1766,6 +1874,18 @@ export class GreenTestWorld {
     this.applyAction(action);
   }
 
+  private applyUncleanShotRecoil(): void {
+    // Flinch back and recoil into the fog — buys breathing room & pushes completion forward!
+    this.uncleanStaggerTimer = 2.6;
+    this.faceFlinchTimer = 3.2;
+    this.faceLunge = 0;
+    this.faceNoise = 0;
+    this.uncleanAggro = Math.max(0, this.uncleanAggro - 0.55);
+    this.uncleanHunting = false;
+    this.uncleanStealthProgress = Math.min(0.96, this.uncleanStealthProgress + 0.24);
+    this.cb.onUncleanAggroBellow();
+  }
+
   public applyAction(action: GreenActionType): void {
     switch (action) {
       case 'hatch_open':
@@ -1834,6 +1954,11 @@ export class GreenTestWorld {
         if (this.grassMat) this.grassMat.uniforms.uWindBoost.value = 1.05;
         (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.28;
         this.cb.onUncleanStealthComplete();
+        break;
+
+      case 'pistol_shot_unclean':
+        if (!this.uncleanStealthActive || this.uncleanKilledPlayer) return;
+        this.applyUncleanShotRecoil();
         break;
 
       case 'kitchen_hatch_open':
@@ -1987,7 +2112,7 @@ export class GreenTestWorld {
     this.riftCloseProgress = 0;
     this.signalLostReason = null;
     this.houseLingerStage = 0;
-    this.crowdStepTimer = 6.2;
+    this.crowdStepTimer = 2.8;
     this.watcherEncircleTimer = 0;
     this.watcherCloseWarned = false;
     this.riftWarn55 = false;
@@ -2059,35 +2184,13 @@ export class GreenTestWorld {
     return { nearest, nearestX, nearestZ };
   }
 
-  /** Slowly creep nearby Watchers inward every frame so you can actually SEE them closing in! */
-  private creepCrowdToward(
-    goalX: number,
-    goalZ: number,
-    speed: number,
-    dt: number
-  ): { nearest: number; nearestX: number; nearestZ: number } {
+  /** Find closest Watcher distance to (goalX, goalZ) without sliding them smoothly. */
+  private nearestCrowdMember(goalX: number, goalZ: number): { nearest: number; nearestX: number; nearestZ: number } {
     let nearest = Infinity;
     let nearestX = goalX;
     let nearestZ = goalZ;
-    const maxRange = 36.0;
     for (let i = 0; i < this.crowd.members.length; i++) {
       const m = this.crowd.members[i];
-      const dx = goalX - m.x;
-      const dz = goalZ - m.z;
-      const d = Math.hypot(dx, dz);
-      if (d > 1.12 && d < maxRange) {
-        const varMul = 0.72 + ((i * 29) % 13) / 22;
-        const step = Math.min(d - 1.10, speed * varMul * dt);
-        const nx = m.x + (dx / d) * step;
-        const nz = m.z + (dz / d) * step;
-        const insideHouse = nx > 13.5 && nx < 28.5 && nz > -20.5 && nz < -5.6;
-        const blocksRift = Math.hypot(nx - 0.0, nz - 28.4) < 3.4;
-        if (!insideHouse && !blocksRift) {
-          m.x = nx;
-          m.z = nz;
-          m.y = greenTerrainHeight(nx, nz) - 0.04;
-        }
-      }
       const nd = Math.hypot(goalX - m.x, goalZ - m.z);
       if (nd < nearest) {
         nearest = nd;
@@ -2105,9 +2208,11 @@ export class GreenTestWorld {
     this.riftCloseProgress = 0;
     this.signalLostReason = null;
     this.houseLingerStage = 0;
-    this.crowdStepTimer = 6.2;
+    this.crowdStepTimer = 2.8;
     this.watcherEncircleTimer = 0;
     this.watcherCloseWarned = false;
+    this.fenceWatcherSeen = false;
+    this.fenceWatcher.group.visible = true;
     this.riftWarn55 = false;
     this.riftWarn68 = false;
     this.riftWarn84 = false;
@@ -2122,6 +2227,9 @@ export class GreenTestWorld {
     this.restoreCrowdPositions();
     this.scarecrowTurned = false;
     this.scarecrow?.position.set(-2.5, 0, 2);
+    if (this.scarecrowColliderIdx >= 0) {
+      this.exteriorColliders[this.scarecrowColliderIdx] = makeBoxFromCenter(-2.5, 1.2, 2.0, 0.6, 2.8, 0.6);
+    }
     this.hatchOpened = false;
     this.bunkerEntered = false;
     this.diaryTaken = false;
@@ -2200,7 +2308,7 @@ export class GreenTestWorld {
     if (zone === 'bunker' || this.bunkerEntered) {
       if (!this.diaryTaken) return 'THE BOOK';
       if (!this.clippingsTaken) return 'THE CLIPPINGS';
-      return this.ethernetInspected ? 'CLIMB' : 'THE WALL SOCKET';
+      return 'CLIMB';
     }
     if (this.hatchOpened) return 'DOWN';
     return zone === 'exterior' ? 'THE HOUSE' : 'A HATCH IN THE FLOOR';
@@ -2216,7 +2324,8 @@ export class GreenTestWorld {
     lanternOn: boolean,
     speedRatio: number,
     isHostOrSolo: boolean,
-    isSpectating = false
+    isSpectating = false,
+    allPlayerPositions?: GreenExtraPlayerState[]
   ): { dreadBoost: number } {
     let dreadBoost = 0;
 
@@ -2227,7 +2336,7 @@ export class GreenTestWorld {
       this.grassMat.uniforms.uTime.value = elapsed;
     }
     this.updateScarecrow(playerPos, camera);
-    const showFoliage = zone === 'exterior' || zone === 'house2';
+    const showFoliage = zone === 'exterior' || zone === 'house1' || zone === 'house2';
     this.crop.mesh.visible = showFoliage;
     if (this.grassInst) this.grassInst.visible = showFoliage;
     this.crop.update(elapsed, this.fog.color, this.fog.density);
@@ -2315,7 +2424,7 @@ export class GreenTestWorld {
           : 0.0205
         : zone === 'house2'
           ? windowNightmare
-            ? 0.026
+            ? 0.014
             : 0.018
           : zone === 'bunker'
             ? 0.022
@@ -2397,12 +2506,26 @@ export class GreenTestWorld {
         dreadBoost = Math.max(dreadBoost, blobRes.proximity * 0.36 + blobRes.pain * 0.45);
       }
     }
-    if (zone === 'exterior' && this.farmlandMilitia.group.visible) {
-      // Creeps closer along the ridge ONLY when you look away (Weeping-Angel stalker!), retreats if you close in!
-      const mRes = this.farmlandMilitia.update(dt, elapsed, playerPos, false, { camera, maxChaseDist: 30, minDist: 10 });
-      if (mRes.distance < 34) dreadBoost = Math.max(dreadBoost, THREE.MathUtils.clamp(1 - mRes.distance / 34, 0.18, 0.62));
-      if (mRes.distance < 11.5 && mRes.frozenStare) {
-        this.farmlandMilitia.group.visible = false;
+    if (zone === 'exterior' && this.fenceWatcher.group.visible) {
+      // Distant motionless monochrome silhouette by the west fence; vanishes on look-away/blink after being spotted!
+      this.fenceWatcher.update(elapsed);
+      this.fenceWatcher.face(camera.position, 0.12);
+      this._scareTo.set(
+        this.fenceWatcher.group.position.x - camera.position.x,
+        1.55 - camera.position.y,
+        this.fenceWatcher.group.position.z - camera.position.z
+      );
+      const fwDist = this._scareTo.length();
+      camera.getWorldDirection(this._scareDir);
+      const fwDot = fwDist > 0.01 ? this._scareTo.divideScalar(fwDist).dot(this._scareDir) : 0;
+      if (fwDist < 38 && fwDot > 0.65) {
+        this.fenceWatcherSeen = true;
+        dreadBoost = Math.max(dreadBoost, THREE.MathUtils.clamp(1 - fwDist / 38, 0.12, 0.45));
+      } else if (this.fenceWatcherSeen && fwDot < 0.25) {
+        this.fenceWatcher.group.visible = false;
+      }
+      if (fwDist < 12.5) {
+        this.fenceWatcher.group.visible = false;
       }
     }
 
@@ -2516,10 +2639,10 @@ export class GreenTestWorld {
       this.dispatchOrApply('start_unclean_stealth');
     }
 
-    // 10. Animate TWO Colossal Grotesque Crawling Torso Unclean (Forward Crawl + REAL Aggro, Pursuit & Kill!)
+    // 10. Unified 16-second Doorway Stealth Setpiece + Displacement-Synced Colossal Unclean!
     if (this.uncleanStealthActive && (!this.uncleanKilledPlayer || isSpectating)) {
       dreadBoost = Math.max(dreadBoost, this.uncleanHunting ? 0.96 : 0.68);
-      const stealthDurationSec = 24.0;
+      const stealthDurationSec = 16.0;
       if (isHostOrSolo && !this.uncleanHunting) {
         this.uncleanStealthProgress = Math.min(1.0, this.uncleanStealthProgress + dt / stealthDurationSec);
       }
@@ -2528,47 +2651,91 @@ export class GreenTestWorld {
       }
 
       this.uncleanWarningCooldown = Math.max(0, this.uncleanWarningCooldown - dt);
-      const outsideInOpen = zone === 'exterior' && playerPos.z > -2.4;
-      const exposedOnSteps = zone === 'exterior' || playerPos.z > -6.2;
-      const safeDeepInDarkCellar = zone === 'cellar' && playerPos.z < -8.0 && !lanternOn;
-      const shiningLight = lanternOn && (zone === 'exterior' || playerPos.z > -7.8);
-      this.updateShelterFace(dt, elapsed, playerPos, speedRatio, lanternOn, crouchBlend, safeDeepInDarkCellar, isSpectating);
-      const noisy = !isSpectating && (outsideInOpen || shiningLight || (exposedOnSteps && (speedRatio > 0.38 || crouchBlend < 0.30)));
+      const evalPlayerStealth = (
+        pPos: THREE.Vector3,
+        pZone: GreenZone,
+        pLantern: boolean,
+        pCrouch: number,
+        pSpeed: number
+      ) => {
+        const outOpen = pZone === 'exterior' && pPos.z > -2.4;
+        const crouchedSafeOnSteps =
+          pZone === 'cellar' && pPos.z <= -5.2 && !pLantern && pCrouch >= 0.28 && pSpeed < 0.16;
+        const deepDark = pZone === 'cellar' && pPos.z < -7.5 && !pLantern;
+        const safe = deepDark || crouchedSafeOnSteps;
+        const lightExposed = pLantern && (pZone === 'exterior' || pPos.z > -7.2);
+        const stepExposed = (pZone === 'exterior' || pPos.z > -5.2) && (pSpeed > 0.34 || pCrouch < 0.28);
+        const noisy = outOpen || lightExposed || (!safe && stepExposed);
+        return { outOpen, lightExposed, safe, noisy };
+      };
+
+      const localEval = evalPlayerStealth(playerPos, zone, lanternOn, crouchBlend, speedRatio);
+      this.updateShelterFace(dt, elapsed, playerPos, speedRatio, lanternOn, crouchBlend, localEval.safe, isSpectating);
+
+      // Evaluate aggro across all co-op players (if provided) so teammates share the Unclean threat!
+      let outsideInOpen = !isSpectating && localEval.outOpen;
+      let shiningLight = !isSpectating && localEval.lightExposed;
+      let noisy = !isSpectating && localEval.noisy;
+      let allSafe = isSpectating || localEval.safe;
+      let huntTargetPos = playerPos;
+      let huntTargetZone = zone;
+
+      if (allPlayerPositions && allPlayerPositions.length > 0) {
+        let bestNoiseRank = outsideInOpen ? 3 : shiningLight ? 2 : noisy ? 1 : 0;
+        for (const ep of allPlayerPositions) {
+          const ev = evalPlayerStealth(
+            ep.pos,
+            ep.zone,
+            ep.lanternOn ?? false,
+            ep.crouch ?? 0,
+            ep.speedRatio ?? 0
+          );
+          if (ev.outOpen) outsideInOpen = true;
+          if (ev.lightExposed) shiningLight = true;
+          if (ev.noisy) noisy = true;
+          if (!ev.safe) allSafe = false;
+          const rank = ev.outOpen ? 3 : ev.lightExposed ? 2 : ev.noisy ? 1 : 0;
+          if (rank > bestNoiseRank) {
+            bestNoiseRank = rank;
+            huntTargetPos = ep.pos;
+            huntTargetZone = ep.zone;
+          }
+        }
+      }
 
       this.uncleanAlertLook = THREE.MathUtils.lerp(this.uncleanAlertLook, noisy || this.uncleanHunting ? 1.0 : 0.0, Math.min(1, dt * 3.0));
 
-      // Real consequences: stepping outside, shining your flashlight, or running exposed spikes aggro!
-      if (outsideInOpen) {
-        this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.72);
-      } else if (shiningLight) {
-        this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.42);
-      } else if (noisy) {
-        this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.24);
-      } else if (safeDeepInDarkCellar) {
-        this.uncleanAggro = Math.max(0.0, this.uncleanAggro - dt * 0.26);
-      } else {
-        this.uncleanAggro = Math.max(0.0, this.uncleanAggro - dt * 0.08);
+      if (this.uncleanStaggerTimer <= 0) {
+        if (outsideInOpen) {
+          this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.72);
+        } else if (shiningLight) {
+          this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.40);
+        } else if (noisy) {
+          this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.22);
+        } else if (allSafe) {
+          this.uncleanAggro = Math.max(0.0, this.uncleanAggro - dt * 0.34);
+        } else {
+          this.uncleanAggro = Math.max(0.0, this.uncleanAggro - dt * 0.10);
+        }
       }
 
       if (!this.uncleanHunting && this.uncleanAggro >= 0.55) {
         this.uncleanHunting = true;
         this.cb.onUncleanAggroBellow();
-      } else if (this.uncleanHunting && this.uncleanAggro <= 0.05 && safeDeepInDarkCellar) {
+      } else if (this.uncleanHunting && this.uncleanAggro <= 0.08 && allSafe) {
         this.uncleanHunting = false;
       }
 
       for (let i = 0; i < this.torsoRigs.length; i++) {
         const rig = this.torsoRigs[i];
         const isHunter = i === 0 && this.uncleanHunting;
-        const speedMul = isHunter ? 1.75 : 1.0;
-        const crawlPhase = elapsed * rig.speed * speedMul + rig.phaseOffset;
-
-        const heave = Math.max(0, Math.cos(crawlPhase * 2.0));
+        const prevX = rig.curX;
+        const prevZ = rig.curZ;
+        const heave = Math.max(0, Math.cos(rig.crawlPhase * 2.0));
 
         if (isHunter) {
-          // Turn directly toward player (remember: model forward is -Z, so yaw = atan2(dx, dz) + PI!)
-          const targetX = zone === 'cellar' ? 18.0 : playerPos.x;
-          const targetZ = zone === 'cellar' ? -2.2 : playerPos.z;
+          const targetX = huntTargetZone === 'cellar' ? 18.0 : huntTargetPos.x;
+          const targetZ = huntTargetZone === 'cellar' ? -2.2 : huntTargetPos.z;
           const dx = targetX - rig.curX;
           const dz = targetZ - rig.curZ;
           const dist = Math.hypot(dx, dz);
@@ -2578,46 +2745,54 @@ export class GreenTestWorld {
           while (yDiff < -Math.PI) yDiff += Math.PI * 2;
           rig.curYaw += yDiff * Math.min(1, dt * 3.8);
 
-          if (this.uncleanStaggerTimer <= 0 && dist > 4.5) {
-            const surge = (6.8 + heave * 5.8) * dt;
+          if (this.uncleanStaggerTimer <= 0 && dist > 3.2) {
+            // Cap aggro surge speed to 5.5 m/s pulsing organically with arm pulls!
+            const surgeSpeed = Math.min(5.5, 2.2 + heave * 3.3);
+            const surge = Math.min(dist - 3.0, surgeSpeed * dt);
             rig.curX += (dx / dist) * surge;
             rig.curZ += (dz / dist) * surge;
           }
 
-          // Kill player if the lunging hunter reaches them outside or at the exposed stairwell mouth!
+          // Fair kill radius (4.8m) requiring player to be outside or exposed at top of steps (z > -4.6)!
           const distToPlayer = Math.hypot(playerPos.x - rig.curX, playerPos.z - rig.curZ);
-          if (!isSpectating && distToPlayer < 10.2 && !safeDeepInDarkCellar && !this.uncleanKilledPlayer) {
+          const canBeKilled = zone === 'exterior' || playerPos.z > -4.6;
+          if (!isSpectating && this.uncleanStaggerTimer <= 0 && canBeKilled && distToPlayer < 4.8 && !this.uncleanKilledPlayer) {
             this.uncleanKilledPlayer = true;
             if (this.uncleanMistMat) this.uncleanMistMat.uniforms.uCloseKill.value = 0.95;
             this.cb.onUncleanKilledPlayer();
           }
         } else {
-          // Steady forward West-to-East crawl across the South farmland (FACING FORWARD!)
-          const travel = this.uncleanStealthProgress * 195.0;
+          // Steady West-to-East crawl visibly dragging past the torn bulkhead across the dead field!
+          const travel = this.uncleanStealthProgress * 118.0;
           const targetX = rig.baseX + travel;
-          const targetZ = rig.baseZ - travel * 0.14;
-          rig.curX = THREE.MathUtils.lerp(rig.curX, targetX, Math.min(1, dt * 3.2));
-          rig.curZ = THREE.MathUtils.lerp(rig.curZ, targetZ, Math.min(1, dt * 3.2));
-          const crawlYaw = -Math.PI * 0.44;
+          const targetZ = rig.baseZ - travel * 0.28;
+          rig.curX = THREE.MathUtils.lerp(rig.curX, targetX, Math.min(1, dt * 2.8));
+          rig.curZ = THREE.MathUtils.lerp(rig.curZ, targetZ, Math.min(1, dt * 2.8));
+          const crawlYaw = -Math.PI * 0.42;
           let yDiff = crawlYaw - rig.curYaw;
           while (yDiff > Math.PI) yDiff -= Math.PI * 2;
           while (yDiff < -Math.PI) yDiff += Math.PI * 2;
           rig.curYaw += yDiff * Math.min(1, dt * 2.0);
         }
 
-        const curY = greenTerrainHeight(rig.curX, rig.curZ) - 0.55 + heave * 0.62;
+        // Advance crawl animation phase from ACTUAL world displacement (eliminates ice-skating!)
+        const moved = Math.hypot(rig.curX - prevX, rig.curZ - prevZ);
+        if (this.uncleanStaggerTimer <= 0) {
+          rig.crawlPhase += moved * 0.28 + dt * 0.14;
+        }
+        const postHeave = Math.max(0, Math.cos(rig.crawlPhase * 2.0));
+        const curY = greenTerrainHeight(rig.curX, rig.curZ) - 0.55 + postHeave * 0.58;
         rig.root.position.set(rig.curX, curY, rig.curZ);
         rig.root.rotation.set(0, rig.curYaw, 0);
 
-        const staggerNorm = i === 0 ? THREE.MathUtils.clamp(this.uncleanStaggerTimer / 1.8, 0, 1) : 0;
+        const staggerNorm = i === 0 ? THREE.MathUtils.clamp(this.uncleanStaggerTimer / 2.6, 0, 1) : 0;
         const alertTurn = i === 0 ? -this.uncleanAlertLook * 0.85 : 0.0;
-        const headYawTarget = isHunter ? 0 : Math.sin(crawlPhase * 0.45) * 0.22 + alertTurn;
-        const headPitchTarget = isHunter ? -0.22 : -0.10 + heave * 0.08;
+        const headYawTarget = isHunter ? 0 : Math.sin(rig.crawlPhase * 0.45) * 0.22 + alertTurn;
+        const headPitchTarget = isHunter ? -0.22 : -0.10 + postHeave * 0.08;
 
-        // Full 14-bone biomechanical weighted crawl (reach -> slam -> claw-dig -> heave drag!)
         animateGiantCrawl(rig.rig, this.uncleanMistMat, {
           elapsed,
-          phase: crawlPhase,
+          phase: rig.crawlPhase,
           aggro: isHunter ? 1.0 : this.uncleanAlertLook * 0.65,
           rear: isHunter ? 0.22 : 0.0,
           staggerT: staggerNorm,
@@ -2653,8 +2828,8 @@ export class GreenTestWorld {
 
       if (!this.signalLostReason || isSpectating) {
         this.lingerElapsed += dt;
-        // Fair, well-paced rift collapse: generous indoors (150s), steady urgent outdoors (92s moving / 55s idling)
-        const closeRate = zone === 'exterior' ? (speedRatio < 0.08 ? 1 / 55 : 1 / 92) : 1 / 150;
+        // Tighter, urgent rift collapse: 52s outdoors / 80s indoors!
+        const closeRate = zone === 'exterior' ? 1 / 52 : 1 / 80;
         this.riftCloseProgress = Math.min(1, this.riftCloseProgress + dt * closeRate);
 
         const p = this.riftCloseProgress;
@@ -2712,16 +2887,12 @@ export class GreenTestWorld {
             return { dreadBoost };
           }
 
-          // Watchers visibly, eerily creep slightly closer every frame (slower than walk speed so you SEE them closing in!)
-          const creepSpeed = speedRatio < 0.08 ? 0.85 : 0.48;
-          let closest = this.creepCrowdToward(playerPos.x, playerPos.z, creepSpeed, dt);
-
-          // Subtle eerie blink-step nudges (0.65-1.15m, NEVER huge unfair teleports onto the player!)
-          const idleAccel = speedRatio < 0.08 ? 1.35 : 1.0;
-          this.crowdStepTimer -= dt * idleAccel;
+          // Unsettling dead-still statues that VHS blink-step 1.6..2.4m closer every 2.8s (NO slow 0.48 m/s sliding!)
+          let closest = this.nearestCrowdMember(playerPos.x, playerPos.z);
+          this.crowdStepTimer -= dt;
           if (this.crowdStepTimer <= 0) {
-            this.crowdStepTimer = THREE.MathUtils.lerp(6.4, 3.8, p);
-            closest = this.advanceCrowdToward(playerPos.x, playerPos.z, 0.65, 1.15, false);
+            this.crowdStepTimer = 2.8;
+            closest = this.advanceCrowdToward(playerPos.x, playerPos.z, 1.6, 2.4, false);
             this.crowd.update(target, elapsed, true);
             this.cb.onCrowdBlinkStep(closest.nearest);
           }

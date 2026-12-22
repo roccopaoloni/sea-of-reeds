@@ -59,12 +59,25 @@ export class HorrorAudio {
   private lastBedAir = -1;
   private lastBedStatic = -1;
 
+  public get lastHeartbeatTime(): number {
+    return this.audio.lastHeartbeatTime;
+  }
+
+  public get onHeartbeat(): (() => void) | undefined {
+    return this.audio.onHeartbeat;
+  }
+
+  public set onHeartbeat(cb: (() => void) | undefined) {
+    this.audio.onHeartbeat = cb;
+  }
+
   constructor(private audio: AudioEngine) {}
 
   private init(): boolean {
     if (this.ready) return true;
     const ctx = this.audio.getContext();
     const sfx = this.audio.getSfxBus();
+    const drySfx = this.audio.getDrySfxBus();
     const master = this.audio.getMasterBus();
     const amb = this.audio.getAmbienceBus();
     if (!ctx || !sfx || !master || !amb) return false;
@@ -78,8 +91,8 @@ export class HorrorAudio {
     this.wetB.gain.value = 0;
     this.convA.connect(this.wetA);
     this.convB.connect(this.wetB);
-    this.wetA.connect(master);
-    this.wetB.connect(master);
+    this.wetA.connect(drySfx ?? master);
+    this.wetB.connect(drySfx ?? master);
 
     const len = ctx.sampleRate * 4;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -106,26 +119,35 @@ export class HorrorAudio {
     lp.connect(this.bedLow);
     this.bedLow.connect(amb);
 
-    // Bed 2: a cluster at the edge of hearing. You notice it when it stops.
+    // Bed 2: soft bandpassed analog tape hiss / cold room air (replaces piercing 2-3kHz sine cluster)
     this.bedHigh = ctx.createGain();
     this.bedHigh.gain.value = 0;
-    [2093, 2117, 2217, 3136, 3171].forEach((f, i) => {
-      const o = ctx.createOscillator();
-      o.frequency.value = f;
-      const g = ctx.createGain();
-      g.gain.value = 0.05;
-      const l = ctx.createOscillator();
-      l.frequency.value = 0.07 + i * 0.043;
-      const lg = ctx.createGain();
-      lg.gain.value = 0.045;
-      l.connect(lg);
-      lg.connect(g.gain);
-      o.connect(g);
-      g.connect(this.bedHigh);
-      o.start();
-      l.start();
-    });
+    const hissSrc = ctx.createBufferSource();
+    hissSrc.buffer = this.noise;
+    hissSrc.loop = true;
+    const hissBp = ctx.createBiquadFilter();
+    hissBp.type = 'bandpass';
+    hissBp.frequency.value = 1750;
+    hissBp.Q.value = 0.9;
+    const hissLp = ctx.createBiquadFilter();
+    hissLp.type = 'lowpass';
+    hissLp.frequency.value = 3400;
+    const hissDrift = ctx.createOscillator();
+    hissDrift.type = 'sine';
+    hissDrift.frequency.value = 0.09;
+    const hissDriftG = ctx.createGain();
+    hissDriftG.gain.value = 260;
+    hissDrift.connect(hissDriftG);
+    hissDriftG.connect(hissBp.frequency);
+    const hissTrim = ctx.createGain();
+    hissTrim.gain.value = 0.26;
+    hissSrc.connect(hissBp);
+    hissBp.connect(hissLp);
+    hissLp.connect(hissTrim);
+    hissTrim.connect(this.bedHigh);
     this.bedHigh.connect(amb);
+    hissSrc.start();
+    hissDrift.start();
 
     // Bed 3: breath. Not yours.
     this.bedAir = ctx.createGain();
@@ -156,7 +178,7 @@ export class HorrorAudio {
     ns.start();
     bl.start();
 
-    // Bed 4: Silent Hill / Signalis diegetic 1974 tether-radio proximity static!
+    // Bed 4: Silent Hill / Signalis diegetic 1974 tether-radio proximity static (no piercing 1085Hz sine, routed via ambience bus!)
     this.bedStatic = ctx.createGain();
     this.bedStatic.gain.value = 0;
     const stSrc = ctx.createBufferSource();
@@ -164,20 +186,16 @@ export class HorrorAudio {
     stSrc.loop = true;
     this.staticFilter = ctx.createBiquadFilter();
     this.staticFilter.type = 'bandpass';
-    this.staticFilter.frequency.value = 1850;
-    this.staticFilter.Q.value = 2.8;
-    const stTone = ctx.createOscillator();
-    stTone.type = 'sine';
-    stTone.frequency.value = 1085;
-    const stToneGain = ctx.createGain();
-    stToneGain.gain.value = 0.09;
+    this.staticFilter.frequency.value = 1650;
+    this.staticFilter.Q.value = 2.2;
+    const stLp = ctx.createBiquadFilter();
+    stLp.type = 'lowpass';
+    stLp.frequency.value = 3100;
     stSrc.connect(this.staticFilter);
-    this.staticFilter.connect(this.bedStatic);
-    stTone.connect(stToneGain);
-    stToneGain.connect(this.bedStatic);
-    this.bedStatic.connect(master);
+    this.staticFilter.connect(stLp);
+    stLp.connect(this.bedStatic);
+    this.bedStatic.connect(amb);
     stSrc.start();
-    stTone.start();
 
     this.applySpace(this.pendingSpace);
     return true;
@@ -316,12 +334,21 @@ export class HorrorAudio {
     }
   }
 
-  private out(gain: number, pos?: THREE.Vector3, pan = 0, intimate = false, dry = false): GainNode | null {
+  private out(
+    gain: number,
+    pos?: THREE.Vector3,
+    pan = 0,
+    intimate = false,
+    dry = false,
+    ttlSec = 5.5
+  ): GainNode | null {
     if (!this.init()) return null;
     const ctx = this.audio.getContext()!;
-    const bus = dry ? this.audio.getMasterBus()! : this.audio.getSfxBus()!;
+    // Dry sounds route through the SFX volume bus (bypassing room reverb while obeying user SFX volume!)
+    const bus = dry ? (this.audio.getDrySfxBus() ?? this.audio.getSfxBus()!) : this.audio.getSfxBus()!;
     const g = ctx.createGain();
     g.gain.value = gain;
+    let panNode: AudioNode | null = null;
     if (pos) {
       const p = ctx.createPanner();
       p.panningModel = intimate && !settingsManager.get().potatoMode ? 'HRTF' : 'equalpower';
@@ -333,14 +360,24 @@ export class HorrorAudio {
       p.positionZ.value = pos.z;
       g.connect(p);
       p.connect(bus);
+      panNode = p;
     } else if (pan !== 0) {
       const p = ctx.createStereoPanner();
       p.pan.value = pan;
       g.connect(p);
       p.connect(bus);
+      panNode = p;
     } else {
       g.connect(bus);
     }
+    window.setTimeout(() => {
+      try {
+        g.disconnect();
+        panNode?.disconnect();
+      } catch {
+        // ignore
+      }
+    }, Math.max(600, Math.round((ttlSec + 0.5) * 1000)));
     return g;
   }
 
@@ -469,53 +506,38 @@ export class HorrorAudio {
     }
   }
 
-  /** A child, humming something. The tune never resolves. */
+  /** Distant breathy child-like whisper resonance in the dark — eerie formant-filtered air, never chiptune melody. */
   public childHum(pos: THREE.Vector3, power = 1): void {
-    const o = this.out(0.22 * power, pos);
+    const o = this.out(0.28 * power, pos, 0, false, false, 7.2);
     if (!o) return;
     const ctx = this.audio.getContext()!;
-    const notes = [0, 3, 2, 0, -2, 0, 3, 5, 3, 2];
-    const lens = [0.5, 0.5, 0.5, 0.9, 0.5, 0.5, 0.5, 0.9, 0.5, 1.3];
-    let t = ctx.currentTime + 0.05;
-    notes.forEach((n, i) => {
-      const f = 392 * Math.pow(2, n / 12) * (0.985 + Math.random() * 0.02);
-      for (const [mul, amp] of [[1, 0.5], [2, 0.11]] as const) {
-        const osc = ctx.createOscillator();
-        osc.type = mul === 1 ? 'triangle' : 'sine';
-        osc.frequency.setValueAtTime(f * mul * 0.97, t);
-        osc.frequency.linearRampToValueAtTime(f * mul, t + 0.09);
-        const vib = ctx.createOscillator();
-        vib.frequency.value = 5.4;
-        const vg = ctx.createGain();
-        vg.gain.value = 14;
-        vib.connect(vg);
-        vg.connect(osc.detune);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(amp, t + 0.08);
-        g.gain.setValueAtTime(amp, t + lens[i] * 0.7);
-        g.gain.linearRampToValueAtTime(0.0001, t + lens[i]);
-        osc.connect(g);
-        g.connect(o);
-        osc.start(t);
-        vib.start(t);
-        osc.stop(t + lens[i] + 0.05);
-        vib.stop(t + lens[i] + 0.05);
-      }
-      t += lens[i] * 0.95;
-    });
+    const t0 = ctx.currentTime + 0.05;
+    // Three uneven breathy formant phrases that drift slightly flat like air across a hollow doorway
+    const phrases: Array<[number, number, number, number]> = [
+      [0.0, 1.55, 580, 1240],
+      [1.85, 1.85, 510, 1080],
+      [4.0, 2.2, 460, 960],
+    ];
+    for (const [offset, dur, f1, f2] of phrases) {
+      const t = t0 + offset;
+      // Whispering breath bed
+      this.noiseBurst(o, t, dur, 0.28, 'bandpass', f1, f1 * 0.91, 6.2);
+      this.noiseBurst(o, t + 0.06, dur * 0.88, 0.16, 'bandpass', f2, f2 * 0.87, 7.5);
+      // Ultra-soft off-pitch ghost cavity resonance (heavily filtered noise, no gameboy oscillators)
+      this.noiseBurst(o, t + 0.12, dur * 0.76, 0.11, 'bandpass', f1 * 0.64, f1 * 0.59, 13.0);
+    }
   }
 
   /** Four bars of a hymn from a world that has only the one. Lean formant-filtered choir (22 nodes vs 180!). */
   public hymn(opts: { pos?: THREE.Vector3; power?: number; slow?: number; detune?: number } = {}): number {
-    const o = this.out(0.32 * (opts.power ?? 1), opts.pos);
+    const slow = opts.slow ?? 1;
+    const beat = 1.55 * slow;
+    const total = beat * 5;
+    const o = this.out(0.32 * (opts.power ?? 1), opts.pos, 0, false, false, total + 1.0);
     if (!o) return 0;
     const ctx = this.audio.getContext()!;
-    const slow = opts.slow ?? 1;
     const chords = [[0, 7, 12, 16], [-2, 5, 10, 14], [-4, 3, 8, 12], [-5, 2, 7, 11], [0, 7, 12, 15]];
     const vowels = [[700, 1150], [420, 820], [520, 1600], [420, 820], [620, 1050]];
-    const beat = 1.55 * slow;
-    const total = beat * chords.length;
     const t0 = ctx.currentTime + 0.05;
 
     const wow = ctx.createOscillator();
@@ -616,8 +638,7 @@ export class HorrorAudio {
 
   /** Any recorded sound, backwards (cached to prevent buffer allocation churn). */
   public async reversed(id: SoundId, opts: { volume: number; rate?: number; pos?: THREE.Vector3 }): Promise<void> {
-    const o = this.out(opts.volume, opts.pos, 0, true);
-    if (!o) return;
+    if (!this.init()) return;
     const ctx = this.audio.getContext()!;
     let rev = this.reversedCache.get(id);
     if (!rev) {
@@ -629,34 +650,48 @@ export class HorrorAudio {
       for (let i = 0; i < a.length; i++) b[i] = a[a.length - 1 - i];
       this.reversedCache.set(id, rev);
     }
+    const rate = opts.rate ?? 1;
+    const o = this.out(opts.volume, opts.pos, 0, true, false, rev.duration / Math.max(0.2, rate) + 0.6);
+    if (!o) return;
     const s = ctx.createBufferSource();
     s.buffer = rev;
-    s.playbackRate.value = opts.rate ?? 1;
+    s.playbackRate.value = rate;
     s.connect(o);
+    s.onended = () => {
+      try {
+        s.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     s.start();
   }
 
-  /** Wet organic swallow / peristalsis. */
+  /** Wet organic swallow / peristalsis: viscous lowpass bursts, wet crackles & deep resonant sub-thud. */
   public swallow(power = 1): void {
-    const o = this.out(0.9 * power);
+    const o = this.out(0.9 * power, undefined, 0, false, false, 2.0);
     if (!o) return;
     const ctx = this.audio.getContext()!;
     const t = ctx.currentTime;
-    for (let i = 0; i < 9; i++) {
-      const tt = t + i * 0.07 + Math.random() * 0.05;
-      const osc = ctx.createOscillator();
-      osc.frequency.setValueAtTime(90 + Math.random() * 130, tt);
-      osc.frequency.exponentialRampToValueAtTime(260 + Math.random() * 320, tt + 0.07);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, tt);
-      g.gain.linearRampToValueAtTime(0.26, tt + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.001, tt + 0.09);
-      osc.connect(g);
-      g.connect(o);
-      osc.start(tt);
-      osc.stop(tt + 0.1);
+    // Deep sub-bass peristaltic contraction thud
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(76, t);
+    sub.frequency.exponentialRampToValueAtTime(28, t + 0.58);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, t);
+    sg.gain.linearRampToValueAtTime(0.55, t + 0.05);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.65);
+    sub.connect(sg);
+    sg.connect(o);
+    sub.start(t);
+    sub.stop(t + 0.68);
+    // Wet viscous crackles & downward squelch bursts (zero upward bloop sines)
+    for (let i = 0; i < 6; i++) {
+      const tt = t + i * 0.095 + Math.random() * 0.04;
+      this.noiseBurst(o, tt, 0.045 + Math.random() * 0.03, 0.38, 'bandpass', 620 + Math.random() * 380, 190, 3.6);
     }
-    this.noiseBurst(o, t, 0.8, 0.6, 'lowpass', 900, 140, 0.9);
+    this.noiseBurst(o, t, 0.85, 0.64, 'lowpass', 780, 130, 1.1);
   }
 
   /** Visceral wet mauling / impact crunch + snapping bone + brief radio-squelch distortion. */
@@ -684,52 +719,71 @@ export class HorrorAudio {
     this.noiseBurst(o, t + 0.22, 0.28, 0.55, 'bandpass', 1100, 260, 1.4);
   }
 
-  /** Overwatcher Eye optical lock-on: eerie Faithful OS angelic-tritone chime + rising iris servo scream. */
+  /** Overwatcher Eye optical lock-on: cold analog CRT degauss hum + low tape-flutter groan + aperture snap. */
   public eyeLockOn(pos?: THREE.Vector3, power = 1): void {
-    const o = this.out(0.48 * power, pos);
+    const o = this.out(0.54 * power, pos, 0, false, false, 2.2);
     if (!o) return;
     const ctx = this.audio.getContext()!;
     const t = ctx.currentTime;
-    // Chilling Faithful OS broadcast bell triad decaying into a sinister tritone
-    for (const [freq, delay, det] of [
-      [1046.5, 0.0, 0],
-      [1318.5, 0.08, -7],
-      [740.0, 0.17, 11], // sinister F# tritone!
-      [1480.0, 0.25, -14],
+
+    // Cold CRT degauss coil thrum (60Hz + 120Hz saturated transformer decay)
+    const sh = ctx.createWaveShaper();
+    sh.curve = this.getStingerCurve() as Float32Array<ArrayBuffer>;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420, t);
+    lp.frequency.exponentialRampToValueAtTime(110, t + 1.15);
+    sh.connect(lp);
+    lp.connect(o);
+
+    for (const [f0, f1, amp] of [
+      [62, 54, 0.44],
+      [124, 108, 0.24],
     ] as const) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, t + delay);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.96, t + delay + 0.92);
-      osc.detune.value = det;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t + delay);
-      g.gain.linearRampToValueAtTime(0.24, t + delay + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + delay + 0.95);
-      osc.connect(g);
-      g.connect(o);
-      osc.start(t + delay);
-      osc.stop(t + delay + 0.98);
+      const coil = ctx.createOscillator();
+      coil.type = 'sawtooth';
+      coil.frequency.setValueAtTime(f0, t);
+      coil.frequency.exponentialRampToValueAtTime(f1, t + 1.15);
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, t);
+      cg.gain.linearRampToValueAtTime(amp, t + 0.018);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t + 1.25);
+      coil.connect(cg);
+      cg.connect(sh);
+      coil.start(t);
+      coil.stop(t + 1.3);
     }
-    // Mechanical aperture snap + rising bio-optical servo whine
-    this.noiseBurst(o, t, 0.045, 0.72, 'highpass', 3200, 1400, 1.8);
-    const servo = ctx.createOscillator();
-    servo.type = 'sawtooth';
-    servo.frequency.setValueAtTime(290, t);
-    servo.frequency.exponentialRampToValueAtTime(1720, t + 0.48);
+
+    // Low tape-flutter groan
+    const groan = ctx.createOscillator();
+    groan.type = 'sawtooth';
+    groan.frequency.setValueAtTime(98, t + 0.04);
+    groan.frequency.exponentialRampToValueAtTime(64, t + 1.05);
+    const flutter = ctx.createOscillator();
+    flutter.frequency.value = 6.5;
+    const fg = ctx.createGain();
+    fg.gain.value = 32;
+    flutter.connect(fg);
+    fg.connect(groan.detune);
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = 1320;
-    bp.Q.value = 3.8;
-    const sg = ctx.createGain();
-    sg.gain.setValueAtTime(0.0001, t);
-    sg.gain.linearRampToValueAtTime(0.22, t + 0.05);
-    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.56);
-    servo.connect(bp);
-    bp.connect(sg);
-    sg.connect(o);
-    servo.start(t);
-    servo.stop(t + 0.6);
+    bp.frequency.setValueAtTime(340, t + 0.04);
+    bp.frequency.exponentialRampToValueAtTime(160, t + 1.05);
+    bp.Q.value = 2.6;
+    const gg = ctx.createGain();
+    gg.gain.setValueAtTime(0.0001, t + 0.04);
+    gg.gain.linearRampToValueAtTime(0.28, t + 0.12);
+    gg.gain.exponentialRampToValueAtTime(0.0001, t + 1.15);
+    groan.connect(bp);
+    bp.connect(gg);
+    gg.connect(o);
+    groan.start(t + 0.04);
+    flutter.start(t + 0.04);
+    groan.stop(t + 1.2);
+    flutter.stop(t + 1.2);
+
+    // Crisp brass aperture snap
+    this.noiseBurst(o, t, 0.036, 0.68, 'bandpass', 2400, 900, 2.2);
   }
 
   /** Mechanical brass camera aperture shutter snap on Overwatcher Eye focus shift. */
@@ -817,31 +871,33 @@ export class HorrorAudio {
     this.noiseBurst(o, t, 0.85, 0.65, 'bandpass', 1850, 480, 1.6);
   }
 
-  /** Tears-Husk ragged drowning breath rattling inside cracked rubber breathing mask + neck-bone crack! */
+  /** Tears-Husk ragged drowning breath rattling inside cracked rubber breathing mask + wet crackles & bone snap. */
   public huskGurgle(pos?: THREE.Vector3, power = 1): void {
-    const o = this.out(0.55 * power, pos);
+    const o = this.out(0.55 * power, pos, 0, false, false, 2.2);
     if (!o) return;
     const ctx = this.audio.getContext()!;
     const t = ctx.currentTime;
     // Wet rubber-mask inhalation wheeze
-    this.noiseBurst(o, t, 0.62, 0.44, 'bandpass', 580, 1450, 3.2);
-    this.noiseBurst(o, t + 0.42, 0.55, 0.36, 'bandpass', 1100, 360, 2.8);
-    // Wet fluid bubbles rattling in throat
+    this.noiseBurst(o, t, 0.62, 0.44, 'bandpass', 580, 1280, 3.2);
+    this.noiseBurst(o, t + 0.42, 0.55, 0.36, 'bandpass', 980, 320, 2.8);
+    // Wet viscous mucus crackles in throat (filtered noise bursts, zero cartoon sine bloops)
     for (let i = 0; i < 6; i++) {
       const tt = t + 0.08 + i * 0.085 + Math.random() * 0.03;
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(125 + Math.random() * 95, tt);
-      osc.frequency.exponentialRampToValueAtTime(340 + Math.random() * 220, tt + 0.065);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, tt);
-      g.gain.linearRampToValueAtTime(0.24, tt + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, tt + 0.08);
-      osc.connect(g);
-      g.connect(o);
-      osc.start(tt);
-      osc.stop(tt + 0.09);
+      this.noiseBurst(o, tt, 0.032 + Math.random() * 0.025, 0.34, 'bandpass', 880 + Math.random() * 520, 240, 4.4);
     }
+    // Deep muffled chest heave thud
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(84, t + 0.06);
+    sub.frequency.exponentialRampToValueAtTime(34, t + 0.36);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, t + 0.06);
+    sg.gain.linearRampToValueAtTime(0.32, t + 0.09);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+    sub.connect(sg);
+    sg.connect(o);
+    sub.start(t + 0.06);
+    sub.stop(t + 0.4);
     // Dry cervical bone crack during head seizure!
     this.noiseBurst(o, t + 0.14, 0.038, 0.82, 'bandpass', 2400, 750, 2.2);
   }
@@ -870,28 +926,29 @@ export class HorrorAudio {
     pop.stop(t + 0.34);
   }
 
-  /** SeepMass churning tar bubbles + faint muffled drowning chorus whispering from inside the brown sludge. */
+  /** SeepMass churning tar squelches + faint muffled drowning chorus whispering from inside the brown sludge. */
   public seepWhisper(pos?: THREE.Vector3, power = 1): void {
-    const o = this.out(0.52 * power, pos);
+    const o = this.out(0.52 * power, pos, 0, false, false, 2.4);
     if (!o) return;
     const ctx = this.audio.getContext()!;
     const t = ctx.currentTime;
-    // Wet viscous tar-bubble pops
+    // Wet viscous tar squelch crackles & deep sludge thud (zero upward sine bloops)
     for (let i = 0; i < 5; i++) {
       const tt = t + i * 0.14 + Math.random() * 0.07;
-      const b = ctx.createOscillator();
-      b.type = 'sine';
-      b.frequency.setValueAtTime(68 + Math.random() * 55, tt);
-      b.frequency.exponentialRampToValueAtTime(210 + Math.random() * 140, tt + 0.09);
-      const bg = ctx.createGain();
-      bg.gain.setValueAtTime(0.0001, tt);
-      bg.gain.linearRampToValueAtTime(0.22, tt + 0.018);
-      bg.gain.exponentialRampToValueAtTime(0.0001, tt + 0.11);
-      b.connect(bg);
-      bg.connect(o);
-      b.start(tt);
-      b.stop(tt + 0.12);
+      this.noiseBurst(o, tt, 0.055 + Math.random() * 0.04, 0.34, 'bandpass', 540 + Math.random() * 280, 150, 3.8);
     }
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(64, t);
+    sub.frequency.exponentialRampToValueAtTime(28, t + 0.72);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, t);
+    sg.gain.linearRampToValueAtTime(0.32, t + 0.08);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.78);
+    sub.connect(sg);
+    sg.connect(o);
+    sub.start(t);
+    sub.stop(t + 0.82);
     // Muffled absorbed human chorus groaning through liquid formants
     for (const [f, formant] of [
       [138, 480],
@@ -908,7 +965,7 @@ export class HorrorAudio {
       bp.Q.value = 5.5;
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.16, t + 0.35);
+      g.gain.linearRampToValueAtTime(0.14, t + 0.35);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 1.25);
       osc.connect(bp);
       bp.connect(g);
@@ -916,7 +973,7 @@ export class HorrorAudio {
       osc.start(t);
       osc.stop(t + 1.28);
     }
-    this.noiseBurst(o, t + 0.05, 0.95, 0.32, 'lowpass', 640, 220, 1.4);
+    this.noiseBurst(o, t + 0.05, 0.95, 0.36, 'lowpass', 640, 190, 1.4);
   }
 
   /** SeepMass ankle-snare latch: visceral wet suction grab + heavy sub-bass downward pull! */
@@ -1005,20 +1062,9 @@ export class HorrorAudio {
       src.stop(cur + dur + 0.03);
       vib.stop(cur + dur + 0.03);
 
-      // Wet liquid throat pop between syllables
+      // Wet viscous throat squelch crackle between syllables (replaces upward sine bloop)
       if (!muffled && Math.random() < 0.65) {
-        const pop = ctx.createOscillator();
-        pop.type = 'sine';
-        pop.frequency.setValueAtTime(110 + Math.random() * 75, cur + dur * 0.5);
-        pop.frequency.exponentialRampToValueAtTime(310 + Math.random() * 140, cur + dur * 0.5 + 0.055);
-        const pg = ctx.createGain();
-        pg.gain.setValueAtTime(0.0001, cur + dur * 0.5);
-        pg.gain.linearRampToValueAtTime(0.16, cur + dur * 0.5 + 0.012);
-        pg.gain.exponentialRampToValueAtTime(0.0001, cur + dur * 0.5 + 0.065);
-        pop.connect(pg);
-        pg.connect(master);
-        pop.start(cur + dur * 0.5);
-        pop.stop(cur + dur * 0.5 + 0.075);
+        this.noiseBurst(master, cur + dur * 0.5, 0.045, 0.24, 'bandpass', 720 + Math.random() * 280, 210, 4.2);
       }
 
       cur += dur + 0.04 + Math.random() * 0.14;
@@ -1221,22 +1267,27 @@ export class HorrorAudio {
     sub.stop(t + sec + 0.4);
   }
 
-  /** Brief traumatic high-frequency ear-ringing tinnitus (bone-dry inside your skull!). */
+  /** Subtle muted tinnitus ring (capped frequency & gain so it is never ear-splitting on headphones). */
   public earRing(intensity = 0.65, dur = 2.6): void {
-    const o = this.out(0.068 * intensity, undefined, 0, false, true);
+    const capped = Math.min(0.65, Math.max(0, intensity));
+    const o = this.out(0.022 * capped, undefined, 0, false, true, dur + 0.5);
     if (!o) return;
     const ctx = this.audio.getContext()!;
     const t = ctx.currentTime;
-    for (const f of [6420, 6465]) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 3400;
+    lp.connect(o);
+    for (const f of [2920, 2948]) {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.value = f;
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.45, t + 0.08);
+      g.gain.linearRampToValueAtTime(0.32, t + 0.1);
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
       osc.connect(g);
-      g.connect(o);
+      g.connect(lp);
       osc.start(t);
       osc.stop(t + dur + 0.05);
     }
@@ -1328,7 +1379,7 @@ export class HorrorAudio {
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + 0.35;
       const p = new THREE.Vector3(center.x + Math.cos(ang) * 0.95, center.y + 0.1 + (i % 2) * 0.12, center.z + Math.sin(ang) * 0.95);
-      const o = this.out(0.28 + (i % 2) * 0.09, p, 0, false, true);
+      const o = this.out(0.28 + (i % 2) * 0.09, p, 0, false, true, duration + 2.0);
       if (!o) continue;
       const t0 = ctx.currentTime + 0.35 + i * 0.85;
       for (let b = 0; b < 3; b++) {

@@ -26,15 +26,73 @@ SUBJECT_VOICE = "en-US-AndrewMultilingualNeural"
 
 # Lines whose dialogue text was revised during the overhaul (re-synthesize to match script.ts)
 REVISED_IDS = {
+    "hub_phone_4",
+    "blue_giant_overhead",
+    "green_unclean_aggro",
+    "green_groan_vibe",
     "violet_intro",
     "violet_chamber_open",
     "violet_expressway_bellow",
     "violet_sprint_retry",
+    "violet_car_chastise",
+    "violet_car_dash",
+    "violet_escort_here",
+    "violet_tether_cut",
+    "violet_city_blank_house",
+    "violet_city_blank_house_subj",
+    "violet_city_blank_shop",
+    "violet_city_eye_alert",
+    "violet_city_husk_breach",
+    "violet_city_militia",
+    "violet_city_peeker",
+    "violet_city_midtown",
+    "violet_city_core",
+    "violet_city_home2",
+    "violet_city_icecream",
+    "violet_city_park",
+    "violet_city_cemetery",
+    "violet_city_diner",
+    "violet_city_menu",
+    "violet_city_marquee",
+    "violet_city_cinema",
+    "violet_city_tvwall",
+    "violet_city_laundromat",
+    "violet_city_change",
+    "violet_city_statue",
+    "violet_city_subway2",
+    "violet_city_mannequins",
+    "violet_city_ticker",
+    "violet_city_mercer",
+    "violet_city_hotel",
+    "violet_city_hotelbell",
+    "violet_maul_1",
+    "violet_maul_2",
+    "violet_maul_3",
+    "violet_maul_4",
+    "violet_epilogue_later",
     "yellow_hymn_warn",
     "yellow_hymn_safe",
+    "yellow_ride_3",
+    "yellow_ride_subj",
+    "yellow_vault_lock",
+    "yellow_vault_caught",
+    "yellow_crawler",
+    "yellow_cam",
+    "yellow_crawler_wakes",
+    "yellow_final_reveal",
+    "yellow_final_turn",
+    "yellow_final_remind",
+    "yellow_final_reflect",
+    "yellow_final_open",
+    "yellow_mimic_caught",
+    "yellow_retry",
+    "yellow_caught",
     "red_tanks",
     "end_unclean_2",
     "end_unclean_4",
+    "photo_harvester",
+    "photo_mimic",
+    "photo_self_armed",
 }
 
 ENTRY_RE = re.compile(
@@ -115,7 +173,7 @@ async def sync_voices(force_ids: set[str]) -> None:
         for attempt in range(4):
             try:
                 comm = edge_tts.Communicate(text=entry["text"], voice=voice, rate=rate, pitch=pitch)
-                await comm.save(out_path)
+                await asyncio.wait_for(comm.save(out_path), timeout=20.0)
                 last_err = None
                 break
             except Exception as err:
@@ -131,6 +189,10 @@ async def sync_voices(force_ids: set[str]) -> None:
         tag = "GHOST  " if entry["ghost"] else f"{entry['who']:7s}"
         print(f"  OK  {line_id:30s} [{tag}] {size:6d} B", flush=True)
         await asyncio.sleep(0.25)
+
+    # Prune deleted/orphan keys from manifest
+    for orphan in [k for k in list(manifest.keys()) if k not in entries]:
+        del manifest[orphan]
 
     for line_id, entry in entries.items():
         if line_id not in manifest:

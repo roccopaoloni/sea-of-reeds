@@ -96,49 +96,49 @@ export const DOCUMENTS = {
 
   yellow_herval_memo: {
     style: 'hand',
-    title: 'HARD SYSTEMS WATCH · HERVAL TOLIWIS',
+    title: 'SHIFT NOTE · HERVAL TOLIWIS',
     date: 'FLOOR +115 · 1953',
     front: [
-      'Twenty-three years watching the Sinful descend into His Holy Tears below Floor −110. Today five of the lower vats cracked from the inside.',
-      'The glass Eyes still sweep the lower gantry. When one lingers on a walkway, whatever circles the vats below stops crawling and looks up.',
-      'Whenever the hymn tape slips on 115, stay out of the aisles and douse your lamp. The Clerk only counts what moves or shines.',
+      'Three weeks since anyone came up from fifty-four. The hymn tape still runs on the ceiling speakers, except when the reel drags.',
+      'When the singing stops, do not turn your back on the aisles. One of the desks at the far end is never empty anymore, and it only changes seats when nobody is looking.',
+      'I went down to one-ten once to check the catwalk bolts. The tanks below the grating are warm, and the steel is rusted through.',
     ],
-    back: 'The High Fathers told us He brought the Tears to cleanse our guilt.\n\nHe did not cleanse it. He kept it in the tanks.',
+    back: 'Someone sits at my desk on the late shift.\n\nHe wears my coat.\nHe copies my handwriting better than I do.',
   },
 
   yellow_milamitz_note: {
     style: 'hand',
-    title: 'FIELD KIT · STANLEE MILAMITZ',
-    date: 'SAFE −54 · RECOVERED',
+    title: 'NOTEBOOK · STANLEE MILAMITZ',
+    date: 'SAFE −54 · 1953',
     front: [
-      'I locked the six-chamber piece in fifty-four before the lifts stopped coming back empty.',
-      'Lead only rings off the brass Militia like a chapel bell, driving them back a stride. Yet when I fired into the dark below the gantry, the giant hesitated—as though for one second it remembered its own name.',
-      'Do not count the stains on the elevator wall. One of them is taller than the rest.',
+      'Locked the six-shot in fifty-four before the elevator stopped coming back empty. I left the combination on my screen upstairs in case anyone still has a key to the floor.',
+      'Do not expect the rounds to put anything down. I fired twice in the vault corridor and it only stepped back, staring at its own chest as if it had forgotten what it was wearing.',
+      'If the cab lights go out between floors, keep your hands in your pockets. Do not count the marks on the brass.',
     ],
     back: 'When the lights came back in the lift I asked who was standing behind me.\n\nNo one answered. The weight gauge read fifteen.',
   },
 
   red_agent_report: {
     style: 'print',
-    title: 'FINAL EXTRACTION LOG · AGENT ·-··-·',
-    date: 'CENTRAL ARRAY · SUB-LEVEL',
+    title: 'FIELD LOG · ENTRY 093-R',
+    date: 'ANNEX 093 · PRIOR DESCENT',
     front: [
-      'The circular chamber holds ten thousand mirrors—every one keyed to a colour of regret. Beyond the east glass run the blue-liquid conduits and what remains of Him.',
-      'The Holy Union harvested His Tears to wash away human sin. Every vessel they created was fed back into the Array so He could learn our shapes.',
-      'WARNING: Tube 10 houses a technician who did not come back alone. Rounds only stall it—it bleeds green-brown Tears, not blood. The bulkhead steam lines purge the conduit locks when containment fails.',
+      'CARRIER 4%. Rotunda above holds roughly ten thousand discs; one slot behind entry point is vacant. Mainframe printers are outputting Annex shift logs dated after my departure.',
+      'CONDUIT CHECK: Ten upright glass cylinders beyond the lower hatch. Cylinder 10 holds a harness identical to ours. Glass is hairline-fractured; manual steam-line valves on the east and west bulkheads override the far blast door if pressure drops.',
+      'OBSERVATION: East window is not a wall. Do not remain at the glass once the red lamp begins cycling.',
     ],
-    back: 'If you carried film through the glass, show Control what stands behind you.\n\nThe mirror lies. Silver halide does not.',
+    back: 'If you still have film at the last mirror, expose a frame before you touch the glass.\n\nThe mirror lies.\nSilver halide does not.',
   },
 
   red_harvest_edict: {
     style: 'print',
-    title: 'EDICT OF THE HIGH FATHERS · X-549',
-    date: 'HOLY UNION · YEAR 350',
+    title: 'DECREE X-549 · OFFICE OF THE HIGH FATHERS',
+    date: 'HOLY UNION · ARCHIVE COPY',
     front: [
-      'HE ARRIVED THREE HUNDRED AND FIFTY YEARS PAST. HE GAVE US ENGINE, GLASS, AND LIGHT.',
-      'HE DECLARED THE WORLD UNCLEAN AND DEPARTED SO WE MIGHT PURGE THE SINFUL IN HIS HOLY TEARS.',
-      'THE CLEAN SHALL ASCEND TO STAR EYE EDEN. THE UNCLEAN SHALL WAIT IN THE ARRAY UNTIL HE RETURNS.',
+      'Three hundred and fifty years ago the Door stood open, and what came through gave us light, glass, and the Tears.',
+      'By decree of the High Fathers, the Unclean are committed to the vessels until no separate voice remains among them.',
+      'The Clean shall be counted and called home. No door shall be unbarred from the outside.',
     ],
-    back: 'He never left.\nLook through the east glass when the red lamp blinks.\nHe is still waiting for someone to open a door from the other side.',
+    back: 'He never went back through the glass.\n\nLook east when the lamp blinks.\nHe is waiting for someone on our side to open a door.',
   },
 } satisfies Record<string, GameDocument>;

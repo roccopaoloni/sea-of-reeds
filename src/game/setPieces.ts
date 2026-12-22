@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AudioEngine } from '../engine/audio';
 import { HorrorAudio } from '../engine/horrorAudio';
+import { invalidateLightCache } from '../engine/lightBudget';
 import { RadioVoiceEngine } from '../engine/radioVoice';
 import type { BlueTestWorld } from './blueTestWorld';
 import type { VioletTestWorld } from './violetTestWorld';
@@ -26,10 +27,9 @@ export class BlueHall {
   private answers: Array<{ t: number; door: string }> = [];
   private answered = new Set<string>();
   private figure = new SoloWatcher('man', 0.3);
-  private act: 'idle' | 'lamp' | 'gone' | 'walk' | 'ahead' | 'empty' | 'near' | 'done' = 'idle';
+  private act: 'idle' | 'lamp' | 'gone' | 'walk' | 'done' = 'idle';
   private t = 0;
   private stepIn = 0;
-  private stride = 0;
   private timers: number[] = [];
 
   constructor(private kit: SetPieceKit) {}
@@ -150,75 +150,27 @@ export class BlueHall {
       }
       case 'walk':
         // Somebody in step with you, not quite. Behind, as far as you can tell.
-        this.footfall(dt, pos, moving, cam.getWorldDirection(new THREE.Vector3()).setY(0).normalize().multiplyScalar(-2.6));
-        if (pos.z > -131) {
-          // It was never behind you.
-          this.cut(0.75);
-          this.figure.material.uniforms.uExposure.value = 0.3;
-          this.figure.group.position.set(0.1, floor, pos.z + 6.4);
-          this.figure.group.rotation.set(0, 0, 0);
-          w.scene.add(this.figure.group);
-          this.to('ahead');
-        }
-        break;
-      case 'ahead': {
-        const g = this.figure.group;
-        if (this.t < 0.75) break;
-        if (this.t - dt < 0.75) k.horror.holdBreath(7);
-        // Keeps its distance. Stops when you stop. Never turns round.
-        const z = THREE.MathUtils.damp(g.position.z, Math.max(g.position.z, pos.z + 5.6), 5, dt);
-        if (moving) this.stride += dt * 5.4;
-        g.position.set(0.1 + Math.sin(this.stride) * 0.05, floor + Math.abs(Math.sin(this.stride)) * 0.035, z);
-        g.rotation.z = Math.sin(this.stride) * 0.022;
-        this.footfall(dt, pos, moving, new THREE.Vector3(0, 0, 5.6));
-        if (pos.z > -122.5) {
-          this.cut(0.7);
-          g.removeFromParent();
-          this.to('empty');
-        }
-        break;
-      }
-      case 'empty':
-        if (this.t > 0.7) this.footfall(dt, pos, moving, new THREE.Vector3(0, 0, 3));
-        if (pos.z > -117) {
-          this.cut(0.95);
-          k.horror.holdBreath(3);
-          this.to('near');
-        }
-        break;
-      case 'near': {
-        const at = 0.95;
-        if (this.t > at && this.t - dt <= at) {
-          const g = this.figure.group;
-          const dir = cam.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
-          g.position.copy(pos).addScaledVector(dir, 1.15);
-          g.position.x = THREE.MathUtils.clamp(g.position.x, -0.7, 0.7);
-          g.position.y = floor - 0.16;
-          g.rotation.set(0, 0, 0);
-          this.figure.material.uniforms.uExposure.value = 0.34;
-          (this.figure.material.uniforms.uKey.value as THREE.Vector3).copy(dir).multiplyScalar(-0.35).add(new THREE.Vector3(0.75, 0.6, 0));
-          this.figure.face(cam.position, 0.42);
-          w.scene.add(g);
-          k.horror.stinger(1, 1.8);
-          k.glitch(0.35);
-          k.shake(0.035);
-        }
-        if (this.t > at + 0.75) {
-          k.dark(0.4);
+        this.footfall(dt, pos, moving, cam.getWorldDirection(new THREE.Vector3()).setY(0).normalize().multiplyScalar(-2.4));
+        if (pos.z > -131.5 || this.t > 14) {
+          // Brief <=0.22s lamp flicker + cold breath right behind your neck as the corridor ends.
+          this.cut(0.18);
+          k.horror.breath(0.28, 1.05, true);
           this.finish(w);
         }
         break;
-      }
     }
   }
 
-  /** The lamp in your hand goes out, and comes back by itself. */
+  /** The lamp in your hand goes out briefly (capped <=0.22s so movement never feels frozen), then snaps back. */
   private cut(sec: number): void {
+    const dur = Math.min(0.22, Math.max(0.08, sec));
     const k = this.kit;
-    k.dark(sec);
+    k.dark(dur);
     k.lantern(true);
     k.audio.playOneShot('sfx_switch', { volume: 0.7, rate: 0.6 });
-    window.setTimeout(() => k.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.85 }), sec * 1000 - 60);
+    this.later(Math.max(40, Math.round(dur * 1000) - 40), () =>
+      k.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.85 })
+    );
   }
 
   private footfall(dt: number, pos: THREE.Vector3, moving: boolean, from: THREE.Vector3): void {
@@ -357,9 +309,14 @@ export const THIRTEEN_RIDE = 16.5;
  * the elevator beside you, facing forward like one of the passengers before snapping her head toward you.
  */
 export class ThirteenthFloor {
+  public active = false;
   private figure = new SoloWatcher('woman', 0.56);
   private corridor = new THREE.Group();
   private hallLight = new THREE.PointLight(0xc8d4ff, 0, 14, 1.35);
+
+  public isActive(): boolean {
+    return this.active;
+  }
 
   constructor(private kit: SetPieceKit) {
     // A real, dim, abandoned 13th-floor corridor — NOT a flat black box — so the impossible
@@ -442,11 +399,14 @@ export class ThirteenthFloor {
   }
 
   public reset(): void {
+    const prevScene = this.hallLight.parent as THREE.Scene | null;
+    this.active = false;
     this.figure.group.removeFromParent();
     this.corridor.removeFromParent();
     this.corridor.visible = false;
     this.hallLight.removeFromParent();
     this.hallLight.intensity = 0;
+    if (prevScene && (prevScene as THREE.Scene).isScene) invalidateLightCache(prevScene);
   }
 
   /** Returns the floor number to display (flashes 13 during the stop). `t` is seconds since descent began. */
@@ -479,7 +439,9 @@ export class ThirteenthFloor {
 
       this.hallLight.position.set(cab.centerX, cab.floorY + 2.72, cab.doorZ + out * 2.1);
       this.hallLight.intensity = 0;
+      this.active = true;
       w.scene.add(this.corridor, g, this.hallLight);
+      invalidateLightCache(w.scene);
     }
 
     if (past(3.6)) k.voice.line('violet_thirteen', true);
@@ -525,9 +487,11 @@ export class ThirteenthFloor {
     // 4. Blackout -> SHE IS INSIDE THE ELEVATOR CAB WITH YOU (front-right corner in clear sight, facing forward!)
     if (past(11.4)) {
       k.dark(0.48);
+      this.active = false;
       this.corridor.removeFromParent();
       this.corridor.visible = false;
       this.hallLight.removeFromParent();
+      invalidateLightCache(w.scene);
       // Place her prominently near the front-right side of the spacious cab so EVERY player sees her immediately!
       g.position.set(cab.centerX + 0.92, cab.floorY, cab.doorZ - out * 1.15);
       g.rotation.set(0, out > 0 ? 0 : Math.PI, 0);

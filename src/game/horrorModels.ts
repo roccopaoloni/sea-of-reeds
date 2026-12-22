@@ -245,6 +245,9 @@ export function createHorrorUncleanMistMaterial(
       uLampPos: worldFx.uLampPos,
       uLampDir: worldFx.uLampDir,
       uLamp: worldFx.uLamp,
+      uLamp2Pos: worldFx.uLamp2Pos,
+      uLamp2Dir: worldFx.uLamp2Dir,
+      uLamp2: worldFx.uLamp2,
       uBright: { value: 1.0 },
       /** Where the sky light falls from. Turn it round for anything that faces the player with its back to the sky. */
       uKey: { value: new THREE.Vector3(-0.5, 0.7, 0.45) },
@@ -262,6 +265,9 @@ export function createHorrorUncleanMistMaterial(
       uniform vec3 uLampPos;
       uniform vec3 uLampDir;
       uniform float uLamp;
+      uniform vec3 uLamp2Pos;
+      uniform vec3 uLamp2Dir;
+      uniform float uLamp2;
       varying vec2 vAffUv;
       varying float vPs1W;
       varying vec3 vTint;
@@ -313,6 +319,13 @@ export function createHorrorUncleanMistMaterial(
         float lampNdl = clamp(dot(vN, ldir), 0.0, 1.0);
         float lampAtten = 13.0 / (7.5 + ld * ld * 0.11);
         gLight += vec3(0.92, 0.86, 0.72) * uLamp * cone * lampNdl * lampAtten;
+        vec3 toLamp2 = uLamp2Pos - vWorldPos;
+        float ld2 = length(toLamp2);
+        vec3 ldir2 = toLamp2 / max(ld2, 0.001);
+        float cone2 = smoothstep(0.76, 0.92, dot(-ldir2, uLamp2Dir));
+        float lamp2Ndl = clamp(dot(vN, ldir2), 0.0, 1.0);
+        float lamp2Atten = 12.0 / (7.5 + ld2 * ld2 * 0.12);
+        gLight += vec3(0.92, 0.86, 0.72) * uLamp2 * cone2 * lamp2Ndl * lamp2Atten;
         vGouraud = gLight;
 
         vec4 mv = viewMatrix * wp;
@@ -341,6 +354,9 @@ export function createHorrorUncleanMistMaterial(
       uniform vec3 uLampPos;
       uniform vec3 uLampDir;
       uniform float uLamp;
+      uniform vec3 uLamp2Pos;
+      uniform vec3 uLamp2Dir;
+      uniform float uLamp2;
       uniform float uBright;
       uniform vec3 uKey;
       varying vec2 vAffUv;
@@ -396,6 +412,12 @@ export function createHorrorUncleanMistMaterial(
         float cone = smoothstep(0.76, 0.92, dot(-ldir, uLampDir));
         float fLamp = clamp(dot(flatN, ldir), 0.0, 1.0) * (13.0 / (7.5 + ld * ld * 0.11));
         flatLight += vec3(0.92, 0.86, 0.72) * uLamp * cone * fLamp;
+        vec3 toLamp2 = uLamp2Pos - vWorldPos;
+        float ld2 = length(toLamp2);
+        vec3 ldir2 = toLamp2 / max(ld2, 0.001);
+        float cone2 = smoothstep(0.76, 0.92, dot(-ldir2, uLamp2Dir));
+        float fLamp2 = clamp(dot(flatN, ldir2), 0.0, 1.0) * (12.0 / (7.5 + ld2 * ld2 * 0.12));
+        flatLight += vec3(0.92, 0.86, 0.72) * uLamp2 * cone2 * fLamp2;
 
         // 68% flat-faceted PS1 polygon shading + 32% Gouraud vertex shading — zero glossy specular, zero Fresnel rim
         vec3 light = mix(vGouraud, flatLight, 0.68);
@@ -454,6 +476,9 @@ export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THRE
       uLampPos: worldFx.uLampPos,
       uLampDir: worldFx.uLampDir,
       uLamp: worldFx.uLamp,
+      uLamp2Pos: worldFx.uLamp2Pos,
+      uLamp2Dir: worldFx.uLamp2Dir,
+      uLamp2: worldFx.uLamp2,
       uBright: skinMat.uniforms.uBright,
       uKey: skinMat.uniforms.uKey,
     },
@@ -502,6 +527,9 @@ export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THRE
       uniform vec3 uLampPos;
       uniform vec3 uLampDir;
       uniform float uLamp;
+      uniform vec3 uLamp2Pos;
+      uniform vec3 uLamp2Dir;
+      uniform float uLamp2;
       uniform float uBright;
       uniform vec3 uKey;
       varying vec2 vAffUv;
@@ -539,6 +567,11 @@ export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THRE
         vec3 ldir = toLamp / max(ld, 0.001);
         float cone = smoothstep(0.78, 0.93, dot(-ldir, uLampDir));
         light += vec3(0.95, 0.70, 0.48) * uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * (12.0 / (8.0 + ld * ld * 0.14));
+        vec3 toLamp2 = uLamp2Pos - vWorldPos;
+        float ld2 = length(toLamp2);
+        vec3 ldir2 = toLamp2 / max(ld2, 0.001);
+        float cone2 = smoothstep(0.78, 0.93, dot(-ldir2, uLamp2Dir));
+        light += vec3(0.95, 0.70, 0.48) * uLamp2 * cone2 * clamp(dot(n, ldir2), 0.0, 1.0) * (11.0 / (8.0 + ld2 * ld2 * 0.15));
 
         vec3 body = tex * light * 1.32 * uBright;
 

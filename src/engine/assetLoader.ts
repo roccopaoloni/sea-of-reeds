@@ -64,7 +64,30 @@ export function enforcePS1Materials(root: THREE.Object3D): void {
   });
 }
 
-const SKIP_PS1IFY_RE = /watcher|unclean|player|escort|fp_rig|auditor|harvester|husk|seep|militia|eye|him|strange|flesh_throat/;
+const SKIP_PS1IFY_RE = /watcher|unclean|player|escort|fp_rig|husk|seep|militia|eye|flesh_throat/;
+const OVERHAUL_PS1_RE = /the_auditor|red_harvester|him_apparition|strange_revolver|peeker_head/;
+
+function applyOverhaulPs1Shading(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      // Skip custom ShaderMaterials that already manage their own vertex snap
+      if ((mat as THREE.ShaderMaterial).isShaderMaterial) continue;
+      const shaded = mat as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial | THREE.MeshPhongMaterial;
+      if ('flatShading' in shaded && !shaded.flatShading) {
+        shaded.flatShading = true;
+        shaded.needsUpdate = true;
+      }
+      if (mat.defines && 'PS1_NO_SNAP' in mat.defines) {
+        delete mat.defines.PS1_NO_SNAP;
+        mat.needsUpdate = true;
+      }
+    }
+  });
+}
 
 function loadRawGLB(path: string): Promise<LoadedGLBAsset> {
   const cached = cache.get(path);
@@ -78,6 +101,9 @@ function loadRawGLB(path: string): Promise<LoadedGLBAsset> {
       path,
       (gltf: GLTF) => {
         enforcePS1Materials(gltf.scene);
+        if (OVERHAUL_PS1_RE.test(path)) {
+          applyOverhaulPs1Shading(gltf.scene);
+        }
         if (!SKIP_PS1IFY_RE.test(path)) ps1ifyStatic(gltf.scene);
         markCachedAsset(gltf.scene);
         const asset: LoadedGLBAsset = {

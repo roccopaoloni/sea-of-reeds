@@ -59,8 +59,6 @@ export class PS1Pipeline {
     });
     this.updatePixelRatio();
     this.renderer.setSize(this.width, this.height);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.type = THREE.BasicShadowMap;
     this.renderer.shadowMap.enabled = settings.flashlightShadows && !settings.potatoMode;
@@ -104,8 +102,9 @@ export class PS1Pipeline {
         uYellowGrade: { value: 0.0 },
         uRedGrade: { value: 0.0 },
         uIchor: { value: 0.0 },
+        uHeartbeatPulse: { value: 0.0 },
         uFade: { value: 0.0 },
-        uExposure: { value: 1.3 },
+        uExposure: { value: 1.08 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -134,6 +133,7 @@ export class PS1Pipeline {
         uniform float uYellowGrade;
         uniform float uRedGrade;
         uniform float uIchor;
+        uniform float uHeartbeatPulse;
         uniform float uFade;
         uniform float uExposure;
         varying vec2 vUv;
@@ -212,6 +212,7 @@ export class PS1Pipeline {
           uv = clamp(uv, 0.001, 0.999);
 
           // 3. Sampling & NTSC Chromatic Aberration (Potato Mode = 1 tap!)
+          // Suppress CA whenever uv, uv+caVec, or uv-caVec touches an otherFilm (alpha < 0.5) silhouette to prevent halos
           vec4 mid = texture2D(tDiffuse, uv);
           float otherFilm = 1.0 - clamp(mid.a, 0.0, 1.0);
           vec3 lin = mid.rgb;
@@ -223,39 +224,39 @@ export class PS1Pipeline {
             float edgeDist = length(fromCenter);
             float caAmt = 0.0005 + edgeDist * 0.0014 + dread * 0.0014 + glitch * 0.014;
             vec2 caVec = vec2(caAmt, caAmt * 0.22 * sign(fromCenter.y));
-            lin.r = texture2D(tDiffuse, clamp(uv + caVec, 0.001, 0.999)).r;
-            lin.b = texture2D(tDiffuse, clamp(uv - caVec, 0.001, 0.999)).b;
+            vec4 rTap = texture2D(tDiffuse, clamp(uv + caVec, 0.001, 0.999));
+            vec4 bTap = texture2D(tDiffuse, clamp(uv - caVec, 0.001, 0.999));
+            if (mid.a >= 0.5 && rTap.a >= 0.5 && bTap.a >= 0.5) {
+              lin.r = rTap.r;
+              lin.b = bTap.b;
+            }
           }
 
-          // 4. Soft texel-aligned phosphor halation & NTSC ghost (skipped in Potato Mode for speed)
+          // 4. Subtle NTSC ghost & clean highlight rolloff (no blocky 4-tap box bloom)
           if (uPotato < 0.5) {
-            if (analog > 0.5) {
-              vec3 ghost = texture2D(tDiffuse, clamp(uv - vec2(0.0045 + glitch * 0.010, 0.0), 0.001, 0.999)).rgb;
-              lin = mix(lin, max(lin, ghost * 0.88), 0.12 + glitch * 0.18);
+            if (analog > 0.5 && otherFilm < 0.5) {
+              vec4 ghostTap = texture2D(tDiffuse, clamp(uv - vec2(0.0045 + glitch * 0.010, 0.0), 0.001, 0.999));
+              if (ghostTap.a >= 0.5) {
+                lin = mix(lin, max(lin, ghostTap.rgb * 0.86), 0.10 + glitch * 0.16);
+              }
             }
-            // Snap halation samples to texel grid so NearestFilter RT never produces crawling sparkle edges
-            vec2 invRes = 1.0 / max(uRes, vec2(120.0));
-            vec2 snapped = (floor(uv * uRes) + 0.5) * invRes;
-            vec2 off = invRes * 1.5;
-            vec3 b1 = texture2D(tDiffuse, clamp(snapped + vec2( off.x,  off.y), 0.001, 0.999)).rgb;
-            vec3 b2 = texture2D(tDiffuse, clamp(snapped + vec2(-off.x,  off.y), 0.001, 0.999)).rgb;
-            vec3 b3 = texture2D(tDiffuse, clamp(snapped + vec2( off.x, -off.y), 0.001, 0.999)).rgb;
-            vec3 b4 = texture2D(tDiffuse, clamp(snapped + vec2(-off.x, -off.y), 0.001, 0.999)).rgb;
-            vec3 avgBloom = (b1 + b2 + b3 + b4) * 0.25;
-            float bloomLuma = dot(avgBloom, vec3(0.299, 0.587, 0.114));
-            lin += avgBloom * smoothstep(0.62, 1.45, bloomLuma) * (0.24 + dread * 0.14);
+            float hiLuma = dot(lin, vec3(0.299, 0.587, 0.114));
+            float hiMask = smoothstep(0.78, 1.85, hiLuma);
+            lin += lin * hiMask * (0.06 + dread * 0.03) / (1.0 + hiLuma * 0.7);
           }
 
           // Subtle analog exposure micro-flicker + muzzle/anomaly flash
           float flicker = 1.0 + analog * (sin(uTime * 17.3) * 0.009 + (hash11(floor(uTime * 15.0)) - 0.5) * (0.014 + dread * 0.040));
           lin = lin * uExposure * flicker + vec3(uFlash * 0.95, uFlash * 0.86, uFlash * 0.72);
 
-          // ACES filmic tone map -> sRGB with deep Silent Hill shadow floor
+          // ACES filmic tone map -> sRGB with deep chiaroscuro shadow floor
           vec3 srgb = pow(acesFilm(lin), vec3(1.0 / 2.2));
-          srgb = clamp(srgb * smoothstep(0.0, 0.08, dot(srgb, vec3(0.299, 0.587, 0.114)) + 0.046), 0.0, 1.0);
+          srgb = clamp(srgb * smoothstep(0.0, 0.085, dot(srgb, vec3(0.299, 0.587, 0.114)) + 0.012), 0.0, 1.0);
           float luma = dot(srgb, vec3(0.299, 0.587, 0.114));
+          float shadowGate = smoothstep(0.012, 0.16, luma);
 
           // 5. Full 5-World SCP-093 Color Grading (Blue / Green / Violet / Yellow / Red)
+          // Additive color offsets are gated by shadowGate so pitch-black darkness stays pure black
           vec3 coldShadow = mix(vec3(0.95, 0.99, 1.04), vec3(0.80, 0.96, 1.20), uBlueGrade);
           coldShadow = mix(coldShadow, vec3(0.84, 1.13, 0.88), uGreenGrade);
           coldShadow = mix(coldShadow, vec3(1.05, 0.85, 1.20), uVioletGrade);
@@ -265,20 +266,20 @@ export class PS1Pipeline {
 
           if (uGreenGrade > 0.005) {
             float greenDom = clamp((srgb.g - max(srgb.r, srgb.b)) * 2.4, 0.0, 1.0);
-            vec3 deeperGreen = vec3(srgb.r * 0.94, min(1.0, srgb.g * (1.06 + greenDom * 0.14) + 0.008), srgb.b * 0.93);
+            vec3 deeperGreen = vec3(srgb.r * 0.94, min(1.0, srgb.g * (1.06 + greenDom * 0.14) + 0.008 * shadowGate), srgb.b * 0.93);
             srgb = mix(srgb, deeperGreen, uGreenGrade * 0.58);
           }
           if (uVioletGrade > 0.005) {
-            vec3 violetTint = vec3(min(1.0, srgb.r * 1.04 + 0.012), srgb.g * 0.92, min(1.0, srgb.b * 1.12 + 0.018));
+            vec3 violetTint = vec3(min(1.0, srgb.r * 1.04 + 0.012 * shadowGate), srgb.g * 0.92, min(1.0, srgb.b * 1.12 + 0.018 * shadowGate));
             srgb = mix(srgb, violetTint, uVioletGrade * 0.55);
           }
           if (uYellowGrade > 0.005) {
-            vec3 yellowTint = vec3(min(1.0, srgb.r * 1.10 + 0.015), min(1.0, srgb.g * 1.02 + 0.008), srgb.b * 0.76);
+            vec3 yellowTint = vec3(min(1.0, srgb.r * 1.10 + 0.015 * shadowGate), min(1.0, srgb.g * 1.02 + 0.008 * shadowGate), srgb.b * 0.76);
             srgb = mix(srgb, yellowTint, uYellowGrade * 0.52);
           }
           if (uRedGrade > 0.005) {
             float blueDom = clamp((srgb.b - srgb.r) * 2.2, 0.0, 1.0);
-            vec3 redTint = vec3(min(1.0, srgb.r * 1.14 + 0.016), srgb.g * 0.84, srgb.b * (0.82 + blueDom * 0.36));
+            vec3 redTint = vec3(min(1.0, srgb.r * 1.14 + 0.016 * shadowGate), srgb.g * 0.84, srgb.b * (0.82 + blueDom * 0.36));
             srgb = mix(srgb, redTint, uRedGrade * 0.58);
           }
 
@@ -292,13 +293,13 @@ export class PS1Pipeline {
             srgb = mix(srgb, coldGray, amt);
           }
 
-          // 6. Shadow-weighted analog tape snow grain
+          // 6. 24fps-quantized subtle analog film grain
           vec2 px = floor(uv * uRes);
           if (analog > 0.5) {
-            float n1 = hash12(px + vec2(fract(uTime * 37.3) * 197.0, fract(uTime * 19.7) * 131.0)) - 0.5;
-            float darkWeight = mix(0.88, 0.24, smoothstep(0.05, 0.72, luma));
-            float grainAmp = (0.038 * darkWeight) + dread * 0.030 + glitch * 0.19;
-            srgb = clamp(srgb + n1 * grainAmp, 0.0, 1.0);
+            float n1 = hash12(px + vec2(fract(tTick * 0.371) * 197.0, fract(tTick * 0.197) * 131.0)) - 0.5;
+            float darkWeight = mix(0.84, 0.28, smoothstep(0.05, 0.72, luma));
+            float grainAmp = (0.018 * darkWeight) + dread * 0.022 + glitch * 0.16;
+            srgb = clamp(srgb + n1 * grainAmp * mix(0.25, 1.0, shadowGate), 0.0, 1.0);
 
             if (glitch > 0.22) {
               float drop = hash12(vec2(floor(uv.x * 16.0), lineY + tTick * 7.0));
@@ -317,9 +318,9 @@ export class PS1Pipeline {
             col = floor(col * 31.0 + 0.5) / 31.0;
           }
 
-          // 8. Soft, moire-resistant CRT phosphor scanlines (locked to viewport pixel rows to avoid beat bars)
+          // 8. Soft CRT phosphor scanlines locked to warped RT rows
           if (uScanlines > 0.5) {
-            float scanWave = 0.5 + 0.5 * sin(gl_FragCoord.y * 1.5707963);
+            float scanWave = 0.5 + 0.5 * sin(uv.y * uRes.y * 3.14159265);
             col *= 0.93 + 0.07 * scanWave;
           }
 
@@ -328,7 +329,7 @@ export class PS1Pipeline {
             vec2 v = vUv * 2.0 - 1.0;
             v.x *= min(uAspect * 0.62, 1.15);
             float r2 = dot(v, v);
-            float hbPulse = pow(max(0.0, sin(uTime * (4.2 + dread * 3.8))), 6.0) * dread;
+            float hbPulse = clamp(uHeartbeatPulse, 0.0, 1.0) * dread;
             float baseVig = uVignette > 0.5 ? 0.28 : 0.0;
             float dreadVig = dread * 0.30 + hbPulse * 0.20 + glitch * 0.18;
             float vig = clamp(1.0 - (baseVig + dreadVig) * r2, 0.10, 1.0);
@@ -433,6 +434,10 @@ export class PS1Pipeline {
     this.postMat.uniforms.uYellowGrade.value = THREE.MathUtils.clamp(yellowGrade, 0, 1);
     this.postMat.uniforms.uRedGrade.value = THREE.MathUtils.clamp(redGrade, 0, 1);
     this.postMat.uniforms.uIchor.value = THREE.MathUtils.clamp(ichor, 0, 1);
+  }
+
+  public setHeartbeatPulse(amount: number): void {
+    this.postMat.uniforms.uHeartbeatPulse.value = THREE.MathUtils.clamp(amount, 0, 1);
   }
 
   public setFade(amount: number): void {

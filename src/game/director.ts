@@ -100,9 +100,10 @@ export class HorrorDirector {
   private totalOrderSession = 0;
   private gap = 14;
   private figure = new SoloWatcher('man', 0.38);
-  private figureMode: 'none' | 'far' | 'peek' | 'behind' | 'caught' = 'none';
+  private figureMode: 'none' | 'far' | 'peek' | 'behind' | 'caught' | 'silent_stare' = 'none';
   private figureAge = 0;
   private figureSeen = 0;
+  private silentAwayAge = 0;
   private mover: { x: number; z: number; tx: number; tz: number; t: number } | null = null;
   private lampTimer = 0;
   private lateStep = 0;
@@ -167,6 +168,7 @@ export class HorrorDirector {
   private clearFigure(): void {
     this.figure.group.removeFromParent();
     this.figureMode = 'none';
+    this.silentAwayAge = 0;
   }
 
   public update(dt: number, elapsed: number, f: DirectorFrame): void {
@@ -232,9 +234,9 @@ export class HorrorDirector {
       (r) =>
         this.tension >= r.at &&
         this.clock - (this.last.get(r.beat) ?? -999) > r.every &&
-        (r.beat !== 'behind' || (this.levelAge >= 140 && this.behindCountThisLevel < 1 && this.totalBehindSession < 2)) &&
-        (r.beat !== 'order' || (this.levelAge >= 120 && this.orderCountThisLevel < 1 && this.totalOrderSession < 2)) &&
-        ((r.beat !== 'silence' && r.beat !== 'vacuum') || (this.levelAge >= 90 && this.silenceCountThisLevel < 1)) &&
+        (r.beat !== 'behind' || (this.levelAge >= 110 && this.behindCountThisLevel < 1 && this.totalBehindSession < 2)) &&
+        (r.beat !== 'order' || (this.levelAge >= 55 && this.orderCountThisLevel < 1 && this.totalOrderSession < 2)) &&
+        ((r.beat !== 'silence' && r.beat !== 'vacuum') || (this.levelAge >= 45 && this.silenceCountThisLevel < 1)) &&
         r.when(f)
     );
     if (open.length === 0) {
@@ -414,9 +416,9 @@ export class HorrorDirector {
         return this.executeBehind(f, side);
       }
       case 'order': {
-        // Seldom trigger gate so the mimic voice ("Look behind you" / not said by Control) stays chilling & rare!
-        if (Math.random() > 0.34) {
-          this.last.set('order', this.clock - 320);
+        // Gate so the mimic voice ("Look behind you" / not said by Control) stays chilling yet encounterable
+        if (Math.random() > 0.55) {
+          this.last.set('order', this.clock - 340);
           return false;
         }
         // In multiplayer, ask the host to grant the mimic voice order to strictly ONE player at a time!
@@ -550,6 +552,20 @@ export class HorrorDirector {
       } else if (d > 14 || this.figureAge > 14) {
         this.clearFigure();
       }
+    } else if (this.figureMode === 'silent_stare') {
+      // Motionless silent dread: watches you in dead silence until you look away, then is simply gone
+      this.figure.face(this.camPos, 0.22);
+      if (!this.inView(g.position, 0.24)) {
+        this.silentAwayAge += dt;
+        if (this.silentAwayAge >= 0.22) {
+          this.clearFigure();
+        }
+      } else {
+        this.silentAwayAge = 0;
+        if (d < 1.15 || this.figureAge > 16) {
+          this.clearFigure();
+        }
+      }
     } else if (this.figureAge > 0.82) {
       this.fx.blackout(0.14);
       this.clearFigure();
@@ -557,6 +573,16 @@ export class HorrorDirector {
   }
 
   private reveal(): void {
+    // Break the repetitive jumpscare macro: ~45% of reveals use dead silence + zero stinger + zero shake
+    if (Math.random() < 0.45) {
+      this.figure.face(this.camPos, 0.22);
+      this.figureMode = 'silent_stare';
+      this.figureAge = 0;
+      this.silentAwayAge = 0;
+      this.horror.holdBreath(4.2);
+      this.dread = Math.max(this.dread, 0.72);
+      return;
+    }
     this.figure.face(this.camPos, 0.42);
     this.figureMode = 'caught';
     this.figureAge = 0;

@@ -43,6 +43,7 @@ export class RemotePlayerAvatar {
   private activeAnim: AnimStateName | null = null;
   private headBone: THREE.Object3D | null = null;
   private handLBone: THREE.Object3D | null = null;
+  private handRBone: THREE.Object3D | null = null;
 
   private heldDiscObj: THREE.Object3D | null = null;
   private heldDiscMat: THREE.MeshStandardMaterial | null = null;
@@ -52,15 +53,32 @@ export class RemotePlayerAvatar {
   private lanternPivot = new THREE.Group();
   private lanternSpot: THREE.SpotLight;
   private lanternTarget = new THREE.Object3D();
+  private lanternBeamMesh: THREE.Mesh;
+  private lanternBeamMat: THREE.ShaderMaterial;
 
   private muzzleMesh: THREE.Mesh;
   private muzzleLight: THREE.PointLight;
   private muzzleTimer = 0;
+  private cameraFlashLight: THREE.PointLight;
+  private cameraFlashTimer = 0;
 
-  private beaconDot: THREE.Mesh;
-  private beaconMat: THREE.MeshBasicMaterial;
-  private beaconRingMat: THREE.MeshBasicMaterial;
-  private beaconRing: THREE.Mesh;
+  /** Tiny diegetic radio-pack tally LED on back of shoulder (replaces floating Sims plumbob). */
+  private radioLedMat: THREE.MeshBasicMaterial;
+  private radioLed: THREE.Mesh;
+
+  /** Persistent flickering battery lantern left on the floor where this teammate died. */
+  private droppedLanternGroup = new THREE.Group();
+  private droppedLanternLight: THREE.PointLight;
+  private droppedLanternBeamMat: THREE.MeshBasicMaterial;
+  private droppedLanternArea: GameArea | null = null;
+  private droppedLanternVisible = false;
+  private prevAlive = true;
+  private prevLanternOn = false;
+  private stepDistAccum = 0;
+  private prevStepPos = new THREE.Vector3();
+  private hasStepPos = false;
+  private onFootstep?: (pos: THREE.Vector3, running: boolean) => void;
+  private onLanternToggle?: (pos: THREE.Vector3, on: boolean) => void;
 
   private targetPos = new THREE.Vector3();
   private targetYaw = 0;
@@ -101,6 +119,51 @@ export class RemotePlayerAvatar {
     this.lanternPivot.add(this.lanternTarget);
     this.lanternSpot.target = this.lanternTarget;
 
+    // Subtle dusty Fresnel volumetric cone so teammates' lantern beams visibly slice through dark fog
+    const beamGeo = new THREE.ConeGeometry(1.75, 7.6, 12, 1, true);
+    beamGeo.translate(0, -3.8, 0);
+    beamGeo.rotateX(Math.PI * 0.5);
+    this.lanternBeamMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffd292) },
+        uOpacity: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vN;
+        varying vec3 vView;
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vN = normalize(normalMatrix * normal);
+          vView = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vN;
+        varying vec3 vView;
+        void main() {
+          float along = smoothstep(0.0, 0.14, 1.0 - vUv.y) * pow(clamp(vUv.y, 0.0, 1.0), 1.75);
+          float edge = pow(abs(dot(normalize(vN), normalize(vView))), 1.85);
+          float a = along * edge * uOpacity;
+          if (a < 0.002) discard;
+          gl_FragColor = vec4(uColor * a, a);
+        }
+      `,
+    });
+    this.lanternBeamMesh = new THREE.Mesh(beamGeo, this.lanternBeamMat);
+    this.lanternBeamMesh.frustumCulled = false;
+    this.lanternBeamMesh.visible = false;
+    this.lanternPivot.add(this.lanternBeamMesh);
+
     // Brief muzzle flash when remote player fires `.38` service revolver
     this.muzzleMesh = new THREE.Mesh(
       new THREE.SphereGeometry(0.11, 6, 6),
@@ -114,24 +177,63 @@ export class RemotePlayerAvatar {
     this.muzzleLight.position.copy(this.muzzleMesh.position);
     this.root.add(this.muzzleLight);
 
-    // Tiny diegetic colored pip & speaking ring above explorer's radio whip antenna
-    const hex = DISC_COLORS[color].hex;
-    this.beaconMat = new THREE.MeshBasicMaterial({ color: hex });
-    this.beaconDot = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 0), this.beaconMat);
-    this.beaconDot.position.set(0.15, 2.18, 0.24);
-    this.beaconDot.frustumCulled = false;
-    this.root.add(this.beaconDot);
+    // Cold-white Land Camera flashbulb strobe when teammate snaps a Polaroid in the dark
+    this.cameraFlashLight = new THREE.PointLight(0xeef6ff, 0, 16.0, 1.5);
+    this.cameraFlashLight.position.set(0.0, 1.48, -0.42);
+    this.root.add(this.cameraFlashLight);
 
-    this.beaconRingMat = new THREE.MeshBasicMaterial({
-      color: hex,
+    // Subtle 2.2cm diegetic shoulder radio-pack tally LED (visible close-up / from behind; no floating arcade plumbob!)
+    const hex = DISC_COLORS[color].hex;
+    this.radioLedMat = new THREE.MeshBasicMaterial({ color: hex });
+    this.radioLed = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.022, 0.022), this.radioLedMat);
+    this.radioLed.position.set(-0.18, 1.38, 0.23);
+    this.radioLed.frustumCulled = false;
+    this.root.add(this.radioLed);
+
+    // Persistent dropped flickering battery lantern left behind where this teammate died
+    const dropBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.14, 0.24),
+      new THREE.MeshStandardMaterial({ color: 0x3b3d2e, roughness: 0.92, flatShading: true })
+    );
+    dropBody.position.set(0, 0.075, 0);
+    dropBody.rotation.set(0.08, 0.35, 1.42);
+    this.droppedLanternGroup.add(dropBody);
+
+    const dropLens = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.05, 0.02, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffc470 })
+    );
+    dropLens.rotation.x = Math.PI * 0.5;
+    dropLens.position.set(0.05, 0.075, -0.12);
+    this.droppedLanternGroup.add(dropLens);
+
+    this.droppedLanternBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xffc06a,
       transparent: true,
-      opacity: 0.0,
+      opacity: 0.11,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
-    this.beaconRing = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.095, 12), this.beaconRingMat);
-    this.beaconRing.position.copy(this.beaconDot.position);
-    this.beaconRing.frustumCulled = false;
-    this.root.add(this.beaconRing);
+    const dropConeGeo = new THREE.ConeGeometry(0.75, 3.4, 10, 1, true);
+    dropConeGeo.translate(0, -1.7, 0);
+    dropConeGeo.rotateX(Math.PI * 0.5);
+    const dropCone = new THREE.Mesh(dropConeGeo, this.droppedLanternBeamMat);
+    dropCone.position.set(0.05, 0.075, -0.13);
+    this.droppedLanternGroup.add(dropCone);
+
+    const tarSmear = new THREE.Mesh(
+      new THREE.CircleGeometry(0.55, 10),
+      new THREE.MeshBasicMaterial({ color: 0x090707, transparent: true, opacity: 0.72, depthWrite: false })
+    );
+    tarSmear.rotation.x = -Math.PI * 0.5;
+    tarSmear.position.set(0, 0.015, 0.08);
+    this.droppedLanternGroup.add(tarSmear);
+
+    this.droppedLanternLight = new THREE.PointLight(0xffb454, 0, 5.2, 2.0);
+    this.droppedLanternLight.position.set(0.05, 0.24, -0.45);
+    this.droppedLanternGroup.add(this.droppedLanternLight);
+    this.droppedLanternGroup.visible = false;
 
     void this.loadModel();
   }
@@ -146,6 +248,7 @@ export class RemotePlayerAvatar {
         if ((obj as THREE.Bone).isBone) {
           if (obj.name === 'Head') this.headBone = obj;
           else if (obj.name === 'HandL') this.handLBone = obj;
+          else if (obj.name === 'HandR') this.handRBone = obj;
         }
         if (!(obj as THREE.Mesh).isMesh) return;
         const mesh = obj as THREE.Mesh;
@@ -170,12 +273,12 @@ export class RemotePlayerAvatar {
           mesh.material = cloned;
           this.lanternLensMat = cloned;
         } else {
-          // Clone explorer body material & give a subtle dark ambient floor so teammates never turn pitch-black invisible!
+          // Keep explorer body genuinely dark-grounded so teammates disappear into pitch-black blackouts
           const enhanceMat = (m: THREE.Material) => {
             const c = m.clone();
             if (c instanceof THREE.MeshStandardMaterial && c.emissiveIntensity < 0.05) {
-              c.emissive.setHex(0x121414);
-              c.emissiveIntensity = 0.55;
+              c.emissive.setHex(0x000000);
+              c.emissiveIntensity = 0;
             }
             return c;
           };
@@ -250,12 +353,46 @@ export class RemotePlayerAvatar {
     this.activeAnim = next;
   }
 
+  public setAudioCallbacks(
+    onFootstep?: (pos: THREE.Vector3, running: boolean) => void,
+    onLanternToggle?: (pos: THREE.Vector3, on: boolean) => void
+  ): void {
+    this.onFootstep = onFootstep;
+    this.onLanternToggle = onLanternToggle;
+  }
+
+  public getLanternWorldBeam(outPos: THREE.Vector3, outDir: THREE.Vector3): boolean {
+    if (!this.root.visible || !this.lanternOn || !this.alive || this.extracted) return false;
+    this.lanternPivot.getWorldPosition(outPos);
+    this.lanternTarget.getWorldPosition(outDir);
+    outDir.sub(outPos).normalize();
+    return true;
+  }
+
+  public clearDroppedLantern(): void {
+    this.droppedLanternVisible = false;
+    this.droppedLanternArea = null;
+    this.droppedLanternGroup.visible = false;
+    this.droppedLanternLight.intensity = 0;
+  }
+
   public setIdentity(slot: number, color: DiscColor, hasDisc: boolean, alive: boolean, extracted: boolean): void {
+    const justDied = this.prevAlive && !alive && this.hasPose && this.currentArea !== 'hub';
     this.slot = slot;
     this.discColor = color;
     this.lobbyHasDisc = hasDisc;
     this.alive = alive;
     this.extracted = extracted;
+    this.prevAlive = alive;
+    if (justDied) {
+      this.droppedLanternVisible = true;
+      this.droppedLanternArea = this.currentArea;
+      this.droppedLanternGroup.position.set(this.currentPos.x, this.currentPos.y, this.currentPos.z);
+      this.droppedLanternGroup.rotation.y = this.currentYaw + 0.45;
+      this.droppedLanternGroup.visible = true;
+    } else if (alive) {
+      this.clearDroppedLantern();
+    }
     this.applyColorAndGear();
   }
 
@@ -296,6 +433,11 @@ export class RemotePlayerAvatar {
     this.muzzleLight.intensity = 7.5;
   }
 
+  public triggerCameraFlash(): void {
+    this.cameraFlashTimer = 0.16;
+    this.cameraFlashLight.intensity = 18.0;
+  }
+
   private isHoldingVisibleDisc(): boolean {
     const has = this.lobbyHasDisc || this.poseHasDisc;
     return has && this.currentArea === 'hub';
@@ -304,8 +446,7 @@ export class RemotePlayerAvatar {
   private applyColorAndGear(): void {
     const meta = DISC_COLORS[this.discColor] ?? DISC_COLORS.blue;
     const hex = meta.hex;
-    this.beaconMat.color.setHex(hex);
-    this.beaconRingMat.color.setHex(hex);
+    this.radioLedMat.color.setHex(hex);
     this.discLight.color.setHex(hex);
 
     const showDisc = this.isHoldingVisibleDisc();
@@ -336,12 +477,30 @@ export class RemotePlayerAvatar {
     forceHidden = false
   ): void {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0.016;
+    // Update persistent dropped death-lantern flicker if this teammate fell in this area
+    const showDropped =
+      !forceHidden && this.droppedLanternVisible && !this.alive && this.droppedLanternArea === viewerArea;
+    this.droppedLanternGroup.visible = showDropped;
+    if (showDropped) {
+      const sputter =
+        0.55 +
+        0.35 * Math.sin(elapsed * 9.7 + this.slot * 2.1) +
+        (Math.sin(elapsed * 29.3 + this.slot) > 0.86 ? -0.45 : 0);
+      const lvl = Math.max(0.08, sputter);
+      this.droppedLanternLight.intensity = 2.6 * lvl;
+      this.droppedLanternBeamMat.opacity = 0.11 * lvl;
+    } else {
+      this.droppedLanternLight.intensity = 0;
+    }
+
     const visible =
       !forceHidden && this.hasPose && this.alive && !this.extracted && this.currentArea === viewerArea;
     this.root.visible = visible;
     if (!visible) {
       this.lanternSpot.intensity = 0;
+      this.lanternBeamMesh.visible = false;
       this.discLight.intensity = 0;
+      this.hasStepPos = false;
       return;
     }
 
@@ -419,23 +578,55 @@ export class RemotePlayerAvatar {
     }
     this.discLight.intensity = showDisc ? 2.6 : 0.0;
 
-    // Aim lantern light from right hand height
+    // Track right hand bone for the lantern + volumetric cone so light never floats detached from hand
     const crouchDrop = this.seated ? 0.36 : this.currentCrouch * 0.30;
-    this.lanternPivot.position.y = 1.05 - crouchDrop;
-    this.lanternPivot.rotation.x = this.currentPitch;
-    this.lanternSpot.intensity = this.lanternOn ? 8.2 : 0.0;
-
-    // Position head beacon cleanly above avatar head (adjusts when crouched/seated!)
-    let beaconY = 2.18 - crouchDrop;
-    if (this.headBone) {
-      this.headBone.getWorldPosition(this.tempVec);
+    if (this.handRBone) {
+      this.handRBone.getWorldPosition(this.tempVec);
       this.root.worldToLocal(this.tempVec);
       if (Number.isFinite(this.tempVec.y)) {
-        beaconY = this.tempVec.y + 0.56;
+        this.lanternPivot.position.lerp(this.tempVec, Math.min(1, safeDt * 18));
+      } else {
+        this.lanternPivot.position.set(0.22, 1.05 - crouchDrop, -0.32);
+      }
+    } else {
+      this.lanternPivot.position.set(0.22, 1.05 - crouchDrop, -0.32);
+    }
+    this.lanternPivot.rotation.x = this.currentPitch;
+    this.lanternSpot.intensity = this.lanternOn ? 8.2 : 0.0;
+    this.lanternBeamMesh.visible = this.lanternOn;
+    this.lanternBeamMat.uniforms.uOpacity.value = this.lanternOn ? 0.14 : 0.0;
+
+    // 3D spatialized remote lantern switch click
+    if (this.lanternOn !== this.prevLanternOn) {
+      this.prevLanternOn = this.lanternOn;
+      if (this.onLanternToggle) {
+        this.onLanternToggle(this.currentPos, this.lanternOn);
       }
     }
-    this.beaconDot.position.set(0.14, beaconY, 0.16);
-    this.beaconRing.position.copy(this.beaconDot.position);
+
+    // 3D spatialized remote footsteps synced to actual horizontal distance traveled
+    if (!this.hasStepPos) {
+      this.prevStepPos.copy(this.currentPos);
+      this.hasStepPos = true;
+    } else {
+      const stepDx = this.currentPos.x - this.prevStepPos.x;
+      const stepDz = this.currentPos.z - this.prevStepPos.z;
+      const moved = Math.hypot(stepDx, stepDz);
+      this.prevStepPos.copy(this.currentPos);
+      if (moved < 3.5 && this.grounded && !this.seated && !this.climbing) {
+        this.stepDistAccum += moved;
+        const stride = this.moveSpeed > 0.72 ? 1.72 : 1.42;
+        if (this.stepDistAccum >= stride) {
+          this.stepDistAccum = 0;
+          if (this.onFootstep) {
+            this.onFootstep(this.currentPos, this.moveSpeed > 0.72);
+          }
+        }
+      }
+    }
+
+    // Position subtle shoulder radio-pack LED cleanly on explorer's rear-left shoulder
+    this.radioLed.position.set(-0.18, 1.38 - crouchDrop, 0.23);
 
     // Prevent teammate mesh from clipping directly inside local camera lens (e.g. tight stairwells or car!)
     const headDistSq = camera.position.distanceToSquared(
@@ -443,7 +634,8 @@ export class RemotePlayerAvatar {
     );
     const tooCloseToCamera = headDistSq < 0.30; // < ~0.55m from local eye
     this.modelContainer.visible = !tooCloseToCamera;
-    this.beaconDot.visible = !tooCloseToCamera;
+    this.radioLed.visible = !tooCloseToCamera;
+    if (tooCloseToCamera) this.lanternBeamMesh.visible = false;
 
     // Muzzle flash decay
     if (this.muzzleTimer > 0) {
@@ -454,17 +646,17 @@ export class RemotePlayerAvatar {
       }
     }
 
-    // Radio whip speaking pulse (faces camera cleanly)
-    const activeTalk = this.speaking || isVoiceSpeaking;
-    this.beaconRing.quaternion.copy(camera.quaternion);
-    if (activeTalk && !tooCloseToCamera) {
-      const pulse = 1.0 + Math.sin(elapsed * 14.0) * 0.32;
-      this.beaconRing.scale.setScalar(pulse);
-      this.beaconRingMat.opacity = 0.85;
-    } else {
-      this.beaconRing.scale.setScalar(1.0);
-      this.beaconRingMat.opacity = 0.0;
+    // Polaroid flashbulb strobe decay
+    if (this.cameraFlashTimer > 0) {
+      this.cameraFlashTimer = Math.max(0, this.cameraFlashTimer - safeDt);
+      const t = this.cameraFlashTimer / 0.16;
+      this.cameraFlashLight.intensity = t > 0 ? 18.0 * t * t : 0;
     }
+
+    // Subtle shoulder-pack LED pulse when speaking on radio
+    const activeTalk = this.speaking || isVoiceSpeaking;
+    const pulseScale = activeTalk && !tooCloseToCamera ? 1.0 + Math.sin(elapsed * 14.0) * 0.35 : 0.82;
+    this.radioLed.scale.setScalar(pulseScale);
   }
 
   public attachTo(scene: THREE.Scene): void {
@@ -472,11 +664,18 @@ export class RemotePlayerAvatar {
       if (this.root.parent) this.root.parent.remove(this.root);
       scene.add(this.root);
     }
+    if (this.droppedLanternGroup.parent !== scene) {
+      if (this.droppedLanternGroup.parent) this.droppedLanternGroup.parent.remove(this.droppedLanternGroup);
+      scene.add(this.droppedLanternGroup);
+    }
   }
 
   public detach(): void {
     if (this.root.parent) {
       this.root.parent.remove(this.root);
+    }
+    if (this.droppedLanternGroup.parent) {
+      this.droppedLanternGroup.parent.remove(this.droppedLanternGroup);
     }
   }
 }
