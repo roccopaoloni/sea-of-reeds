@@ -39,6 +39,12 @@ interface RemoteVoiceChannel {
   lastRadioMode: boolean;
 }
 
+/** How much of a dead voice gets through at this moment: it comes and goes, and it is mostly gone. */
+function dropout(t: number): number {
+  const w = Math.sin(t * 5.3) + Math.sin(t * 8.9 + 1.7) + Math.sin(t * 13.1 + 4);
+  return w > 0.1 ? 1 : w > -0.7 ? 0.35 : 0.04;
+}
+
 /**
  * WebRTC Voice Audio Engine:
  * - Captures local microphone (with silent dummy fallback stream so mic-less players can still hear teammates)
@@ -76,6 +82,12 @@ export class VoiceAudioManager {
   /** What the others have said, kept for whatever is behind the doors in Red. */
   public readonly echo = new VoiceEcho();
   private gateAt = 0;
+  /** The dead are whispering: the microphone is open whatever the talk key is doing. */
+  private forcedOpen = false;
+  /** Dead teammates this player can hear, and until when. */
+  private whispers = new Map<string, number>();
+  private playingUntil = 0;
+  public readonly listener = new THREE.Vector3();
 
   constructor(audio: AudioEngine, settings: GameSettings) {
     this.audio = audio;
@@ -96,6 +108,95 @@ export class VoiceAudioManager {
     this.updateLocalMicTrackEnabled();
   }
 
+  public setForcedOpen(open: boolean): void {
+    if (this.forcedOpen === open) return;
+    this.forcedOpen = open;
+    this.updateLocalMicTrackEnabled();
+  }
+
+  public canTalk(): boolean {
+    return this.micState === 'ready' && this.localMicStream !== null && !this.settings.micMuted;
+  }
+
+  /** 0 when silent, up to 1 when shouting. */
+  public localLoudness(): number {
+    return this.isLocalSpeaking() ? Math.max(0.05, this.gate.loudness) : 0;
+  }
+
+  /** For a few seconds this player can hear one of the dead. */
+  public openWhisper(peerId: string, sec: number): void {
+    this.whispers.set(peerId, performance.now() + sec * 1000);
+  }
+
+  /**
+   * Play back something somebody said. `radio` is the far end of the cable, `whisper` is what is left of the dead.
+   * Returns its length in seconds.
+   */
+  public playClip(
+    buf: AudioBuffer,
+    o: { pos?: THREE.Vector3; volume?: number; muffle?: number; rate?: number; offset?: number; radio?: boolean; whisper?: boolean }
+  ): number {
+    const ctx = this.audio.getContext();
+    const bus = this.audio.getVoiceBus();
+    if (!ctx || !bus) return 0;
+    const rate = o.rate ?? 1;
+    const offset = o.offset ?? 0;
+    const sec = (buf.duration - offset) / rate;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const gain = ctx.createGain();
+    gain.gain.value = o.volume ?? 1;
+    const used: AudioNode[] = [src, gain];
+    let node: AudioNode = src;
+    const filter = (type: BiquadFilterType, hz: number, q = 0.7): void => {
+      const f = ctx.createBiquadFilter();
+      f.type = type;
+      f.frequency.value = hz;
+      f.Q.value = q;
+      node.connect(f);
+      node = f;
+      used.push(f);
+    };
+    if (o.radio || o.whisper) {
+      filter('highpass', o.radio ? 660 : 420, 1.2);
+      filter('lowpass', o.radio ? 1700 : 1180, 1.1);
+      const hiss = ctx.createBufferSource();
+      hiss.buffer = this.getNoiseBuffer(ctx);
+      const level = ctx.createGain();
+      level.gain.value = o.radio ? 0.05 : 0.035;
+      const band = ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = 1350;
+      hiss.connect(band).connect(level).connect(bus);
+      hiss.start(now, Math.random());
+      hiss.stop(now + sec + 0.15);
+      hiss.onended = () => level.disconnect();
+    }
+    if (o.muffle) filter('lowpass', o.muffle, 0.5);
+    if (o.whisper) {
+      const v = gain.gain.value;
+      for (let t = 0; t < sec; t += 0.09) gain.gain.setTargetAtTime(v * dropout(t + now), now + t, 0.03);
+    }
+    node.connect(gain);
+    if (o.pos) {
+      const pan = ctx.createPanner();
+      pan.panningModel = 'HRTF';
+      pan.distanceModel = 'inverse';
+      pan.refDistance = 3;
+      pan.positionX.value = o.pos.x;
+      pan.positionY.value = o.pos.y;
+      pan.positionZ.value = o.pos.z;
+      gain.connect(pan).connect(bus);
+      used.push(pan);
+    } else gain.connect(bus);
+    src.onended = () => used.forEach((n) => n.disconnect());
+    src.start(now, offset);
+    this.playingUntil = performance.now() + sec * 1000 + 250;
+    return sec;
+  }
+
   public getMicState(): MicState {
     return this.micState;
   }
@@ -103,7 +204,7 @@ export class VoiceAudioManager {
   public isTransmitting(): boolean {
     if (this.micState !== 'ready' || !this.localMicStream) return false;
     if (this.settings.micMuted) return false;
-    return this.settings.voiceMode === 'open' || this.pttHeld;
+    return this.settings.voiceMode === 'open' || this.pttHeld || this.forcedOpen;
   }
 
   public isLocalSpeaking(): boolean {
@@ -217,6 +318,7 @@ export class VoiceAudioManager {
       this.localAnalyser.fftSize = 1024;
       this.localAnalyserData = new Uint8Array(new ArrayBuffer(this.localAnalyser.fftSize));
       this.localMicSource.connect(this.localAnalyser);
+      this.echo.attach('self', ctx, this.localMicSource);
     } catch {
       // ignore analyser failure
     }
@@ -224,7 +326,7 @@ export class VoiceAudioManager {
 
   private updateLocalMicTrackEnabled(): void {
     if (!this.localMicStream) return;
-    const live = !this.settings.micMuted && (this.settings.voiceMode === 'open' || this.pttHeld);
+    const live = !this.settings.micMuted && (this.settings.voiceMode === 'open' || this.pttHeld || this.forcedOpen);
     for (const track of this.localMicStream.getAudioTracks()) {
       track.enabled = live;
     }
@@ -503,13 +605,14 @@ export class VoiceAudioManager {
       occluded?: boolean;
     } | null
   ): void {
+    this.listener.copy(listenerHeadPos);
     // 1. Detect local voice activity
     if (this.isTransmitting() && this.localAnalyser && this.localAnalyserData) {
       this.localAnalyser.getByteTimeDomainData(this.localAnalyserData);
       const t = performance.now();
       const dt = Math.min(0.1, (t - this.gateAt) / 1000);
       this.gateAt = t;
-      let echo = false;
+      let echo = t < this.playingUntil;
       for (const ch of this.remoteChannels.values()) echo ||= ch.isSpeaking;
       this.localSpeaking = this.gate.update(this.localAnalyserData, dt, echo);
     } else {
@@ -553,7 +656,14 @@ export class VoiceAudioManager {
       if (remoteDead) {
         ch.proxGain.gain.setTargetAtTime(0.0, now, 0.05);
         ch.echoWetGain.gain.setTargetAtTime(0.0, now, 0.05);
-        if (!listenerSpectating) {
+        const until = this.whispers.get(peerId) ?? 0;
+        if (!listenerSpectating && performance.now() < until) {
+          // Four seconds, and half the words do not make it. Nothing on screen says who it was, or that it happened.
+          ch.radioGain.gain.setTargetAtTime(0.2 * dropout(now), now, 0.03);
+          ch.radioLp1.frequency.setTargetAtTime(1050, now, 0.05);
+          ch.staticGain.gain.setTargetAtTime(0.02, now, 0.05);
+          ch.isSpeaking = false;
+        } else if (!listenerSpectating) {
           ch.radioGain.gain.setTargetAtTime(0.0, now, 0.05);
           ch.staticGain.gain.setTargetAtTime(0.0, now, 0.05);
           ch.isSpeaking = false;
@@ -658,6 +768,9 @@ export class VoiceAudioManager {
 
   public stopLocalMic(): void {
     this.micSession++;
+    this.echo.detach('self');
+    this.forcedOpen = false;
+    this.whispers.clear();
     if (this.localMicStream) {
       for (const t of this.localMicStream.getTracks()) {
         t.stop();

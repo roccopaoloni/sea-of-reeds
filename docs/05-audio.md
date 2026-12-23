@@ -46,3 +46,9 @@ Room reverb per space, a bed of dread below 60 Hz, breathing, knocks, reeds movi
 - Ambience around -25 dB RMS, the radio around -20, the worst moments around -12. If Control is the loudest thing in a scene, the scene is broken.
 - The master bus has a limiter. Loud creature sounds can peak over full scale without it.
 - Recordings longer than two minutes are trimmed of their fades and folded into a seamless loop by `startLoop`.
+
+## Voices the game keeps (`voiceEcho.ts`, `voiceHaunts.ts`)
+- **Clips:** up to eight short clips per teammate, and of this player's own microphone, in memory only. What the dead say is not kept.
+- **Playback:** `VoiceAudioManager.playClip` has three treatments: in the world (panned and muffled), the far end of the radio, and the dead whisper. While one plays, the speech gate is stricter, so that speakers do not set the microphone off.
+- **Loudness:** `SpeechGate.loudness` (0 to 1) is sent with each pose for Green.
+- **The lull:** `HorrorAudio.lull` and `AudioEngine.restAmbience` drain every ambient sound and bring it back.

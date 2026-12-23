@@ -37,6 +37,8 @@ export class Copy {
   /** Host only: the desk it is going back to, and seconds of getting there in a hurry. */
   public seat: Desk | null = null;
   public burst = 0;
+  /** Host only: somewhere a voice came from, which it would like to stand in. */
+  public lure: { x: number; z: number; t: number; there: boolean } | null = null;
   private fig = new Figure('./models/player.glb', { hide: ['HeldDisc', 'LanternLens'], glow: 0.3 });
   private turned = 0;
   private lastX = 0;
@@ -57,6 +59,7 @@ export class Copy {
     this.rest = 0;
     this.held = false;
     this.seat = null;
+    this.lure = null;
     this.burst = 0;
     this.group.position.set(x, this.group.position.y, z);
     this.group.rotation.y = yaw;

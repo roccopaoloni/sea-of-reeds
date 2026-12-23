@@ -1,3 +1,4 @@
+import type { HauntPlan } from './voiceHaunts';
 import { DISC_COLORS, DiscColor, pickRandomDiscColor } from '../content/intake';
 
 export interface SavedGameState {
@@ -21,6 +22,8 @@ export interface SavedGameState {
   started: boolean;
   toldAboutTone: boolean;
   endings: string[];
+  /** Which voice scares this player is still owed in the current co-op playthrough. */
+  haunts: HauntPlan | null;
 }
 
 const SAVE_KEY = 'sea_of_reeds_save_v1';
@@ -45,6 +48,7 @@ export function createDefaultState(): SavedGameState {
     started: false,
     toldAboutTone: false,
     endings: [],
+    haunts: null,
   };
 }
 
@@ -84,6 +88,8 @@ export class GameStateStore {
       if (!Array.isArray(merged.discoveredDocs)) merged.discoveredDocs = [];
       merged.discoveredDocs = merged.discoveredDocs.filter((d): d is string => typeof d === 'string' && d !== 'hub_agent_note');
       merged.started = Boolean(merged.started || merged.stage > 0);
+      const left = merged.haunts?.left;
+      if (!left || typeof merged.haunts?.reached !== 'number' || !['wrong', 'again', 'extra', 'lull', 'whisper'].every((k) => Array.isArray(left[k as keyof typeof left]))) merged.haunts = null;
       merged.toldAboutTone = Boolean(merged.toldAboutTone);
       return merged;
     } catch {
@@ -107,8 +113,8 @@ export class GameStateStore {
 
   /** A new subject, for the same people. What they have already seen stays seen. */
   public beginAgain(): void {
-    const { endings, toldAboutTone, coopStage } = this.data;
-    this.data = { ...createDefaultState(), endings, toldAboutTone, coopStage };
+    const { endings, toldAboutTone, coopStage, haunts } = this.data;
+    this.data = { ...createDefaultState(), endings, toldAboutTone, coopStage, haunts };
     this.save();
   }
 

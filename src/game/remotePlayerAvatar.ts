@@ -94,6 +94,11 @@ export class RemotePlayerAvatar {
   private poseHasDisc = false;
   public lanternOn = false;
   private speaking = false;
+  /** How loudly they are talking, judged by their own machine. 0 is silent. */
+  public loud = 0;
+  public get talking(): boolean {
+    return this.speaking;
+  }
   private discColor: DiscColor = 'blue';
   private tempVec = new THREE.Vector3();
 
@@ -408,6 +413,7 @@ export class RemotePlayerAvatar {
     this.lanternOn = Boolean(pose.lanternOn);
     this.poseHasDisc = Boolean(pose.hasDisc);
     this.speaking = Boolean(pose.speaking);
+    this.loud = this.speaking ? Math.max(0.05, Math.min(1, pose.loud ?? 0.5)) : 0;
     this.grounded = pose.grounded !== undefined ? Boolean(pose.grounded) : true;
     this.climbing = Boolean(pose.climbing || pose.shaftActive);
     this.seated = Boolean(pose.seated);

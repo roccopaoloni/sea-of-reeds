@@ -82,3 +82,11 @@ You do the watchman's last night over again. Nothing can be fought. See `11-red-
 - **Speaking is dangerous** during Violet's walk home (D-068).
 - **A wipe** is a black card with one line, then everyone retries together.
 - **Continue:** the lobby offers the furthest stage the host has reached (D-070).
+
+## Talking (co-op, with a microphone)
+- **Dead:** [Q] whispers to whoever you are watching. When the squad goes quiet during a lull, [E] gives the knock.
+- **Green:** in the cellar, talking counts as noise. The first time is a warning.
+- **Red:** locked in, talking uses air faster.
+- **Yellow:** an answered telephone keeps listening. The copies in the race use your voice.
+- **Blue:** talk near R-2, then stop.
+- Without a microphone nothing here is needed to finish a level. See D-081 to D-083.

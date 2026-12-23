@@ -10,6 +10,8 @@ export class SpeechGate {
   private above = 0;
   private hold = 0;
   private open = false;
+  /** How far over a murmur it is right now, 0 to 1. */
+  public loudness = 0;
 
   /** `echoRisk`: someone else's voice is playing, and may be leaking from speakers into this microphone. */
   public update(samples: Uint8Array, dt: number, echoRisk: boolean): boolean {
@@ -25,6 +27,8 @@ export class SpeechGate {
     this.floor = Math.min(0.12, Math.max(0.003, this.floor));
 
     const limit = Math.max(0.014, this.floor * 2.0) * (echoRisk ? 2 : 1);
+    const loud = Math.min(1, Math.max(0.05, (rms / limit - 1) / 9));
+    this.loudness += (loud - this.loudness) * Math.min(1, dt * (loud > this.loudness ? 9 : 2.5));
     if (rms > limit) {
       this.above += dt;
       if (this.above > 0.12) this.hold = 0.25;
@@ -38,7 +42,7 @@ export class SpeechGate {
 
   /** The microphone was closed. Keep what was learned about the room. */
   public close(): void {
-    this.above = this.hold = 0;
+    this.above = this.hold = this.loudness = 0;
     this.open = false;
   }
 }

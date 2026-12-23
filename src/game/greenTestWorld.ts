@@ -123,6 +123,8 @@ export interface GreenExtraPlayerState {
   lanternOn?: boolean;
   crouch?: number;
   speedRatio?: number;
+  /** 0 silent, 1 shouting. */
+  voice?: number;
 }
 
 interface CrawlingTorsoRig {
@@ -275,6 +277,14 @@ export class GreenTestWorld {
   public uncleanStealthProgress = 0; // 0..1 over ~36 seconds
   public uncleanAggro = 0; // 0 = crawling past peacefully, >= 0.55 = turns & hunts player!
   public uncleanHunting = false;
+  /** Co-op with microphones: it can hear people talk. */
+  public hearsVoices = false;
+  /** How loudly this player is talking, 0 to 1. */
+  public localVoice = 0;
+  /** The first time is a warning. Seconds left in which talking is forgiven, or -1 if it has not warned anybody yet. */
+  private voiceGrace = -1;
+  /** It waits a moment for the next word before it goes back to crawling. */
+  private voiceHold = 0;
   public uncleanKilledPlayer = false;
   public uncleanShotsHit = 0;
   private uncleanStaggerTimer = 0;
@@ -1527,6 +1537,11 @@ export class GreenTestWorld {
       this.faceNoise = Math.max(0, this.faceNoise - dt * 0.75);
     }
 
+    // It is already looking for you, and you are still talking
+    if (!isSpectating && this.uncleanHunting && this.localVoice > 0 && playerPos.y < 0.5 && playerPos.z < -2 && playerPos.x > 14 && playerPos.x < 22) {
+      this.faceNoise += dt * (1.25 + this.localVoice * 0.5);
+    }
+
     if (this.faceNoise > 1.35 && this.faceLunge === 0) this.faceLunge = 0.02;
     if (this.faceLunge > 0) {
       if ((safe || isSpectating || this.faceFlinchTimer > 0) && this.faceLunge < 0.45) {
@@ -1584,6 +1599,8 @@ export class GreenTestWorld {
     this.uncleanStealthCompleted = false;
     this.uncleanStealthProgress = 0;
     this.uncleanAggro = 0;
+    this.voiceGrace = -1;
+    this.voiceHold = 0;
     this.uncleanHunting = false;
     this.uncleanKilledPlayer = false;
     this.uncleanStaggerTimer = 0;
@@ -2489,7 +2506,7 @@ export class GreenTestWorld {
     if (this.windowWiped) return 'GO HOME';
     if (zone === 'house1') return this.laptopState === 'closed' ? 'THE LIVING ROOM' : 'UPSTAIRS';
     if (zone === 'house2') return this.kidsDoorOpened ? 'THE WINDOW' : this.masterDoorOpened ? 'THE OTHER DOOR' : 'TWO DOORS';
-    if (this.uncleanStealthActive) return this.uncleanHunting ? 'BACK INTO THE DARK' : 'CROUCH · LIGHT OFF';
+    if (this.uncleanStealthActive) return this.uncleanHunting ? 'BACK INTO THE DARK' : this.hearsVoices ? 'CROUCH · LIGHT OFF · QUIET' : 'CROUCH · LIGHT OFF';
     if (this.uncleanStealthCompleted) return 'THE HATCH ABOVE YOU';
     if (this.hatchClosedAfterBunker) return 'LOOK OUTSIDE';
     if (zone === 'bunker' || this.bunkerEntered) {
@@ -2844,20 +2861,23 @@ export class GreenTestWorld {
         pZone: GreenZone,
         pLantern: boolean,
         pCrouch: number,
-        pSpeed: number
+        pSpeed: number,
+        pVoice: number
       ) => {
         const outOpen = pZone === 'exterior' && pPos.z > -2.4;
         const crouchedSafeOnSteps =
           pZone === 'cellar' && pPos.z <= -4.0 && !pLantern && pCrouch >= 0.28 && pSpeed < 0.16;
         const deepDark = pZone === 'cellar' && pPos.z < -7.5 && !pLantern;
-        const safe = deepDark || crouchedSafeOnSteps;
+        // The dark hides you. It does not hide your voice, but it is further to listen.
+        const voice = pZone === 'cellar' ? pVoice * (pPos.z < -7.5 ? 0.6 : 1) : pZone === 'exterior' ? pVoice : 0;
+        const safe = (deepDark || crouchedSafeOnSteps) && voice <= 0;
         const lightExposed = pLantern && (pZone === 'exterior' || pPos.z > -7.2);
         const stepExposed = (pZone === 'exterior' || pPos.z > -4.0) && (pSpeed > 0.34 || pCrouch < 0.28);
-        const noisy = outOpen || lightExposed || (!safe && stepExposed);
-        return { outOpen, lightExposed, safe, noisy };
+        const noisy = outOpen || lightExposed || (!safe && stepExposed) || voice > 0;
+        return { outOpen, lightExposed, safe, noisy, voice };
       };
 
-      const localEval = evalPlayerStealth(playerPos, zone, lanternOn, crouchBlend, speedRatio);
+      const localEval = evalPlayerStealth(playerPos, zone, lanternOn, crouchBlend, speedRatio, isSpectating ? 0 : this.localVoice);
       this.updateShelterFace(dt, elapsed, playerPos, speedRatio, lanternOn, crouchBlend, localEval.safe, isSpectating);
 
       // Evaluate aggro across all co-op players (if provided) so teammates share the Unclean threat!
@@ -2867,6 +2887,7 @@ export class GreenTestWorld {
       let allSafe = isSpectating || localEval.safe;
       let huntTargetPos = playerPos;
       let huntTargetZone = zone;
+      let voice = isSpectating ? 0 : localEval.voice;
 
       if (allPlayerPositions && allPlayerPositions.length > 0) {
         let bestNoiseRank = outsideInOpen ? 3 : shiningLight ? 2 : noisy ? 1 : 0;
@@ -2876,8 +2897,10 @@ export class GreenTestWorld {
             ep.zone,
             ep.lanternOn ?? false,
             ep.crouch ?? 0,
-            ep.speedRatio ?? 0
+            ep.speedRatio ?? 0,
+            ep.voice ?? 0
           );
+          voice = Math.max(voice, ev.voice);
           if (ev.outOpen) outsideInOpen = true;
           if (ev.lightExposed) shiningLight = true;
           if (ev.noisy) noisy = true;
@@ -2891,6 +2914,8 @@ export class GreenTestWorld {
         }
       }
 
+      this.voiceHold = voice > 0 ? 2.2 : Math.max(0, this.voiceHold - dt);
+      if (this.voiceGrace > 0) this.voiceGrace = Math.max(0, this.voiceGrace - dt);
       this.uncleanAlertLook = THREE.MathUtils.lerp(this.uncleanAlertLook, noisy || this.uncleanHunting ? 1.0 : 0.0, Math.min(1, dt * 3.0));
 
       if (this.uncleanStaggerTimer <= 0) {
@@ -2898,10 +2923,21 @@ export class GreenTestWorld {
           this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.72);
         } else if (shiningLight) {
           this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.40);
+        } else if (voice > 0) {
+          // A murmur takes seconds. A shout does not.
+          if (this.voiceGrace <= 0) {
+            const was = this.uncleanAggro;
+            this.uncleanAggro = Math.min(1.0, was + dt * (0.12 + voice * 0.6));
+            if (this.voiceGrace < 0 && !this.uncleanHunting && this.uncleanAggro >= 0.5) {
+              this.uncleanAggro = Math.max(was, 0.4);
+              this.voiceGrace = 2.5;
+              this.uncleanWarningCooldown = 0;
+            }
+          }
         } else if (noisy) {
           this.uncleanAggro = Math.min(1.0, this.uncleanAggro + dt * 0.22);
         } else if (allSafe) {
-          this.uncleanAggro = Math.max(0.0, this.uncleanAggro - dt * 0.34);
+          this.uncleanAggro = Math.max(0.0, this.uncleanAggro - dt * (this.voiceHold > 0 ? 0.05 : 0.34));
         } else {
           this.uncleanAggro = Math.max(0.0, this.uncleanAggro - dt * 0.10);
         }

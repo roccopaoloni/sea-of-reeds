@@ -1878,6 +1878,9 @@ body.touch-controls .touch-mobile {
   right: var(--tc-safe-r);
   bottom: calc(var(--tc-safe-b) + 6px);
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100vw - 2 * var(--tc-safe-r));
   gap: 10px;
 }
 

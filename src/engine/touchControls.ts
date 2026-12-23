@@ -95,6 +95,7 @@ export class TouchControls {
       <div class="tc-spectate hidden" id="tc-spectate">
         <button type="button" class="tc-btn tc-small" id="tc-prev" aria-label="Previous target">&#9664; PREV</button>
         <button type="button" class="tc-btn tc-small" id="tc-knock" aria-label="Knock">KNOCK</button>
+        <button type="button" class="tc-btn tc-small" id="tc-whisper" aria-label="Whisper to them">WHISPER</button>
         <button type="button" class="tc-btn tc-small" id="tc-next" aria-label="Next target">NEXT &#9654;</button>
       </div>
     `;
@@ -133,6 +134,9 @@ export class TouchControls {
     });
     this.bindButton(q('#tc-knock'), () => {
       this.input.tapVirtual('KeyE');
+    });
+    this.bindButton(q('#tc-whisper'), () => {
+      this.input.tapVirtual('KeyQ');
     });
     this.bindButton(q('#tc-lamp'), () => {
       this.input.tapVirtual('KeyF');

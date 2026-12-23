@@ -1,8 +1,9 @@
 /**
- * Short pieces of what each teammate has already said this session, so that something else can say them back.
+ * Short pieces of what each teammate, and this player, has already said this session, so that something else can say
+ * them back.
  *
  * Clips live in memory only. They are never written to disk or sent anywhere, they are dropped when the teammate
- * leaves, and the whole thing is off when the player turns off "Voices can be repeated" in Settings.
+ * leaves (this player's own when their microphone closes), and the whole thing is off when the player turns off "Voices can be repeated" in Settings.
  */
 const KEEP = 8;
 const MIN_SEC = 0.55;
@@ -17,7 +18,9 @@ interface Ear {
   live: Float32Array[];
   length: number;
   quiet: number;
-  clips: AudioBuffer[];
+  clips: Array<{ buf: AudioBuffer; at: number }>;
+  /** What the dead say among themselves is not kept. */
+  held: boolean;
 }
 
 export class VoiceEcho {
@@ -30,9 +33,9 @@ export class VoiceEcho {
     const node = ctx.createScriptProcessor(4096, 1, 1);
     const sink = ctx.createGain();
     sink.gain.value = 0;
-    const ear: Ear = { node, sink, source, live: [], length: 0, quiet: 0, clips: [] };
+    const ear: Ear = { node, sink, source, live: [], length: 0, quiet: 0, clips: [], held: false };
     node.onaudioprocess = (e) => {
-      if (!this.enabled) {
+      if (!this.enabled || ear.held) {
         if (ear.length) this.drop(ear);
         return;
       }
@@ -73,7 +76,7 @@ export class VoiceEcho {
       }
       const gain = Math.min(4, 0.6 / peak);
       for (let i = 0; i < out.length; i++) out[i] *= gain;
-      ear.clips.push(buf);
+      ear.clips.push({ buf, at: performance.now() });
       if (ear.clips.length > KEEP) ear.clips.splice((Math.random() * (KEEP - 2)) | 0, 1);
     }
     this.drop(ear);
@@ -84,9 +87,21 @@ export class VoiceEcho {
     const pool: AudioBuffer[] = [];
     for (const id of ids) {
       const c = this.ears.get(id)?.clips ?? [];
-      pool.push(...(c.length > 2 ? c.slice(0, -1) : c));
+      pool.push(...(c.length > 2 ? c.slice(0, -1) : c).map((k) => k.buf));
     }
     return pool.length ? pool[(Math.random() * pool.length) | 0] : null;
+  }
+
+  /** The last thing they said, if it was in the last `sec` seconds. */
+  public latest(id: string, sec: number): AudioBuffer | null {
+    const last = this.ears.get(id)?.clips.at(-1);
+    return last && performance.now() - last.at < sec * 1000 ? last.buf : null;
+  }
+
+  /** Stop keeping what they say, without forgetting what is already kept. */
+  public hold(id: string, on: boolean): void {
+    const ear = this.ears.get(id);
+    if (ear) ear.held = on;
   }
 
   public detach(id: string): void {

@@ -52,6 +52,8 @@ export interface PlayerPose {
   hasDisc: boolean;
   shaftActive: boolean;
   speaking: boolean;
+  /** How loudly, 0 to 1. Green listens for it. */
+  loud?: number;
   grounded?: boolean;
   climbing?: boolean;
   seated?: boolean;
@@ -340,6 +342,12 @@ export type CoopEvent =
   | { kind: 'revive_req'; peerId: string; targetId: string; pos: [number, number, number] }
   | { kind: 'revived'; targetId: string; pos: [number, number, number] }
   | { kind: 'rider'; targetId: string; state: 'on' | 'seen' | 'caught' | 'gone' }
-  | { kind: 'double'; targetId: string };
+  | { kind: 'double'; targetId: string }
+  // Things that listen, and things that talk back. See game/voiceHaunts.ts.
+  | { kind: 'whisper'; peerId: string; targetId: string }
+  | { kind: 'spook'; peerId: string }
+  | { kind: 'lull'; state: 'on' | 'offer' | 'off' }
+  | { kind: 'lull_knock'; peerId: string; targetId: string }
+  | { kind: 'door'; voiceOf: string };
 
 export type DirectorHauntKind = 'behind' | 'order' | 'silence';

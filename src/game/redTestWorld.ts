@@ -1176,10 +1176,13 @@ export class RedTestWorld extends LevelWorld {
     const inSmoke = mine >= 0 || this.solo;
     if (inSmoke && this.t > 0) {
       const low = player.crouch > 0.6;
-      this.breath -= dt * (low ? 0.6 : 1);
+      // They can only find you if you talk, and talking is what the air is for
+      const talk = mine >= 0 && (this.host.talking ?? 0) > 0;
+      this.breath -= dt * ((low ? 0.6 : 1) + (talk ? 0.55 : 0));
       this.h.smokes.landing.position.y = THREE.MathUtils.lerp(-0.72, 0.42, at);
       this.readout = `AIR ${String(Math.max(0, Math.ceil(at * 100))).padStart(2, '0')}%`;
-      this.readoutWarn = at < 0.35;
+      if (talk) this.readout += ' · TALKING';
+      this.readoutWarn = at < 0.35 || talk;
       this.dread = 0.55 + (1 - at) * 0.4;
       this.coughT -= dt;
       if (this.coughT <= 0) {

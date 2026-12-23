@@ -564,3 +564,23 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 - Status: Accepted & Implemented
 - Decision: Before hosting or joining, a notice says that live voice goes to the room, that the game reacts to speech, and that short clips are kept in memory (D-074). The player picks open mic, hold to talk, or no microphone. Nothing opens the microphone before that, and it closes when the session ends.
 - Rationale: A game that repeats people's voices has to say so first. The notice must not claim that voices never leave the computer: live voice does.
+
+## D-081 - The dead can whisper (`voiceHaunts.ts`, `voiceAudio.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: A dead player can whisper to whoever they are watching (Q, or WHISPER on touch): four seconds, then forty of waiting. It arrives thin and full of holes, only the target hears it, and nothing on screen says it happened. The host checks that the sender is dead. Otherwise the living still do not hear the dead.
+- Rationale: Spectating should be something to do. Because the game sometimes fakes a whisper (D-083), a real one cannot be fully trusted.
+
+## D-082 - Levels that listen (`greenTestWorld.ts`, `redTestWorld.ts`, `yellowTestWorld.ts`, `voiceHaunts.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Green: the Unclean hears talking, by loudness; the first time is only a warning. Red: whoever is locked in uses air faster while talking. Yellow: an answered telephone stays open, so words said near it come back on the next one and the nearest copy walks to where they were said; in the race, copies call out in their owner's voice. Blue: R-2 answers once, in a friend's voice, before it has been forced.
+- Rules: No level needs a microphone to be finished. Solo never uses one. Nothing kills through the microphone without a warning first. Clips stay in memory and are never saved or sent.
+- Rejected: holding Yellow's copies still by talking.
+
+## D-083 - Voice scares are rationed (`voiceHaunts.ts`, `state.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Five scares can happen in Blue, Green, Violet and Yellow: the wrong friend, say it again, someone extra on the radio, a whisper nobody sent, and the lull. Each player is owed one or two of each for a whole playthrough, each in a different stage. The plan is in the save, so it holds across evenings. Two scares for the same player are at least about two and a half minutes apart, and everybody else is left alone for 45 seconds after one. A new plan is made on entering Blue with a new room, or after having reached Yellow.
+- The lull: while people chat, the place slowly goes silent. When they notice and stop, three knocks come from behind one of them (footsteps in the reeds, outdoors). A dead player is offered the knock first and gives it to whoever they are watching. If nobody goes quiet, the sound comes back, and it is still owed.
+- Rationale: These only work while they are rare.

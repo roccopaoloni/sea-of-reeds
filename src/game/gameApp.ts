@@ -35,6 +35,7 @@ import {
   YellowWorldSnapshot,
 } from '../net/protocol';
 import { VoiceAudioManager } from '../net/voiceAudio';
+import { SELF_EAR, VoiceHaunts, type VoiceFrame } from './voiceHaunts';
 import { updateWorldFx, resetPushers, setSecondLamp } from '../engine/worldFx';
 import { applyPs1ModeToScene } from '../engine/ps1Materials';
 import { UIManager } from '../ui/uiManager';
@@ -208,6 +209,11 @@ export class GameApp {
   private audio: AudioEngine;
   private voice: RadioVoiceEngine;
   private voiceAudio: VoiceAudioManager;
+  private haunts!: VoiceHaunts;
+  /** Just behind it. */
+  private readonly r2Door = new THREE.Vector3(2.2, BLUE_SHAFT_BOTTOM_Y + 1.2, -110.2);
+  /** Somebody on the talk indicator who is not in the lobby. */
+  private phantom = { slot: 0, until: 0 };
   private net: NetworkManager;
   private input: InputManager;
   private ui: UIManager;
@@ -563,6 +569,15 @@ export class GameApp {
       },
     });
     this.voice.busyWhile = () => this.remoteAnyoneTalking();
+    this.haunts = new VoiceHaunts(this.audio, this.horror, this.voiceAudio, {
+      send: (ev) => this.net.sendCoop(ev),
+      phantom: (slot, sec) => (this.phantom = { slot, until: performance.now() + sec * 1000 }),
+      loadPlan: () => this.store.data.haunts,
+      savePlan: (plan) => {
+        this.store.data.haunts = plan;
+        this.store.save();
+      },
+    });
     const kit = {
       audio: this.audio,
       horror: this.horror,
@@ -4834,7 +4849,9 @@ export class GameApp {
           this.cycleSpectateTarget(1);
         } else if (this.spectateReason === 'dead') {
           const who = { myId: this.net.myId, spectateId: this.spectateTargetId };
-          if (this.input.consumePress('KeyE')) this.coop.knock(who, 'knock');
+          if (this.input.consumePress('KeyQ')) this.haunts.whisper(who);
+          else if (this.haunts.knockOffered && this.input.consumePress('KeyE')) this.haunts.takeKnock(who);
+          else if (this.input.consumePress('KeyE')) this.coop.knock(who, 'knock');
           else if (this.input.consumePress('KeyF')) this.coop.knock(who, 'lamp');
         }
       } else if (!inputBlockedBySeq) {
@@ -4983,9 +5000,12 @@ export class GameApp {
             lanternOn: av.lanternOn,
             crouch: av.currentCrouch,
             speedRatio: Math.min(1, av.moveSpeed),
+            voice: av.loud,
           });
         }
       }
+      this.greenWorld.hearsVoices = this.net.isOnline() && this.voiceAudio.getMicState() === 'ready';
+      this.greenWorld.localVoice = this.net.isOnline() && !this.spectating && !this.localDead && !this.graced() ? this.voiceAudio.localLoudness() : 0;
       if (simActive) {
         const { dreadBoost } = this.greenWorld.update(
           dt,
@@ -5341,7 +5361,11 @@ export class GameApp {
           .filter((p) => p.alive !== false && !p.extracted)
           .sort((a, b) => a.slot - b.slot)
           .map((p) => p.id),
-      clip: (ids) => app.voiceAudio.echo.clip(ids),
+      clip: (ids) => app.voiceAudio.echo.clip(ids.map((id) => (id === app.net.myId ? SELF_EAR : id))),
+      said: (id, sec) => app.voiceAudio.echo.latest(id === app.net.myId ? SELF_EAR : id, sec),
+      get talking() {
+        return app.net.isOnline() ? app.voiceAudio.localLoudness() : 0;
+      },
       photos: () =>
         app.photos.photos
           .filter((p) => p.prints.length > 0)
@@ -5979,6 +6003,7 @@ export class GameApp {
       hasDisc: this.hasDisc,
       shaftActive: Boolean(this.shaftSeq),
       speaking: this.voiceAudio.isLocalSpeaking(),
+      loud: this.voiceAudio.localLoudness(),
       grounded: this.isGrounded,
       climbing: Boolean(this.shaftSeq || this.greenLadderSeq),
       seated: this.activeArea === 'violet' && this.violetWorld.insideCleanCar,
@@ -6014,7 +6039,21 @@ export class GameApp {
 
   private handleCoop(ev: CoopEvent): void {
     if (!this.net.lobby || !['blue', 'green', 'violet', 'yellow', 'red'].includes(this.activeArea)) return;
-    this.coop.handle(ev, this.coopFrame(this.localPose()));
+    const f = this.coopFrame(this.localPose());
+    this.coop.handle(ev, f);
+    this.haunts.handle(ev, this.voiceFrame(f));
+  }
+
+  private voiceFrame(f: CoopFrame): VoiceFrame {
+    const b = this.blueWorld;
+    const doorShut = this.activeArea === 'blue' && b.r2BashCount === 0 && !b.r2ScareCompleted;
+    return {
+      ...f,
+      talking: this.voiceAudio.localLoudness(),
+      stage: ['blue', 'green', 'violet', 'yellow', 'red'].indexOf(this.activeArea),
+      reeds: this.describePlace().reeds,
+      door: doorShut ? this.r2Door : null,
+    };
   }
 
   /** Somebody pulled the cable until you came up on the other end of it. */
@@ -6271,6 +6310,7 @@ export class GameApp {
   private leaveLobbySilent(): void {
     this.clearMpAutoRetry();
     this.net.disconnect();
+    this.haunts?.leave();
     this.voiceAudio.stopLocalMic();
     this.clearAllRemoteAvatars();
     this.knownLobbyPeers.clear();
@@ -6731,6 +6771,7 @@ export class GameApp {
   }
 
   private handleHostDisconnected(reason: string): void {
+    this.haunts.leave();
     this.voiceAudio.stopLocalMic();
     this.clearAllRemoteAvatars();
     this.knownLobbyPeers.clear();
@@ -6911,7 +6952,12 @@ export class GameApp {
     const dead = this.spectateReason === 'dead';
     let banner = dead ? `NO CARRIER · ${unitLbl}` : `OUT · ${unitLbl}`;
     if (this.coop.myRescue !== null) banner = `SOMEBODY IS PULLING · ${String(this.coop.myRescue).padStart(2, '0')} m`;
-    else if (dead && this.coop.knockReady && !this.input.touchMode) banner += ' · [E] KNOCK · [F] THEIR LAMP';
+    else if (dead && this.haunts.whispering) banner = `WHISPERING TO ${unitLbl} · ${this.haunts.whispering}`;
+    else if (dead && this.haunts.knockOffered) banner = this.input.touchMode ? 'THEY HAVE GONE QUIET · KNOCK' : 'THEY HAVE GONE QUIET · [E] KNOCK';
+    else if (dead && !this.input.touchMode) {
+      if (this.coop.knockReady) banner += ' · [E] KNOCK · [F] THEIR LAMP';
+      if (this.haunts.whisperReady) banner += ' · [Q] WHISPER';
+    }
     if (this.coop.myRescue === null && runners.length > 1 && !this.input.touchMode) banner += ' · [A/D]';
     this.ui.setSpectatorBanner(banner, dead);
   }
@@ -7024,8 +7070,11 @@ export class GameApp {
     );
 
     if (this.activeArea !== 'hub' && this.activeArea !== 'inside' && this.activeArea !== 'ending') {
-      this.coop.update(dt, elapsed, this.coopFrame(localPose));
+      const f = this.coopFrame(localPose);
+      this.coop.update(dt, elapsed, f);
+      this.haunts.update(dt, this.voiceFrame(f));
     } else {
+      this.haunts.leave();
       this.coop.reset(this.activeArea);
     }
 
@@ -7078,6 +7127,7 @@ export class GameApp {
           });
         }
       }
+      if (performance.now() < this.phantom.until) speakingPeers.push({ slot: this.phantom.slot, onRadio: true });
       this.ui.setMultiplayerHUD({
         lobby: this.net.lobby,
         myId: this.net.myId,

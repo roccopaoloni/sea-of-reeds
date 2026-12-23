@@ -892,7 +892,7 @@ export class UIManager {
         <ul class="mic-points">
           <li><strong>Your friends hear you.</strong> Your live voice is sent to the other players in your room.</li>
           <li><strong>The game hears you.</strong> Some things in there react when you speak.</li>
-          <li><strong>The game records short clips of voices.</strong> Each player's game keeps a few short clips of what the others say, and may play them back during the game. Clips stay in that computer's memory. They are never saved to disk or uploaded, and they are deleted when the session ends.</li>
+          <li><strong>The game records short clips of voices.</strong> Each player's game keeps a few short clips of what you and the others say, and may play them back during the game. Clips stay in that computer's memory. They are never saved to disk or uploaded, and they are deleted when the session ends.</li>
         </ul>
         <p class="lobby-note">Your browser will ask for permission next. ${this.hint('Press <strong>M</strong> to mute at any time.', 'You can mute at any time in Settings.')} Playing alone never uses the microphone.</p>
         <div class="modal-actions mic-actions">
@@ -1115,7 +1115,7 @@ export class UIManager {
               </select>
             </div>
             <label class="toggle-row"><span>${this.hint('Mute Microphone [M]', 'Mute Microphone')}</span><input type="checkbox" id="s-mute" ${s.micMuted ? 'checked' : ''}></label>
-            <label class="toggle-row" title="Short clips of your teammates, kept in memory while you play. Never saved or uploaded."><span>Record and repeat teammates' voices</span><input type="checkbox" id="s-echo" ${s.voiceEcho ? 'checked' : ''}></label>
+            <label class="toggle-row" title="Short clips of you and your teammates, kept in memory while you play. Never saved or uploaded."><span>Record and repeat voices</span><input type="checkbox" id="s-echo" ${s.voiceEcho ? 'checked' : ''}></label>
           </div>
 
           <div class="modal-actions">

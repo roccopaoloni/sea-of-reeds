@@ -1433,6 +1433,13 @@ export class NetworkManager {
       ev = { kind: 'revived', targetId: ev.targetId, pos: ev.pos };
     } else if (ev.kind === 'revived') {
       return;
+    } else if (ev.kind === 'whisper' || ev.kind === 'lull_knock') {
+      const { peerId, targetId } = ev;
+      const from = this.lobby.players.find((p) => p.id === peerId);
+      const to = this.lobby.players.find((p) => p.id === targetId);
+      if (!from || !to?.alive || to.extracted) return;
+      // Only the dead whisper. The host gives the knock when nobody dead has taken it.
+      if (from.alive && (ev.kind === 'whisper' || peerId !== this.myId)) return;
     }
     this.broadcast({ type: 'coop', ev });
     this.cb.onCoop?.(ev);

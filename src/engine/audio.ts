@@ -199,7 +199,18 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     g.cancelScheduledValues(now);
     g.setTargetAtTime(0.0001, now, 0.06);
-    g.setTargetAtTime(1, now + sec, 0.9);
+    g.setTargetAtTime(this.ambienceRest, now + sec, 0.9);
+  }
+
+  /** Where the wind and hum settle when nothing else is holding them down. */
+  private ambienceRest = 1;
+  public restAmbience(level: number, sec: number): void {
+    if (!this.ctx || !this.ambienceDuck) return;
+    this.ambienceRest = Math.max(0.0001, level);
+    const g = this.ambienceDuck.gain;
+    const now = this.ctx.currentTime;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(this.ambienceRest, now, sec / 3);
   }
 
   public getVoiceBus(): GainNode | null {

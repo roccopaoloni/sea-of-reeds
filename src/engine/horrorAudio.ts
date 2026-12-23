@@ -302,11 +302,21 @@ export class HorrorAudio {
     this.audio.duckAmbience(sec);
   }
 
+  private lullFrom = -1;
+  private lullSec = 1;
+  /** Let every sound of the place drain away so slowly that nobody can say when it stopped. */
+  public lull(on: boolean, sec: number): void {
+    const ctx = this.audio.getContext();
+    this.lullFrom = on && ctx ? ctx.currentTime : -1;
+    this.lullSec = sec;
+    this.audio.restAmbience(on ? 0 : 1, sec);
+  }
+
   public update(dread: number, breathing: number, proximityStatic = 0): void {
     if (!this.init()) return;
     const ctx = this.audio.getContext()!;
     const now = ctx.currentTime;
-    const ducked = now < this.duckUntil ? 0 : 1;
+    const ducked = now < this.duckUntil ? 0 : this.lullFrom < 0 ? 1 : Math.max(0, 1 - (now - this.lullFrom) / this.lullSec);
     const d = THREE.MathUtils.clamp(dread, 0, 1);
     const prox = THREE.MathUtils.clamp(proximityStatic, 0, 1);
     const lowTarget = ducked * (0.015 + d * d * 0.5);

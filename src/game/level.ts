@@ -95,6 +95,10 @@ export interface LevelHost {
   stream(data: unknown): void;
   /** A piece of something one of these players has said out loud this session. */
   clip?: (ids: string[]) => AudioBuffer | null;
+  /** The last thing this player said, if it was within `sec` seconds. */
+  said?: (id: string, sec: number) => AudioBuffer | null;
+  /** How loudly this player is talking right now, 0 to 1. Always 0 alone. */
+  readonly talking?: number;
   /** Other living squad members in the same area (for co-op monster targeting on Host). */
   extraPlayers?: () => ExtraPlayerTarget[];
   isDown(code: string): boolean;

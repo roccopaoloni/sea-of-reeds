@@ -72,6 +72,9 @@ export interface YellowWorldSnapshot extends Tick {
 const MIN = (n: number): string => (n < 0 ? `−${Math.abs(n)}` : String(n));
 
 /**
+ * It also listens. A telephone is not hung up just because you have the number, and the more you have said, the more
+ * whoever is wearing your suit has to say.
+ *
  * YELLOW is about looking, and every floor has a different opinion about it.
  *
  * +115  Whoever is wearing your suit only moves when nobody is looking. While the hymn plays it works here.
@@ -116,6 +119,12 @@ export class YellowTestWorld extends LevelWorld {
   private pilot = '';
   private flying = false;
   private before = { yaw: 0, pitch: 0 };
+
+  // the telephone, after the number
+  private line: { pos: THREE.Vector3; n: number; t: number; from: number; talk: number } | null = null;
+  private heard = new Set<number>();
+  private kept: AudioBuffer | null = null;
+  private callT: number[] = [];
 
   // the archive
   private dialed = 0;
@@ -384,6 +393,7 @@ export class YellowTestWorld extends LevelWorld {
           this.stamp = this.combo.join('  ·  ');
           h.audio.playOneShot('sfx_clasp', { volume: 0.4, rate: 1.2 });
           this.combo.forEach((n, i) => this.number(n, WALL_PHONE, 0.6 + i * 1.25));
+          if (this.kept) this.voices.play(this.kept, WALL_PHONE, { volume: 1.1, ref: 1.7, muffle: 1900, delay: 4.6 });
         },
       },
       {
@@ -622,6 +632,11 @@ export class YellowTestWorld extends LevelWorld {
         this.phone = -1;
         h.audio.playOneShot('sfx_clasp', { volume: 0.5, rate: 1.3, position: from, refDistance: 3 });
         this.number(this.combo[n], from, 0.8);
+        // What the last one overheard, read back down the line
+        const back = this.kept;
+        if (back) this.voices.play(back, from, { volume: 1.2, ref: 2.2, muffle: 1900, delay: 2.3 });
+        this.kept = null;
+        this.line = { pos: from, n, t: 0, from: back ? 2.6 + back.duration : 1.2, talk: 0 };
         const close = h.player.pos.distanceTo(from) < 6;
         if (close) {
           this.later(0.9, () => {
@@ -640,6 +655,21 @@ export class YellowTestWorld extends LevelWorld {
           h.audio.playOneShot('sfx_creak', { volume: 0.5, rate: 0.5, maxDuration: 1.6 });
           if (h.leads) this.shift();
         });
+        break;
+      }
+      case 'heard': {
+        const n = Number(a);
+        if (this.heard.has(n)) return;
+        this.heard.add(n);
+        this.line = null;
+        h.audio.playOneShot('sfx_static_burst', { volume: 0.3, lowpassHz: 1700, maxDuration: 0.25, position: this.phonePos.clone(), refDistance: 5 });
+        // Long enough for them to have finished the sentence
+        this.later(1.6, () => (this.kept = h.said?.(b, 9) ?? this.kept));
+        if (h.leads) {
+          const [x, z] = c.split(',').map(Number);
+          // After the walls have moved
+          this.later(5.5, () => this.lureTo(x, z));
+        }
         break;
       }
       case 'shift': {
@@ -1088,6 +1118,51 @@ export class YellowTestWorld extends LevelWorld {
     }
   }
 
+  /** Whoever is nearest goes and stands where the voice was. */
+  private lureTo(x: number, z: number): void {
+    if (this.floor !== 'office' || this.hymn === 'silent') return;
+    const cell = cellAt(x, Math.min(z, -0.1));
+    const to = { x: cellX(cell), z: cellZ(cell), t: 9, there: false };
+    let best: Copy | null = null;
+    for (const c of this.copies) {
+      if (c.mode === 'off' || c.mode === 'down') continue;
+      if (!best || Math.hypot(c.x - to.x, c.z - to.z) < Math.hypot(best.x - to.x, best.z - to.z)) best = c;
+    }
+    if (!best) return;
+    best.lure = to;
+    best.path = null;
+    best.repath = 0;
+  }
+
+  /** This player's own half: is the telephone still off the hook, and are they talking next to it? */
+  private overhear(dt: number): void {
+    const l = this.line;
+    if (!l) return;
+    l.t += dt;
+    if (l.t > l.from + 9 || this.ride || !this.alive) {
+      this.line = null;
+      return;
+    }
+    const p = this.host.player.pos;
+    if (l.t < l.from || !this.host.talking || Math.hypot(p.x - l.pos.x, p.z - l.pos.z) > 6.5) return;
+    l.talk += dt;
+    if (l.talk < 0.9) return;
+    this.line = null;
+    this.host.act(`heard:${l.n}:${this.me}:${p.x.toFixed(1)},${p.z.toFixed(1)}`);
+  }
+
+  /** On the other walkway, whoever it is calls out in your voice. */
+  private callOut(dt: number): void {
+    this.copies.forEach((c, i) => {
+      if (c.mode === 'off' || c.mode === 'down' || !c.owner) return;
+      this.callT[i] = (this.callT[i] ?? 2 + Math.random() * 3) - dt;
+      if (this.callT[i] > 0) return;
+      this.callT[i] = 4.5 + Math.random() * 4;
+      const clip = this.host.clip?.([c.owner]);
+      if (clip) this.voices.play(clip, c.group.position.clone().setY(FLOORS.deck + 1.5), { volume: 1.3, ref: 5, muffle: 4200 });
+    });
+  }
+
   private runCopies(dt: number, ppl: ReturnType<YellowTestWorld['people']>): void {
     const office = this.floor === 'office';
     const calm = office && this.hymn !== 'silent';
@@ -1105,6 +1180,18 @@ export class YellowTestWorld extends LevelWorld {
       }
       if (calm) {
         c.held = false;
+        if (c.lure) {
+          if (!c.lure.there) {
+            c.mode = 'walk';
+            c.seat = null;
+            c.lure.there = this.walk(c, c.lure.x, c.lure.z, 1.9, dt, nav, true);
+            if (c.lure.there) c.mode = 'stand';
+            return;
+          }
+          c.lure.t -= dt;
+          if (c.lure.t > 0) return;
+          c.lure = null;
+        }
         if (c.mode === 'hunt' || c.mode === 'stand') {
           c.mode = 'walk';
           c.seat = null;
@@ -1126,6 +1213,7 @@ export class YellowTestWorld extends LevelWorld {
         if (this.walk(c, cellX(d.cell) + d.dx * 0.3, cellZ(d.cell) + d.dz * 0.3, 1.35, dt, nav, true)) this.seat(c, d);
         return;
       }
+      c.lure = null;
       if (c.mode === 'sit' || c.mode === 'walk') {
         c.mode = 'stand';
         c.path = null;
@@ -1432,6 +1520,7 @@ export class YellowTestWorld extends LevelWorld {
     this.updateLift(dt);
     this.moveCast(dt, elapsed);
 
+    this.overhear(dt);
     if (this.floor === 'office') this.updateOffice(dt, elapsed);
     else if (this.floor === 'safe') this.updateSafe(dt, elapsed);
     else this.updateDeck(dt);
@@ -1641,6 +1730,7 @@ export class YellowTestWorld extends LevelWorld {
       this.objective = 'THE FAR END';
       this.dread = 0.4;
     } else if (this.stage === 'race') {
+      this.callOut(dt);
       const mine = this.copies.find((c) => c.owner === this.me && c.mode !== 'off');
       const mark = (z: number): number => Math.round(THREE.MathUtils.clamp((z - DOOR_Z) / RUN, 0, 1) * 100);
       this.readout = mine && !here ? `YOU ${mark(p.pos.z)} · IT ${mark(mine.group.position.z)}` : 'FL −110';
