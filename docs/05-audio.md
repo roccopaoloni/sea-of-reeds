@@ -32,6 +32,7 @@ Four independently controllable mixer buses (`Master`, `SFX`, `Ambience`, `Drone
   - Warm `tanh` WaveShaper saturation + subtle concrete control-booth slapback delay (`34 ms`).
   - Authentic NASA Quindar carrier tones (`2525 Hz` key-in, `2475 Hz` key-out) for Control.
   - Keyed narrowband radio static bed active *only* while transmitting.
+- **In co-op Control is nearly silent (D-079):** only `COOP_ESSENTIAL` in `script.ts` is spoken, once each per session, and non-urgent lines wait for teammates to stop talking. A new line is silent in co-op unless it is added there.
 - **Hotel voices:** sleepers, the count from 1 to 38 and the voices behind the doors are in `public/audio/voice/hotel/`, made by `tools/voice/generate_hotel.py` and played by `redVoices.ts`.
 - **Ghost lines:** the same voice, slightly slow, with no tone and no radio between you and it.
 - **Lines:** all lines are in `src/content/script.ts`, with one file per id. See `public/audio/voice/README.md`.

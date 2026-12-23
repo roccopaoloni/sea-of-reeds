@@ -551,3 +551,16 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 - Status: Accepted & Implemented
 - Decision: Levels can send an unlogged stream twelve times a second alongside the ordered action log. Guests stream what they can see; the host moves the monsters.
 - Rationale: "Is anybody looking at it" needs everyone's answer several times a second, and none of it is worth replaying to somebody who joins late.
+
+## D-079 - Control stays off the line in co-op (`script.ts`, `radioVoice.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: With two or more players, Control speaks only nine essential lines, once each per session, plus the endings and the hub phone if somebody answers it. Story remarks, photograph comments, the subject's own replies and the false Control are solo only. Solo is unchanged.
+- Rationale: Friends who played it were talking to each other, and Control talking over them was the most annoying thing in the game. The HUD already gives the objectives.
+- Consequences: The tone rule (D-054) is solo only. New lines are silent in co-op by default.
+
+## D-080 - The microphone is asked for in plain words (`uiManager.ts`, `voiceAudio.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Before hosting or joining, a notice says that live voice goes to the room, that the game reacts to speech, and that short clips are kept in memory (D-074). The player picks open mic, hold to talk, or no microphone. Nothing opens the microphone before that, and it closes when the session ends.
+- Rationale: A game that repeats people's voices has to say so first. The notice must not claim that voices never leave the computer: live voice does.

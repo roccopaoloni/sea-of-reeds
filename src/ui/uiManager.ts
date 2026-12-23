@@ -59,6 +59,7 @@ export interface UIActions {
   getProgress: () => { stage: number; endings: string[]; started: boolean; coopStage: number };
   onHostLobby: (stage?: number) => Promise<void>;
   onJoinLobby: (code: string) => Promise<void>;
+  onMicChoice: (allowed: boolean) => void;
   onCopyInviteLink: () => void;
   onLeaveLobby: () => void;
   onRetryReturnSprint: () => void;
@@ -132,6 +133,8 @@ export class UIManager {
   private promptLabel: string | null = null;
 
   private modalClose: (() => void) | null = null;
+  /** Agreed to the microphone notice since the game was opened. */
+  private micAgreed = false;
   private modalTimers: number[] = [];
   private cardTimer = 0;
 
@@ -654,7 +657,7 @@ export class UIManager {
           ${p.endings.length ? `<div class="ends">${ends}</div>` : ''}
         </div>
         <div class="title-foot">
-          HEADPHONES RECOMMENDED.
+          HEADPHONES RECOMMENDED. CO-OP USES YOUR MICROPHONE.
         </div>
       </div>
     `;
@@ -807,7 +810,7 @@ export class UIManager {
           </div>
 
           <div class="lobby-note">
-            Two to five subjects. ${this.hint('Hold <strong>V</strong> to talk', 'Hold <strong>MIC</strong> to talk')}: nearby it is your voice, far off it bleeds through the tether radio. ${this.hint('<strong>M</strong> mutes.', 'Mute from Settings.')} ${this.hint('<strong>T</strong> tugs the cable.', '<strong>TUG</strong> pulls the cable.')} If one of you goes down, their lantern stays lit: go back and pull.
+            <strong>Co-op uses your microphone.</strong> You will be asked first. ${this.hint('Hold <strong>V</strong> to talk', 'Hold <strong>MIC</strong> to talk')}: nearby it is your voice, far off it bleeds through the tether radio. ${this.hint('<strong>M</strong> mutes.', 'Mute from Settings.')} ${this.hint('<strong>T</strong> tugs the cable.', '<strong>TUG</strong> pulls the cable.')} If one of you goes down, their lantern stays lit: go back and pull.
           </div>
 
           <div class="modal-actions">
@@ -834,6 +837,7 @@ export class UIManager {
 
     const host = async (stage: number) => {
       this.actions.onClickSound();
+      if (!(await this.askMicrophone())) return;
       setBusy(true, 'OPENING THE ROOM...');
       try {
         await this.actions.onHostLobby(stage);
@@ -851,6 +855,7 @@ export class UIManager {
         return;
       }
       this.actions.onClickSound();
+      if (!(await this.askMicrophone())) return;
       setBusy(true, `CONNECTING TO ${code.toUpperCase()}...`);
       try {
         await this.actions.onJoinLobby(code);
@@ -867,6 +872,59 @@ export class UIManager {
     this.modalEl.querySelector('#mp-back')?.addEventListener('click', () => {
       this.actions.onClickSound();
       this.showTitle();
+    });
+  }
+
+  /**
+   * What the microphone is for, before the browser asks for it. Resolves false if they go back.
+   * Agreeing is remembered until the page closes; declining is asked again next time.
+   */
+  private askMicrophone(): Promise<boolean> {
+    if (this.micAgreed) return Promise.resolve(true);
+    const lobby = this.modalEl.querySelector<HTMLElement>('.modal-backdrop');
+    if (!lobby || this.modalEl.querySelector('.mic-notice')) return Promise.resolve(false);
+    const from = document.activeElement as HTMLElement | null;
+    const el = document.createElement('div');
+    el.className = 'modal-backdrop interactive mic-notice';
+    el.innerHTML = `
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="mic-title" tabindex="-1">
+        <div class="modal-title" id="mic-title">CO-OP USES YOUR MICROPHONE</div>
+        <ul class="mic-points">
+          <li><strong>Your friends hear you.</strong> Your live voice is sent to the other players in your room.</li>
+          <li><strong>The game hears you.</strong> Some things in there react when you speak.</li>
+          <li><strong>The game records short clips of voices.</strong> Each player's game keeps a few short clips of what the others say, and may play them back during the game. Clips stay in that computer's memory. They are never saved to disk or uploaded, and they are deleted when the session ends.</li>
+        </ul>
+        <p class="lobby-note">Your browser will ask for permission next. ${this.hint('Press <strong>M</strong> to mute at any time.', 'You can mute at any time in Settings.')} Playing alone never uses the microphone.</p>
+        <div class="modal-actions mic-actions">
+          <button class="btn" data-mic="back">BACK</button>
+          <button class="btn" data-mic="none">PLAY WITHOUT MIC</button>
+          <button class="btn" data-mic="ptt">${this.hint('ALLOW · HOLD V TO TALK', 'ALLOW · HOLD TO TALK')}</button>
+          <button class="btn primary" data-mic="open">ALLOW · OPEN MIC</button>
+        </div>
+      </div>
+    `;
+    lobby.inert = true;
+    this.modalEl.appendChild(el);
+    // Not a button: the Enter that submitted the room code must not also answer this
+    el.querySelector<HTMLElement>('.modal-box')?.focus();
+    return new Promise((resolve) => {
+      el.querySelectorAll<HTMLButtonElement>('[data-mic]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          const pick = btn.dataset.mic;
+          this.actions.onClickSound();
+          el.remove();
+          lobby.inert = false;
+          if (pick === 'back') {
+            from?.focus();
+            resolve(false);
+            return;
+          }
+          this.micAgreed = pick !== 'none';
+          if (pick === 'open' || pick === 'ptt') settingsManager.update({ voiceMode: pick, micMuted: false });
+          this.actions.onMicChoice(this.micAgreed);
+          resolve(true);
+        })
+      );
     });
   }
 
@@ -1057,7 +1115,7 @@ export class UIManager {
               </select>
             </div>
             <label class="toggle-row"><span>${this.hint('Mute Microphone [M]', 'Mute Microphone')}</span><input type="checkbox" id="s-mute" ${s.micMuted ? 'checked' : ''}></label>
-            <label class="toggle-row" title="Kept in memory while you play. Never saved or sent."><span>Voices can be repeated back</span><input type="checkbox" id="s-echo" ${s.voiceEcho ? 'checked' : ''}></label>
+            <label class="toggle-row" title="Short clips of your teammates, kept in memory while you play. Never saved or uploaded."><span>Record and repeat teammates' voices</span><input type="checkbox" id="s-echo" ${s.voiceEcho ? 'checked' : ''}></label>
           </div>
 
           <div class="modal-actions">

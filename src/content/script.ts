@@ -334,3 +334,22 @@ export const ANSWERS: Record<string, string> = {
   red_door: 'red_door_2',
   red_street: 'red_street_2',
 };
+
+/**
+ * With other people on the line, Control only speaks to say something the players need and the HUD does not
+ * already tell them. Each of these is heard once a session. Every line not listed here is silent in co-op.
+ */
+export const COOP_ESSENTIAL: ReadonlySet<string> = new Set([
+  'blue_watchers_run',
+  'green_unclean_stealth',
+  'violet_fin_rule',
+  'violet_fin_heard',
+  'yellow_hymn_warn',
+  'yellow_both',
+  'red_rule',
+  'coop_lost',
+  'coop_rider',
+]);
+
+/** Also heard in co-op, every time: a phone somebody chose to answer, and the endings. */
+export const COOP_ALWAYS = /^(hub_phone|end_)/;

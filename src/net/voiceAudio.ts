@@ -66,6 +66,10 @@ export class VoiceAudioManager {
 
   private remoteChannels: Map<string, RemoteVoiceChannel> = new Map();
   private micState: MicState = 'idle';
+  /** Set by the player's answer to the microphone notice. Nothing opens the microphone until it is true. */
+  public micAllowed = false;
+  private opening: Promise<MediaStream | null> | null = null;
+  private micSession = 0;
   private pttHeld = false;
   private localSpeaking = false;
   private gate = new SpeechGate();
@@ -120,11 +124,23 @@ export class VoiceAudioManager {
    */
   public async ensureLocalStream(): Promise<MediaStream | null> {
     this.audio.unlock();
+    if (!this.micAllowed) {
+      this.stopLocalMic();
+      this.micState = 'denied';
+      return this.getSilentFallbackStream();
+    }
+    // One request at a time, or a slow answer to the browser's prompt opens the microphone twice
+    this.opening ??= this.openMic().finally(() => (this.opening = null));
+    return this.opening;
+  }
+
+  private async openMic(): Promise<MediaStream | null> {
     if (this.localMicStream) {
       this.updateLocalMicTrackEnabled();
       return this.localMicStream;
     }
 
+    const session = this.micSession;
     if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -135,6 +151,11 @@ export class VoiceAudioManager {
           },
           video: false,
         });
+        if (session !== this.micSession) {
+          // They left while the browser was still asking
+          for (const t of stream.getTracks()) t.stop();
+          return null;
+        }
         this.localMicStream = stream;
         this.micState = 'ready';
         this.setupLocalAnalyser(stream);
@@ -636,6 +657,7 @@ export class VoiceAudioManager {
   }
 
   public stopLocalMic(): void {
+    this.micSession++;
     if (this.localMicStream) {
       for (const t of this.localMicStream.getTracks()) {
         t.stop();

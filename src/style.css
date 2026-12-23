@@ -2233,3 +2233,23 @@ body.touch-controls .title-screen {
     line-height: 1.6;
   }
 }
+
+/* ---------- MICROPHONE NOTICE ---------- */
+.mic-notice .modal-box:focus {
+  outline: none;
+}
+
+.mic-points {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.mic-points li + li {
+  margin-top: 10px;
+}
+
+.mic-actions {
+  flex-wrap: wrap;
+}

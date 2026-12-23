@@ -488,6 +488,7 @@ export class GameApp {
       getProgress: () => ({ stage: this.store.data.stage, endings: this.store.data.endings, started: this.store.data.started, coopStage: this.store.data.coopStage }),
       onHostLobby: (stage) => this.hostMultiplayerLobby(stage),
       onJoinLobby: (code) => this.joinMultiplayerLobby(code),
+      onMicChoice: (allowed) => (this.voiceAudio.micAllowed = allowed),
       onCopyInviteLink: () => this.copyInviteLink(),
       onLeaveLobby: () => this.leaveLobbyToTitle(),
       onRetryReturnSprint: () => {
@@ -2280,9 +2281,7 @@ export class GameApp {
       if (this.activeArea !== 'hub' || this.inTitle) return;
       this.voice.line(['hub_intro', 'hub_intro_2', 'hub_intro_3', 'hub_intro_4', 'hub_intro_5'][stageNum - 1] ?? 'hub_intro');
       if (stageNum === 1 && !this.store.data.toldAboutTone) {
-        this.store.data.toldAboutTone = true;
-        this.store.save();
-        this.voice.line('hub_intro_tone');
+        this.queueToneRule();
       }
     }, 2200);
   }
@@ -4144,9 +4143,10 @@ export class GameApp {
   /** The one rule of the game. Nobody should be able to skip it by walking quickly. */
   private queueToneRule(): void {
     if (this.store.data.toldAboutTone) return;
+    // Not said in co-op, so it must still be said the first time they play alone
+    if (!this.voice.line('hub_intro_tone')) return;
     this.store.data.toldAboutTone = true;
     this.store.save();
-    this.voice.line('hub_intro_tone');
   }
 
   private updateCanonStoryTriggers(dt: number): void {
@@ -4729,7 +4729,7 @@ export class GameApp {
 
     const mode = this.ui.getMode();
     const isOnline = this.net.isOnline();
-    // Radio narration is streamlined in multiplayer so it doesn't drown out voice chat.
+    // Control stays off the line in co-op unless it is something the players need (COOP_ESSENTIAL).
     this.voice.setMultiplayerMode(isOnline && (this.net.lobby?.players.length ?? 0) > 1);
     if (isOnline) {
       this.voiceMeshAccum += dt;
@@ -6205,9 +6205,15 @@ export class GameApp {
   // MULTIPLAYER LOBBY, SYNC, VOICE & SPECTATOR MODE
   // ===========================================================================
 
+  /** No room, so no reason to keep listening. */
+  private lobbyFailed(err: unknown): never {
+    this.voiceAudio.stopLocalMic();
+    throw err;
+  }
+
   private async hostMultiplayerLobby(stage = 0): Promise<void> {
     this.audio.unlock();
-    const lobby = await this.net.hostLobby(undefined, stage);
+    const lobby = await this.net.hostLobby(undefined, stage).catch((err) => this.lobbyFailed(err));
     this.knownLobbyPeers = new Set(lobby.players.map((p) => p.id));
     this.copyInviteLink(true);
     this.enterHub();
@@ -6216,7 +6222,7 @@ export class GameApp {
 
   private async joinMultiplayerLobby(code: string): Promise<void> {
     this.audio.unlock();
-    const lobby = await this.net.joinLobby(code);
+    const lobby = await this.net.joinLobby(code).catch((err) => this.lobbyFailed(err));
     this.knownLobbyPeers = new Set(lobby.players.map((p) => p.id));
     const myInfo = this.net.getMyPlayerInfo();
     if (myInfo) {
@@ -6265,6 +6271,7 @@ export class GameApp {
   private leaveLobbySilent(): void {
     this.clearMpAutoRetry();
     this.net.disconnect();
+    this.voiceAudio.stopLocalMic();
     this.clearAllRemoteAvatars();
     this.knownLobbyPeers.clear();
     this.pendingBlueSnapshot = null;
@@ -6281,7 +6288,6 @@ export class GameApp {
 
   private leaveLobbyToTitle(): void {
     this.leaveLobbySilent();
-    this.voiceAudio.stopLocalMic();
     // Clean ?join= query parameter so reload doesn't re-prompt old room
     if (window.location.search.includes('join=')) {
       const cleanUrl = new URL(window.location.href);
@@ -6725,6 +6731,7 @@ export class GameApp {
   }
 
   private handleHostDisconnected(reason: string): void {
+    this.voiceAudio.stopLocalMic();
     this.clearAllRemoteAvatars();
     this.knownLobbyPeers.clear();
     this.spectating = false;

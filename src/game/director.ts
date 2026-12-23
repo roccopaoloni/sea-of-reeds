@@ -64,13 +64,13 @@ const RULES: BeatRule[] = [
   { beat: 'far_figure', at: 0.36, cost: 0.12, every: 56, when: (f) => f.outdoors },
   { beat: 'radio_hijack', at: 0.40, cost: 0.11, every: 92, when: () => true },
   { beat: 'hum', at: 0.42, cost: 0.11, every: 105, when: () => true },
-  { beat: 'ghost_hint', at: 0.46, cost: 0.14, every: 110, when: (f) => !f.area.startsWith('blue') },
+  { beat: 'ghost_hint', at: 0.46, cost: 0.14, every: 110, when: (f) => !f.online && !f.area.startsWith('blue') },
   { beat: 'breath', at: 0.52, cost: 0.15, every: 74, when: (f) => !f.moving },
   { beat: 'silence', at: 0.62, cost: 0.24, every: 340, when: () => true },
   { beat: 'lantern', at: 0.58, cost: 0.20, every: 130, when: (f) => f.lanternOn },
   { beat: 'peripheral_peek', at: 0.60, cost: 0.20, every: 96, when: (f) => f.moving },
   { beat: 'vacuum', at: 0.68, cost: 0.26, every: 380, when: () => true },
-  { beat: 'order', at: 0.72, cost: 0.62, every: 360, when: (f) => !f.sprinting },
+  { beat: 'order', at: 0.72, cost: 0.62, every: 360, when: (f) => !f.online && !f.sprinting },
   { beat: 'behind', at: 0.80, cost: 0.78, every: 420, when: (f) => f.moving },
 ];
 
@@ -395,9 +395,9 @@ export class HorrorDirector {
               : ['ghost_key', 'ghost_count'];
         const pick = pool.find((id) => !this.ghostHintsSpoken.has(id));
         if (!pick) return false;
+        if (!this.voice.line(pick)) return false;
         this.ghostHintsSpoken.add(pick);
         this.horror.holdBreath(3.5);
-        this.voice.line(pick);
         this.dread = Math.max(this.dread, 0.46);
         return true;
       }
@@ -428,12 +428,6 @@ export class HorrorDirector {
         // Gate so the mimic voice ("Look behind you" / not said by Control) stays chilling yet encounterable
         if (Math.random() > 0.55) {
           this.last.set('order', this.clock - 340);
-          return false;
-        }
-        // In multiplayer, ask the host to grant the mimic voice order to strictly ONE player at a time!
-        if (f.online) {
-          this.last.set('order', this.clock - 340);
-          this.fx.onRequestHaunt?.('order');
           return false;
         }
         return this.executeOrder(f);
@@ -484,9 +478,10 @@ export class HorrorDirector {
       this.orders.push(this.orders.shift()!);
       return false;
     }
+    // Nobody can obey, or be punished for obeying, an order that was not spoken
+    if (!this.voice.line(id)) return false;
     this.orderCountThisLevel++;
     this.totalOrderSession++;
-    this.voice.line(id);
     this.order = { id, age: 0, yaw: Math.atan2(this.camDir.x, this.camDir.z), lantern: f.lanternOn };
     this.dread = Math.max(this.dread, 0.36);
     return true;

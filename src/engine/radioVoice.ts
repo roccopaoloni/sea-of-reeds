@@ -1,4 +1,4 @@
-import { ANSWERS, SCRIPT } from '../content/script';
+import { ANSWERS, COOP_ALWAYS, COOP_ESSENTIAL, SCRIPT } from '../content/script';
 import { AudioEngine } from './audio';
 import { settingsManager } from './settings';
 
@@ -32,11 +32,8 @@ export class RadioVoiceEngine {
   private multiplayerMode = false;
   private readonly captionOut: RadioCaption = { speaker: '', text: '', ghost: false };
 
-  /**
-   * Control talks to a squad as much as to one subject: the story, the warnings and the thing that is not
-   * Control all still speak. Only idle remarks about scenery are dropped, and nothing talks over a teammate.
-   */
-  private static readonly MP_IDLE_PATTERNS: RegExp[] = [/_walk_\d/, /^violet_city_(?!mannequins|blank_house)/, /^photo_(first|nothing)$/];
+  /** Essential lines already heard to the end this session. Nobody needs a rule explained twice. */
+  private heard = new Set<string>();
   /** Set by the app: is a teammate speaking right now? */
   public busyWhile: (() => boolean) | null = null;
   private holding = 0;
@@ -55,39 +52,39 @@ export class RadioVoiceEngine {
     });
   }
 
-  /** Drop idle remarks, and wait for people to finish talking, while playing with others. */
+  /** With others on the line: essential lines only, once each, and wait for people to finish talking. */
   public setMultiplayerMode(enabled: boolean): void {
     if (this.multiplayerMode === enabled) return;
     this.multiplayerMode = enabled;
+    this.heard.clear();
     if (enabled) this.clear();
   }
 
-  private isAllowedInMultiplayer(id: string): boolean {
-    return !RadioVoiceEngine.MP_IDLE_PATTERNS.some((re) => re.test(id));
+  private isAllowed(id: string): boolean {
+    if (!this.multiplayerMode || COOP_ALWAYS.test(id)) return true;
+    return COOP_ESSENTIAL.has(id) && !this.heard.has(id);
   }
 
-  /** Speak one line, or several in order. `interrupt` cuts off whatever is playing. */
-  public line(id: string | string[], interrupt = false): void {
-    if (this.multiplayerMode) {
-      const list0 = Array.isArray(id) ? id : [id];
-      const kept = list0.filter((x) => this.isAllowedInMultiplayer(x));
-      if (kept.length === 0) {
-        if (interrupt) this.clear();
-        return;
-      }
-      id = kept;
-    }
-    if (interrupt) this.clear();
+  /**
+   * Speak one line, or several in order. `interrupt` cuts off whatever is playing.
+   * Returns false if nothing will be said, in which case whatever is playing carries on.
+   */
+  public line(id: string | string[], interrupt = false): boolean {
     const list = Array.isArray(id) ? id : [id];
-    for (let i = 0; i < list.length; i++) {
-      let next: string | undefined = list[i];
-      const chain = !Array.isArray(id) || i === list.length - 1;
+    const wanted: string[] = [];
+    for (const first of list) {
+      let next: string | undefined = first;
       while (next) {
-        this.queue.push(next);
-        next = chain ? ANSWERS[next] : undefined;
+        if (this.isAllowed(next)) wanted.push(next);
+        // An answer can matter when the line it answers does not
+        next = !Array.isArray(id) || first === list[list.length - 1] ? ANSWERS[next] : undefined;
       }
     }
+    if (wanted.length === 0) return false;
+    if (interrupt) this.clear();
+    this.queue.push(...wanted);
     if (!this.active) this.startNext();
+    return true;
   }
 
   public get busy(): boolean {
@@ -190,7 +187,10 @@ export class RadioVoiceEngine {
     }
     if (!this.active.loading) {
       this.active.remaining -= dt;
-      if (this.active.remaining <= 0) this.startNext();
+      if (this.active.remaining <= 0) {
+        this.heard.add(this.active.id);
+        this.startNext();
+      }
     }
     if (!this.active) return null;
     this.captionOut.speaker = this.active.speaker;
