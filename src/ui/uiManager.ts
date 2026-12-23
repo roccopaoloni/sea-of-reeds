@@ -1057,6 +1057,7 @@ export class UIManager {
               </select>
             </div>
             <label class="toggle-row"><span>${this.hint('Mute Microphone [M]', 'Mute Microphone')}</span><input type="checkbox" id="s-mute" ${s.micMuted ? 'checked' : ''}></label>
+            <label class="toggle-row" title="Kept in memory while you play. Never saved or sent."><span>Voices can be repeated back</span><input type="checkbox" id="s-echo" ${s.voiceEcho ? 'checked' : ''}></label>
           </div>
 
           <div class="modal-actions">
@@ -1092,6 +1093,7 @@ export class UIManager {
       });
     };
     bindCheck('s-mute', 'micMuted');
+    bindCheck('s-echo', 'voiceEcho');
     bindCheck('s-voice', 'radioVoice');
     bindCheck('s-sub', 'subtitles');
     bindCheck('s-ps1', 'ps1Enabled');

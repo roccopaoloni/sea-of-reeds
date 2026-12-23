@@ -14,11 +14,13 @@ The subject worked nights as a watchman. There was a fire. The street door locke
 
 Nothing states this before Red. Until then it is only a number that keeps coming back: thirty-seven behind you on the plain, thirty-seven in the photographs, a voice on the radio that cannot stop counting. Control is a tired, decent person who knows more of the file than they admit. The other voice on the channel is He, and He has no tone.
 
-| Ending | Choice | Cost |
+The endings are things you do at the street door, not a menu (D-073).
+
+| Ending | What you do | Cost |
 | --- | --- | --- |
-| `unclean` | Accept the offer and be forgiven | Something calm walks back through the glass instead of you |
-| `lost` | Stay with them | You are counted |
-| `clean` | Hold the photographs up to the glass | Control sees, and breaks the mirror. Nothing gets out, including you |
+| `unclean` | Go out, let the door lock, and walk to the mirror | Something calm walks back through the glass instead of you |
+| `lost` | Neither, or open the door again from outside | You are counted |
+| `clean` | Break the key off in the lock with yourself inside | Control breaks the mirror. Nothing gets out, including you |
 
 ## Premise
 
@@ -51,7 +53,7 @@ The player can watch it while packing. Audio carries into the next room. The han
 | Act 1 | Green: the farmhouse and its bunker | The Holy Union, through one family |
 | Act 2 | Violet: the clinic tower | The Tears, and being counted |
 | Act 3 | Yellow: the office tower | The hymn, the safe, the deck |
-| Finale | Red: the chamber of discs | The fire, the mirror, the choice |
+| Finale | Red: the dormitory with thirty-eight beds | The night of the fire, done again |
 
 All of it is implemented.
 

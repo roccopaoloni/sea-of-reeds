@@ -496,4 +496,5 @@ def main():
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BLEND_DIR, 'props_and_hands.blend'))
 
 
-main()
+if __name__ == "__main__":
+    main()

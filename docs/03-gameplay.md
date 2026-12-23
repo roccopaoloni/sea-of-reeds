@@ -17,7 +17,7 @@ Status: **Implemented** in full (updated 2026-12-15). The Blue walkthrough below
 - **Canon `.38` Service Revolver (`R` or `1`, `LMB` fire):** 5 rounds drawn automatically during the Blue Test return climax. Does **not** kill the Watching Giant—hitting its featureless face leaves visible dark bullet craters, tilts its head, pushes back its stare timer, resets its unseen timer, and staggers its advance for `2.4s` to buy escape time.
 
 ### Added in the overhaul
-- **Land camera (hold right mouse, left click to shoot):** the film sees what you cannot. Photographs go up in the Annex and count as evidence in Red (D-056).
+- **Land camera (hold right mouse, left click to shoot):** the film sees what you cannot. Photographs go up in the Annex (D-056).
 - **Listen for the tone:** the main defence in the game. No blue square, no tone, not Control (D-054).
 - **Hold still:** Green's cellar, Violet's chamber and all of Yellow.
 - **Hold on:** inside an Unclean, brace when it swallows or slide back (D-055).
@@ -64,6 +64,10 @@ Status: **Implemented** in full (updated 2026-12-15). The Blue walkthrough below
 ## Not built
 
 Holding to listen to memories, using Tears as a resource, and pinning deductions on an evidence wall (D-006, D-023, D-028) were planned and are not in the game. The photographs and the tone rule do their job with less to explain.
+
+## Red: thirty-eight beds
+
+You do the watchman's last night over again. Nothing can be fought. See `11-red-thirty-eight-beds.md`.
 
 ## Co-op
 

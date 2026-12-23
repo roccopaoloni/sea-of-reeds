@@ -2,9 +2,8 @@ import { DiscColor } from '../content/intake';
 import type { YellowWorldSnapshot } from '../game/yellowTestWorld';
 import type { GreenUncleanSyncState } from '../game/greenTestWorld';
 import type { VioletClimaxSyncState } from '../game/violetTestWorld';
-import type { RedMonsterSync } from '../game/redTestWorld';
 
-export type { YellowWorldSnapshot, GreenUncleanSyncState, VioletClimaxSyncState, RedMonsterSync };
+export type { YellowWorldSnapshot, GreenUncleanSyncState, VioletClimaxSyncState };
 
 export type GameArea = 'hub' | 'blue' | 'green' | 'violet' | 'yellow' | 'red';
 
@@ -251,30 +250,35 @@ export interface VioletWorldSnapshot {
   tapeTimeSec: number;
 }
 
-export type RedChoice = 'home' | 'stay' | 'photographs';
 export type RedEnding = 'unclean' | 'lost' | 'clean';
+export type RedStage = 'discs' | 'round' | 'doors' | 'stairs' | 'door';
 
-/** Shared Red level state. Red used to replay the whole action log; this replaces that for late joiners. */
+/** One turn of the locked doors: who has the key, who is behind which door, and which others answer. */
+export interface RedRound {
+  n: number;
+  key: string;
+  doors: Array<[string, number]>;
+  fakes: number[];
+  air: number;
+}
+
+/** Shared Red level state, for late joiners. */
 export interface RedWorldSnapshot {
-  memoriesDone: [boolean, boolean, boolean];
-  recall: number;
-  recallIndex: number;
-  pendingTouches: string[];
-  doorOpen: number;
-  logRead: boolean;
-  logReadTimer: number;
-  severed: boolean;
-  himSurge: number;
-  agentDocRead: boolean;
-  edictDocRead: boolean;
-  valveA: boolean;
-  valveB: boolean;
-  chosen: RedChoice | null;
-  votes: Array<[string, RedChoice]>;
-  voteTimer: number;
-  resolveTimer: number;
-  over: boolean;
-  ending: RedEnding | null;
+  stage: RedStage;
+  t: number;
+  door38: boolean;
+  clocked: boolean;
+  keyed: boolean;
+  farOpen: boolean;
+  keyId: string;
+  round: RedRound | null;
+  opened: number[];
+  roundOver: boolean;
+  extras: number;
+  front: number;
+  tally: number;
+  loosed: boolean;
+  broken: boolean;
   tapeTimeSec: number;
 }
 
@@ -318,14 +322,14 @@ export type NetMessage =
   | { type: 'red_snapshot'; state: RedWorldSnapshot }
   | { type: 'green_monster_sync'; state: GreenUncleanSyncState }
   | { type: 'violet_climax_sync'; state: VioletClimaxSyncState }
-  | { type: 'red_monster_sync'; state: RedMonsterSync }
   | { type: 'giant_event'; event: GiantSyncEvent }
   | { type: 'giant_pose'; pos: [number, number, number]; yaw: number; headYaw: number; shotsHit: number }
   | { type: 'director_haunt_req'; peerId: string; kind?: DirectorHauntKind }
   | { type: 'director_haunt'; targetId: string; kind?: DirectorHauntKind }
   | { type: 'camera_flash'; peerId: string; pos: [number, number, number] }
   | { type: 'remote_shot'; peerId: string; pos: [number, number, number] }
-  | { type: 'coop'; ev: CoopEvent };
+  | { type: 'coop'; ev: CoopEvent }
+  | { type: 'ping' };
 
 /** Everything that only happens because somebody else is on the cable. See game/coop.ts. */
 export type CoopEvent =

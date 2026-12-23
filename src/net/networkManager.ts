@@ -22,7 +22,6 @@ import {
   NetMessage,
   PlayerPose,
   LevelActionPayload,
-  RedMonsterSync,
   RedWorldSnapshot,
   SharedLevelArea,
   VioletActionPayload,
@@ -135,7 +134,6 @@ export interface NetworkCallbacks {
   onRedSnapshot: (state: RedWorldSnapshot) => void;
   onGreenMonsterSync?: (state: GreenUncleanSyncState) => void;
   onVioletClimaxSync?: (state: VioletClimaxSyncState) => void;
-  onRedMonsterSync?: (state: RedMonsterSync) => void;
   onGiantEvent: (event: GiantSyncEvent) => void;
   onGiantPose: (pos: [number, number, number], yaw: number, headYaw: number, shotsHit: number) => void;
   onDirectorHaunt: (targetId: string, kind: DirectorHauntKind) => void;
@@ -172,6 +170,10 @@ export function buildInviteLink(roomCode: string): string {
   return url.toString();
 }
 
+const PING_MS = 2000;
+const SILENT_MS = 15000;
+const HOST_LINE = 'host';
+
 export class NetworkManager {
   public role: NetRole = 'offline';
   public myId = '';
@@ -193,6 +195,9 @@ export class NetworkManager {
 
   private latestPoses: Map<string, PlayerPose> = new Map();
   private poseBroadcastAccum = 0;
+  /** When each line was last heard from. */
+  private heard: Map<string, number> = new Map();
+  private lastCheck = performance.now();
   private readonly sendErrorsSeen = new Set<string>();
   private nextDirectorHauntAt = 0;
   private lastDirectorHauntTarget = '';
@@ -203,6 +208,39 @@ export class NetworkManager {
   constructor(voice: VoiceAudioManager, cb: NetworkCallbacks) {
     this.voice = voice;
     this.cb = cb;
+    window.setInterval(() => this.checkLines(), PING_MS);
+    window.addEventListener('pagehide', (e) => {
+      if (!e.persisted && this.role !== 'offline') this.disconnect();
+    });
+  }
+
+  /**
+   * A browser that crashes or loses its network never says goodbye, and the data channel can take minutes to notice.
+   * Until it does, everybody else is waiting for a player who is not there. A timer, not a frame: a hidden tab still pings.
+   */
+  private checkLines(): void {
+    const now = performance.now();
+    // This machine was the one that stopped
+    if (now - this.lastCheck > PING_MS * 3) for (const id of this.heard.keys()) this.heard.set(id, now);
+    this.lastCheck = now;
+    if (this.role === 'client') {
+      this.sendToHost({ type: 'ping' });
+      if (now - (this.heard.get(HOST_LINE) ?? now) > SILENT_MS) {
+        this.disconnect();
+        this.cb.onHostDisconnected('Lost connection to the host.');
+      }
+    } else if (this.role === 'host') {
+      this.broadcast({ type: 'ping' });
+      for (const [id, conn] of [...this.clientConns]) {
+        if (now - (this.heard.get(id) ?? now) <= SILENT_MS) continue;
+        this.handleClientDisconnect(id);
+        try {
+          conn.close();
+        } catch {
+          // already gone
+        }
+      }
+    }
   }
 
   public isOnline(): boolean {
@@ -473,6 +511,7 @@ export class NetworkManager {
         conn.on('data', (raw) => {
           const msg = raw as NetMessage;
           if (!msg || typeof msg !== 'object') return;
+          this.heard.set(HOST_LINE, performance.now());
 
           if (!settled && msg.type === 'join_reject') {
             settled = true;
@@ -799,6 +838,7 @@ export class NetworkManager {
 
   private handleHostMessage(conn: DataConnection, msg: NetMessage): void {
     if (!this.lobby) return;
+    this.heard.set(conn.peer, performance.now());
 
     switch (msg.type) {
       case 'join_req': {
@@ -1036,9 +1076,6 @@ export class NetworkManager {
         this.cb.onVioletClimaxSync?.(msg.state);
         break;
 
-      case 'red_monster_sync':
-        this.cb.onRedMonsterSync?.(msg.state);
-        break;
 
       case 'enter_level':
         if (this.lobby) {
@@ -1087,6 +1124,7 @@ export class NetworkManager {
   private handleClientDisconnect(peerId: string): void {
     if (!this.clientConns.has(peerId)) return;
     this.clientConns.delete(peerId);
+    this.heard.delete(peerId);
     this.latestPoses.delete(peerId);
 
     const call = this.voiceCalls.get(peerId);
@@ -1463,7 +1501,7 @@ export class NetworkManager {
     this.broadcast({ type: 'violet_snapshot', state });
   }
 
-  /** Periodic + event-driven Red state sync (doors, valves, votes, ending). */
+  /** Periodic + event-driven Red state sync (where the lobby has got to). */
   public hostBroadcastRedSnapshot(state: RedWorldSnapshot): void {
     if (!this.isHost()) return;
     this.broadcast({ type: 'red_snapshot', state });
@@ -1485,12 +1523,6 @@ export class NetworkManager {
   public hostBroadcastVioletClimaxSync(state: VioletClimaxSyncState): void {
     if (!this.isHost()) return;
     this.broadcast({ type: 'violet_climax_sync', state });
-  }
-
-  /** Host-authoritative Red Tube-10 breach & Harvester sync. */
-  public hostBroadcastRedMonsterSync(state: RedMonsterSync): void {
-    if (!this.isHost()) return;
-    this.broadcast({ type: 'red_monster_sync', state });
   }
 
   public hostBroadcastGiantEvent(event: GiantSyncEvent): void {
@@ -1563,6 +1595,7 @@ export class NetworkManager {
   public disconnect(): void {
     this.poseBroadcastAccum = 0;
     this.latestPoses.clear();
+    this.heard.clear();
 
     for (const call of this.voiceCalls.values()) {
       try {

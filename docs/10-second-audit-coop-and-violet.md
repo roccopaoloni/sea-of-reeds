@@ -1,5 +1,7 @@
 # 10 - Second Audit: Co-op, Violet's Ending, and Everything That Was Funny
 
+> Red was replaced after this audit. Everything here about Red describes the old level; see `11-red-thirty-eight-beds.md`.
+
 Date: 2026-12-23. Follows `09-horror-audit-and-overhaul.md`. Decisions: D-065 to D-071.
 
 Method: the code was read, then the game was played in an automated browser (solo, and with 2, 3 and 5 connected clients), taking screenshots at each set piece. Two questions were asked of everything: *does this frighten, or does it break the spell?* and *is this better with somebody else there?*

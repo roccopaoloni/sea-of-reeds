@@ -65,7 +65,7 @@ export function enforcePS1Materials(root: THREE.Object3D): void {
 }
 
 const SKIP_PS1IFY_RE = /watcher|unclean|player|escort|fp_rig|husk|seep|militia|eye|flesh_throat/;
-const OVERHAUL_PS1_RE = /the_auditor|red_harvester|him_apparition|strange_revolver|peeker_head/;
+const OVERHAUL_PS1_RE = /the_auditor|strange_revolver|peeker_head/;
 
 function applyOverhaulPs1Shading(root: THREE.Object3D): void {
   root.traverse((obj) => {

@@ -418,7 +418,7 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 
 ## D-058 - Red and the three endings
 - Date: 2026-12-15
-- Status: Accepted & Implemented (`redTestWorld.ts`, `endingWorld.ts`)
+- Status: Superseded by D-073. The three endings remain
 - Decision: The disc chamber plays the fire back in three parts, then the mirror makes an offer. Accept, stay, or (with enough photographs) put the evidence on the glass. Every choice costs something. Endings are `unclean`, `lost` and `clean`. Their title-screen names only appear once seen.
 - Rationale: Fulfils D-025. He is still never explained.
 
@@ -515,3 +515,21 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 - Status: Accepted & Implemented
 - Decision: Every outgoing game message passes through `wireSafe`: tiny and non-finite numbers become 0. Send errors are logged once per message type.
 - Rationale: One easing value that never reached zero froze every teammate after about four minutes, and the error was swallowed.
+
+## D-073 - Red is the night it happened (`redTestWorld.ts`, `redHotel.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Red is a new level. The watchman's round, the fire, the locked rooms, the stairs and the street door, in that order. The tubes, the Harvester, the valves, HIM, the offer and the vote are gone. The endings are what each player does at the door.
+- Rationale: The old Red was clicking on things, then a boss fight, then a menu. The game had been building to thirty-seven people behind a locked door, and never let the player be there.
+
+## D-074 - It repeats what your friends have said (`voiceEcho.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: With voice chat on, short clips of teammates are kept in memory and played back from behind the wrong doors. Clips are never saved or sent, and are dropped when the teammate leaves. "Voices can be repeated back" in Settings turns it off.
+- Rationale: The only way to tell a friend from the thing behind the door is to make them say something new. No scripted voice can do that.
+
+## D-075 - A silent line is a closed line (`networkManager.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Both sides ping every 2 seconds. After 15 seconds of silence the player is removed, or the guest is told the host is gone.
+- Rationale: A crashed browser stayed in the lobby for over a minute. In Red, everyone else would suffocate waiting for the key.

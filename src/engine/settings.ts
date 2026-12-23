@@ -10,6 +10,8 @@ export interface GameSettings {
   voiceVolume: number;
   voiceMode: VoiceMode;
   micMuted: boolean;
+  /** Let the game repeat short pieces of teammates' voices. Kept in memory only. */
+  voiceEcho: boolean;
   radioVoice: boolean;
   ps1Enabled: boolean;
   resolutionHeight: ResolutionPreset;
@@ -36,6 +38,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   voiceVolume: 0.9,
   voiceMode: 'ptt',
   micMuted: false,
+  voiceEcho: true,
   radioVoice: true,
   ps1Enabled: true,
   resolutionHeight: 270,
@@ -74,6 +77,7 @@ function sanitizeSettings(raw: Record<string, unknown>): GameSettings {
     voiceVolume: clampNum(raw.voiceVolume, DEFAULT_SETTINGS.voiceVolume, 0, 1),
     voiceMode: raw.voiceMode === 'open' || raw.voiceMode === 'ptt' ? raw.voiceMode : DEFAULT_SETTINGS.voiceMode,
     micMuted: asBool(raw.micMuted, DEFAULT_SETTINGS.micMuted),
+    voiceEcho: asBool(raw.voiceEcho, DEFAULT_SETTINGS.voiceEcho),
     radioVoice: asBool(raw.radioVoice, DEFAULT_SETTINGS.radioVoice),
     ps1Enabled: asBool(raw.ps1Enabled, DEFAULT_SETTINGS.ps1Enabled),
     resolutionHeight: asResolution(raw.resolutionHeight, DEFAULT_SETTINGS.resolutionHeight),

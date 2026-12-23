@@ -7,6 +7,8 @@ import { ReedField } from './reedField';
 import { WatcherCrowd } from './watchers';
 
 export type EndingId = 'unclean' | 'lost' | 'clean';
+/** How long each one runs, so that a lobby with different endings can go home together. */
+export const ENDING_SEC: Record<EndingId, number> = { unclean: 37, lost: 26.5, clean: 28.5 };
 
 /** What is left after Red. You can turn your head. That is all you can do. */
 export class EndingWorld extends LevelWorld {

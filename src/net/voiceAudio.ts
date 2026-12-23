@@ -1,4 +1,5 @@
 import { SpeechGate } from './speechGate';
+import { VoiceEcho } from './voiceEcho';
 import * as THREE from 'three';
 import { AudioEngine } from '../engine/audio';
 import { GameSettings } from '../engine/settings';
@@ -68,15 +69,20 @@ export class VoiceAudioManager {
   private pttHeld = false;
   private localSpeaking = false;
   private gate = new SpeechGate();
+  /** What the others have said, kept for whatever is behind the doors in Red. */
+  public readonly echo = new VoiceEcho();
   private gateAt = 0;
 
   constructor(audio: AudioEngine, settings: GameSettings) {
     this.audio = audio;
     this.settings = settings;
+    this.echo.enabled = settings.voiceEcho;
   }
 
   public applySettings(settings: GameSettings): void {
     this.settings = settings;
+    this.echo.enabled = settings.voiceEcho;
+    if (!settings.voiceEcho) this.echo.clear();
     this.updateLocalMicTrackEnabled();
   }
 
@@ -228,6 +234,7 @@ export class VoiceAudioManager {
     analyser.fftSize = 256;
     const analyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
     source.connect(analyser);
+    this.echo.attach(peerId, ctx, source);
 
     // ---- Path 1: 3D spatialized proximity voice + air absorption + distance echo ----
     const proxHp = ctx.createBiquadFilter();
@@ -364,6 +371,7 @@ export class VoiceAudioManager {
   public removeRemoteStream(peerId: string): void {
     const ch = this.remoteChannels.get(peerId);
     if (!ch) return;
+    this.echo.detach(peerId);
     try {
       ch.staticSrc.stop();
       ch.staticSrc.disconnect();

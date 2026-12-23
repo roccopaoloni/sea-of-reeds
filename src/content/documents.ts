@@ -117,28 +117,4 @@ export const DOCUMENTS = {
     ],
     back: 'When the lights came back in the lift I asked who was standing behind me.\n\nNo one answered. The weight gauge read fifteen.',
   },
-
-  red_agent_report: {
-    style: 'print',
-    title: 'FIELD LOG · ENTRY 093-R',
-    date: 'ANNEX 093 · PRIOR DESCENT',
-    front: [
-      'CARRIER 4%. Rotunda above holds roughly ten thousand discs; one slot behind entry point is vacant. Mainframe printers are outputting Annex shift logs dated after my departure.',
-      'CONDUIT CHECK: Ten upright glass cylinders beyond the lower hatch. Cylinder 10 holds a harness identical to ours. Glass is hairline-fractured; manual steam-line valves on the east and west bulkheads override the far blast door if pressure drops.',
-      'OBSERVATION: East window is not a wall. Do not remain at the glass once the red lamp begins cycling.',
-    ],
-    back: 'If you still have film at the last mirror, expose a frame before you touch the glass.\n\nThe mirror lies.\nSilver halide does not.',
-  },
-
-  red_harvest_edict: {
-    style: 'print',
-    title: 'DECREE X-549 · OFFICE OF THE HIGH FATHERS',
-    date: 'HOLY UNION · ARCHIVE COPY',
-    front: [
-      'Three hundred and fifty years ago the Door stood open, and what came through gave us light, glass, and the Tears.',
-      'By decree of the High Fathers, the Unclean are committed to the vessels until no separate voice remains among them.',
-      'The Clean shall be counted and called home. No door shall be unbarred from the outside.',
-    ],
-    back: 'He never went back through the glass.\n\nLook east when the lamp blinks.\nHe is waiting for someone on our side to open a door.',
-  },
 } satisfies Record<string, GameDocument>;

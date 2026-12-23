@@ -26,7 +26,6 @@ import {
   GreenWorldSnapshot,
   LevelActionPayload,
   LobbySnapshot,
-  RedMonsterSync,
   RedWorldSnapshot,
   PlayerPose,
   SharedLevelArea,
@@ -56,7 +55,7 @@ import {
 } from './collision';
 import { CoopFrame, CoopLine } from './coop';
 import { HorrorDirector } from './director';
-import { EndingId, EndingWorld } from './endingWorld';
+import { ENDING_SEC, EndingId, EndingWorld } from './endingWorld';
 import { FirstPersonRig } from './firstPersonRig';
 import {
   GREEN_BUNKER_Y,
@@ -248,7 +247,8 @@ export class GameApp {
   private pendingRedSnapshot: RedWorldSnapshot | null = null;
   private redSnapshotAccum = 0;
   private monsterSyncAccum = 0;
-  private redEndingTriggered = false;
+  /** Seconds this player's ending finishes before the longest one in the lobby. */
+  private endingSlack = 0;
   private violetStinkCoughCooldown = 0;
   private crouchToggled = false;
   private moveVelX = 0;
@@ -402,11 +402,6 @@ export class GameApp {
       onVioletClimaxSync: (sync) => {
         if (this.activeArea === 'violet' && !this.net.isHost()) {
           this.violetWorld.applyClimaxSyncState(sync);
-        }
-      },
-      onRedMonsterSync: (sync) => {
-        if (this.activeArea === 'red' && !this.net.isHost() && this.level instanceof RedTestWorld) {
-          this.level.applyMonsterSync(sync);
         }
       },
       onGiantEvent: (ev) => this.handleNetGiantEvent(ev),
@@ -4842,7 +4837,7 @@ export class GameApp {
           else if (this.input.consumePress('KeyF')) this.coop.knock(who, 'lamp');
         }
       } else if (!inputBlockedBySeq) {
-        if (isOnline && this.activeArea !== 'hub' && this.input.consumePress('KeyT')) {
+        if (isOnline && this.activeArea !== 'hub' && !this.level?.noCable && this.input.consumePress('KeyT')) {
           this.coop.tug({ pos: this.playerPos, myId: this.net.myId, wireless: this.onWireless });
         }
         if (this.input.consumePress('KeyF') && this.fpRig.equipped && this.activeArea !== 'inside') {
@@ -5337,6 +5332,15 @@ export class GameApp {
       get playerCount() {
         return app.net.isOnline() ? Math.max(1, app.net.lobby?.players.filter((p) => p.alive !== false && !p.extracted).length ?? 1) : 1;
       },
+      get alive() {
+        return !app.localDead && !app.localExtracted && !app.spectating;
+      },
+      roster: () =>
+        (app.net.lobby?.players ?? [])
+          .filter((p) => p.alive !== false && !p.extracted)
+          .sort((a, b) => a.slot - b.slot)
+          .map((p) => p.id),
+      clip: (ids) => app.voiceAudio.echo.clip(ids),
       photos: () =>
         app.photos.photos
           .filter((p) => p.prints.length > 0)
@@ -5463,19 +5467,11 @@ export class GameApp {
       this.level.applySnapshot(snap);
     }
     this.yellowSnapshotAccum = 0;
-    if (area === 'red') this.redEndingTriggered = false;
     if (area === 'red' && this.pendingRedSnapshot && this.level instanceof RedTestWorld) {
       const snap = this.pendingRedSnapshot;
       this.pendingRedSnapshot = null;
       this.tapeTimeSec = snap.tapeTimeSec;
       this.level.applySnapshot(snap);
-      if (snap.over && snap.ending) {
-        const ending = snap.ending;
-        this.redEndingTriggered = true;
-        window.setTimeout(() => {
-          if (this.activeArea === 'red') this.fadeTo(() => this.enterEnding(ending));
-        }, 60);
-      }
     }
     this.redSnapshotAccum = 0;
     if (this.net.isOnline()) this.playerPos.x += ((this.net.getMyPlayerInfo()?.slot ?? 1) - 2) * 0.7;
@@ -5604,7 +5600,8 @@ export class GameApp {
 
   /** Swallowed once per campaign; after that the tape simply skips back. */
   private soloTaken(): void {
-    if (this.timesTaken === 0) {
+    // Red is where you already were: there is nowhere further in to be put
+    if (this.timesTaken === 0 && this.activeArea !== 'red') {
       this.pending = () => this.enterInside();
       return;
     }
@@ -5647,9 +5644,16 @@ export class GameApp {
       this.finishEnding(result as EndingId);
     } else if (this.activeArea === 'red') {
       if (this.localDead || this.spectating) return;
-      // One person decides for everybody
-      if (this.net.isOnline()) this.net.sendLevelAction(`ending:${result}`);
-      else this.fadeTo(() => this.enterEnding(result as EndingId));
+      if (!this.net.isOnline()) {
+        this.fadeTo(() => this.enterEnding(result as EndingId));
+        return;
+      }
+      // Everybody gets the ending they walked into, and nobody gets it until everybody has one
+      this.net.sendLevelAction(`end:${this.net.myId}:${result}`);
+      this.localExtracted = true;
+      this.markLocalLobbyStatusOptimistic('extracted');
+      this.net.sendLevelAction('player_extracted');
+      if (this.getAliveUnextractedPeerIds().length > 0) this.enterSpectatorMode('extracted');
     } else if (this.net.isOnline()) {
       if (this.extractionTriggered || this.localDead || this.spectating) return;
       this.extractionTriggered = true;
@@ -5695,13 +5699,13 @@ export class GameApp {
     if (this.net.isOnline()) {
       this.store.save();
       this.ui.showCard(text[id][0], text[id][1], '#e8e2d2', 8);
-      this.dropoutBlackTimer = 8;
+      this.dropoutBlackTimer = 9 + this.endingSlack;
       window.setTimeout(() => {
         if (this.activeArea !== 'ending' || !this.net.isHost()) return;
         this.net.hostReturnToHub(true);
         this.store.data.coopStage = 0;
         this.store.save();
-      }, 7500);
+      }, 7500 + this.endingSlack * 1000);
       return;
     }
     this.store.beginAgain();
@@ -5725,7 +5729,12 @@ export class GameApp {
   private handleNetLevelAction({ action, actorId }: LevelActionPayload): void {
     if (!this.level) return;
     if (action.startsWith('ending:')) {
-      if (this.activeArea === 'red') this.fadeTo(() => this.enterEnding(action.slice(7) as EndingId));
+      if (this.activeArea !== 'red') return;
+      const all = JSON.parse(action.slice(7)) as Record<string, EndingId>;
+      const mine = all[this.net.myId] ?? 'lost';
+      const longest = Math.max(ENDING_SEC.lost, ...Object.values(all).map((e) => ENDING_SEC[e]));
+      this.endingSlack = longest - ENDING_SEC[mine];
+      this.fadeTo(() => this.enterEnding(mine));
     } else if (action === 'player_extracted' || action === 'player_killed') {
       if (action === 'player_extracted') {
         const p = this.net.getPlayerInfo(actorId);
@@ -5979,7 +5988,7 @@ export class GameApp {
       pos: this.playerPos,
       yaw: this.yaw,
       lanternOn: this.fpRig.lanternOn,
-      hush: busy || this.mpRoundEnded || this.describePlace().hush,
+      hush: busy || this.level?.noCable || this.mpRoundEnded || this.describePlace().hush,
       wireless: this.onWireless,
       holdE: playing && this.input.isDown('KeyE'),
       lobby: this.net.lobby!,
@@ -6221,18 +6230,8 @@ export class GameApp {
       const hadRedSnapshot = Boolean(this.pendingRedSnapshot);
       this.enterLevel('red');
       if (!hadRedSnapshot) {
-        // No live Red snapshot means the host is already past the level. Jump to the recorded
-        // ending instead of replaying every old recall/vote; if the host is still live, the next
-        // snapshot (~0.45s) restores the shared state.
-        let ending: EndingId | null = null;
-        for (let i = this.net.levelLog.length - 1; i >= 0; i--) {
-          const a = this.net.levelLog[i];
-          if (a.startsWith('ending:')) {
-            ending = a.slice('ending:'.length) as EndingId;
-            break;
-          }
-        }
-        if (ending) this.fadeTo(() => this.enterEnding(ending!));
+        // No live Red snapshot means the lobby is already past the level, and there was no bed for this one
+        if (this.net.levelLog.some((a) => a.startsWith('ending:'))) this.fadeTo(() => this.enterEnding('lost'));
       }
     } else {
       this.enterHub();
@@ -6486,17 +6485,6 @@ export class GameApp {
   }
 
   private handleNetRedSnapshot(snap: RedWorldSnapshot): void {
-    if (snap.over && snap.ending) {
-      if (this.activeArea === 'red' && this.level instanceof RedTestWorld) {
-        if (this.redEndingTriggered) return;
-        this.redEndingTriggered = true;
-        const ending = snap.ending;
-        this.fadeTo(() => this.enterEnding(ending));
-      } else if (this.activeArea !== 'ending' && this.activeArea !== 'inside') {
-        this.pendingRedSnapshot = snap;
-      }
-      return;
-    }
     if (this.activeArea === 'red' && this.level instanceof RedTestWorld) {
       this.tapeTimeSec = snap.tapeTimeSec;
       this.level.applySnapshot(snap);
@@ -6802,6 +6790,7 @@ export class GameApp {
     if (this.giantKillTimer >= 0) return; // Wait for local VHS snap-kill beat to finish
     const stillRunning = this.net.lobby.players.filter((p) => p.alive && !p.extracted);
     if (stillRunning.length > 0) return;
+    if (this.level instanceof RedTestWorld && this.level.resolving) return;
 
     this.ui.clearToast();
     this.mpRoundEnded = true;
@@ -7043,7 +7032,7 @@ export class GameApp {
         }
       }
 
-      // 8Hz host-authoritative monster sync across Green, Violet Climax, and Red Tank Hall!
+      // 8Hz host-authoritative monster sync across Green, and Violet Climax
       this.monsterSyncAccum += dt;
       if (this.monsterSyncAccum >= 0.125) {
         this.monsterSyncAccum = 0;
@@ -7051,8 +7040,6 @@ export class GameApp {
           this.net.hostBroadcastGreenMonsterSync(this.greenWorld.getSyncState());
         } else if (this.activeArea === 'violet' && this.violetWorld.climaxActive) {
           this.net.hostBroadcastVioletClimaxSync(this.violetWorld.getClimaxSyncState());
-        } else if (this.activeArea === 'red' && this.level instanceof RedTestWorld) {
-          this.net.hostBroadcastRedMonsterSync(this.level.getMonsterSync());
         }
       }
     }

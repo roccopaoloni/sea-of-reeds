@@ -38,7 +38,7 @@ src/
              level.ts (interface) -> yellowTestWorld, redTestWorld, endingWorld, insideWorld
              coop (haul, tug, rider, double, knock), violetFinale (the listening walk)
              watchers (instanced crowd), crawler (Unclean), figure (posed humans), reedField
-  net/       protocol, networkManager, voiceAudio
+  net/       protocol, networkManager, voiceAudio, voiceEcho
   ui/        uiManager
 models/scripts/   Blender builders; sdf_sculpt.py and character_rig.py make the bodies
 tools/voice/      generate_lines.py records script.ts with Kokoro

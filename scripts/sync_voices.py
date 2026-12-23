@@ -81,10 +81,9 @@ REVISED_IDS = {
     "yellow_mimic_caught",
     "yellow_retry",
     "yellow_caught",
-    "red_tanks",
+
     "end_unclean_2",
     "end_unclean_4",
-    "photo_harvester",
     "photo_mimic",
     "photo_self_armed",
 }

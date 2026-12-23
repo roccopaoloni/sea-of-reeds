@@ -1363,59 +1363,6 @@ export class HorrorAudio {
     }
   }
 
-  /** Red Test: The Harvester's heavy dragged-limb thump + pressurized green-brown Tears fluid hiss. */
-  public harvesterDrag(pos?: THREE.Vector3, power = 1): void {
-    const o = this.out(0.55 * power, pos, 0, true);
-    if (!o) return;
-    const ctx = this.audio.getContext()!;
-    const t = ctx.currentTime;
-    // Wet heavy meat-step
-    const sub = ctx.createOscillator();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(76, t);
-    sub.frequency.exponentialRampToValueAtTime(26, t + 0.22);
-    const sg = ctx.createGain();
-    sg.gain.setValueAtTime(0.75, t);
-    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
-    sub.connect(sg);
-    sg.connect(o);
-    sub.start(t);
-    sub.stop(t + 0.26);
-    // Dragged flesh & pressurized fluid hiss
-    this.noiseBurst(o, t + 0.05, 0.34, 0.55, 'bandpass', 480, 190, 1.8);
-    this.noiseBurst(o, t + 0.10, 0.22, 0.25, 'highpass', 1800, 900, 1.2);
-  }
-
-  /** Red Test: The Harvester's guttural distorted respirator-shriek when spotting or staggering. */
-  public harvesterRoar(pos?: THREE.Vector3, stagger = false): void {
-    const o = this.out(stagger ? 0.65 : 0.78, pos, 0, true);
-    if (!o) return;
-    const ctx = this.audio.getContext()!;
-    const t = ctx.currentTime;
-    const dur = stagger ? 0.95 : 1.45;
-    for (const [f0, f1] of stagger ? [[190, 92], [295, 118]] : [[115, 240], [168, 84]]) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(f0, t);
-      osc.frequency.exponentialRampToValueAtTime(f1, t + dur);
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(stagger ? 620 : 880, t);
-      bp.frequency.exponentialRampToValueAtTime(260, t + dur);
-      bp.Q.value = 3.2;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.42, t + 0.08);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      osc.connect(bp);
-      bp.connect(g);
-      g.connect(o);
-      osc.start(t);
-      osc.stop(t + dur + 0.05);
-    }
-    this.noiseBurst(o, t, dur * 0.85, 0.55, 'bandpass', 1200, 380, 1.5);
-  }
-
   /** Yellow Test Elevator: spatial unseen breaths shifting around you in pitch darkness (4 balanced panners). */
   public elevatorCrowdBreath(center: THREE.Vector3, duration = 9.0): void {
     const ctx = this.audio.getContext();
@@ -1468,43 +1415,6 @@ export class HorrorAudio {
     if (!o) return;
     const ctx = this.audio.getContext()!;
     this.noiseBurst(o, ctx.currentTime, 0.19, 0.65, 'highpass', 2400 + Math.random() * 600, 1400, 1.1);
-  }
-
-  /** Heavy rusted pressure bulkhead valve wheel creaking & hissing steam (Red Act 3). */
-  public valveCrank(pos?: THREE.Vector3): void {
-    const o = this.out(0.65, pos);
-    if (!o) return;
-    const ctx = this.audio.getContext()!;
-    const t = ctx.currentTime;
-    const squeal = ctx.createOscillator();
-    squeal.type = 'sawtooth';
-    squeal.frequency.setValueAtTime(340, t);
-    squeal.frequency.linearRampToValueAtTime(520, t + 0.32);
-    squeal.frequency.linearRampToValueAtTime(280, t + 0.72);
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 1150;
-    bp.Q.value = 5.5;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.32, t + 0.08);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
-    squeal.connect(bp);
-    bp.connect(g);
-    g.connect(o);
-    squeal.start(t);
-    squeal.stop(t + 0.78);
-    // Pressurized steam burst
-    this.noiseBurst(o, t + 0.18, 0.85, 0.58, 'bandpass', 2200, 780, 1.1);
-  }
-
-  /** High-pressure purification steam vent blast (Red Act 3 tactical valve stagger + hiss). */
-  public steamBlast(pos?: THREE.Vector3, power = 1): void {
-    const o = this.out(0.76 * power, pos);
-    if (!o) return;
-    const t = this.audio.getContext()!.currentTime;
-    this.noiseBurst(o, t, 1.65, 0.82, 'bandpass', 2800, 620, 0.85);
-    this.noiseBurst(o, t + 0.05, 1.2, 0.45, 'highpass', 3600, 1800, 1.0);
   }
 
   /** Reinforcing glass groaning and spiderweb-cracking under colossal pressure (Yellow 115F / Red Observation). */

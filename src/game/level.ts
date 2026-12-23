@@ -81,6 +81,12 @@ export interface LevelHost {
   readonly playerCount?: number;
   /** Live captured Polaroids from the current session (latest print URL + anomalous flag). */
   photos?: () => Array<{ url: string; figure: boolean }>;
+  /** This player is up and playing, not watching somebody else. */
+  readonly alive?: boolean;
+  /** Ids of everyone still in the level, in the order they joined. */
+  roster?: () => string[];
+  /** A piece of something one of these players has said out loud this session. */
+  clip?: (ids: string[]) => AudioBuffer | null;
   /** Other living squad members in the same area (for co-op monster targeting on Host). */
   extraPlayers?: () => ExtraPlayerTarget[];
   isDown(code: string): boolean;
@@ -119,6 +125,8 @@ export abstract class LevelWorld {
   public cinematic = false;
   public eyeHeight = 1.56;
   public speedScale = 1;
+  /** The cable tells you nothing here. */
+  public noCable = false;
   /** Keep the ambient director out of the way. */
   public hush = true;
   public outdoors = false;
