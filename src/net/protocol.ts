@@ -310,6 +310,7 @@ export type NetMessage =
   | { type: 'enter_violet'; crossingColor: DiscColor }
   | { type: 'enter_level'; area: SharedLevelArea; crossingColor: DiscColor }
   | { type: 'level_action'; payload: LevelActionPayload }
+  | { type: 'level_stream'; data: unknown }
   | { type: 'enter_hub'; lobby: LobbySnapshot }
   | { type: 'retry_return_sprint'; lobby: LobbySnapshot }
   | { type: 'blue_action'; payload: BlueActionPayload }

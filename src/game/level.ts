@@ -85,6 +85,14 @@ export interface LevelHost {
   readonly alive?: boolean;
   /** Ids of everyone still in the level, in the order they joined. */
   roster?: () => string[];
+  /** Host only: anybody who is dead is standing here again, as if they had never been away. */
+  raiseDead?: (pos: THREE.Vector3) => void;
+  /** Which way the feet are being asked to go: x right, y forward. */
+  axis(): { x: number; y: number };
+  /** One press of a key, used up by asking. */
+  press(code: string): boolean;
+  /** Unlogged and frequent. From the host it reaches everybody, from anybody else only the host. Comes back through `onStream`. */
+  stream(data: unknown): void;
   /** A piece of something one of these players has said out loud this session. */
   clip?: (ids: string[]) => AudioBuffer | null;
   /** Other living squad members in the same area (for co-op monster targeting on Host). */
@@ -140,6 +148,7 @@ export abstract class LevelWorld {
 
   public abstract update(dt: number, elapsed: number): void;
   public apply(_action: string): void {}
+  public onStream(_from: string, _data: unknown): void {}
   public colliders(): BoxCollider[] {
     return [];
   }

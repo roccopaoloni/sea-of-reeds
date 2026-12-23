@@ -16,10 +16,10 @@ A first-person atmospheric PS1 / analog-horror adventure for the browser, built 
 | Blue | Plains, a dug hole, a hall with seven doors | Teaches the cable, the tone and the thirty-seven |
 | Green | A farmhouse at harvest | Hide, keep still, look out of the wrong window |
 | Violet | A downtown tower missing floors 13 and 113 | An escort of four that counts as five. Then a walk home in silence |
-| Yellow | An office floor with a hymn playing | It sleeps while they sing. You have to stop the song |
+| Yellow | An office tower staffed by you | They move when you look away. Then something moves when you don't |
 | Red | A dormitory with thirty-eight beds | The night of the fire, done again |
 
-The decisions behind this version are D-053 to D-075.
+The decisions behind this version are D-053 to D-078.
 
 ## Document map
 
@@ -34,11 +34,12 @@ The decisions behind this version are D-053 to D-075.
 | `04c-violet-test-world-sketch.md` | Violet Test Phase 1 Blender architecture, GLB assets, named interactive nodes & 8 EEVEE reference renders |
 | `05-audio.md` | Sound direction, implemented Web Audio & 1974 tether-radio DSP, voice lines |
 | `06-tech.md` | Platform, implemented stack, render pipeline, actual `src/` architecture, multiplayer plan |
-| `07-decisions.md` | Decision log (D-001 through D-075) |
+| `07-decisions.md` | Decision log (D-001 through D-078) |
 | `08-open-questions.md` | Unresolved forks, with options |
 | `09-horror-audit-and-overhaul.md` | First full audit |
 | `10-second-audit-coop-and-violet.md` | Second audit: co-op rules, Violet's new ending, what was removed, what was and was not tested |
 | `11-red-thirty-eight-beds.md` | The new Red level: flow, rules, endings, tests |
+| `12-yellow-looking.md` | The new Yellow level: rules, co-op, tests |
 | `reference/scp-093-canon-digest.md` | What the SCP-093 source material actually says |
 
 ## Conventions

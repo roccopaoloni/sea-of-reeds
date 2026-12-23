@@ -412,7 +412,7 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 
 ## D-057 - Yellow: the hymn
 - Date: 2026-12-15
-- Status: Accepted & Implemented (`yellowTestWorld.ts`)
+- Status: Superseded by D-076. The hymn remains
 - Decision: An office floor with a hymn playing. The Unclean sleeps while it plays. The terminal you need is the one that stops it. Then: elevator, floor -54 safe with the rail revolver, -110 tanks, and the observation deck.
 - Rationale: One clear rule, taught by sound, then taken away. Being quiet and still is the whole skill.
 
@@ -533,3 +533,21 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 - Status: Accepted & Implemented
 - Decision: Both sides ping every 2 seconds. After 15 seconds of silence the player is removed, or the guest is told the host is gone.
 - Rationale: A crashed browser stayed in the lobby for over a minute. In Red, everyone else would suffocate waiting for the key.
+
+## D-076 - Yellow is about looking (`yellowTestWorld.ts`, `yellowSet.ts`, `yellowMaze.ts`, `yellowCast.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented. Supersedes D-057 and the Yellow parts of D-064
+- Decision: Yellow is a new level. Copies that move when unseen, an Auditor that moves when seen, and an Eye that holds whatever it sees. The terminal, the crawler and the old deck are gone.
+- Rationale: The copy was the best idea in the old level and could be skipped by sprinting. Now it is the level, and each floor turns its rule round.
+
+## D-077 - The Eye belongs to the players first
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Upstairs, one player can fly the Eye to hold copies for the others. On the deck it works for itself. At the end somebody has to shoot it, and it was also what kept the copies still.
+- Rationale: It used to float there for no reason. Now everybody knows what it does before it is turned on them.
+
+## D-078 - Moving things are streamed, events are logged (`protocol.ts`, `networkManager.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Levels can send an unlogged stream twelve times a second alongside the ordered action log. Guests stream what they can see; the host moves the monsters.
+- Rationale: "Is anybody looking at it" needs everyone's answer several times a second, and none of it is worth replaying to somebody who joins late.

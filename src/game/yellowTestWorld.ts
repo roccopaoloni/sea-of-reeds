@@ -1,2524 +1,1917 @@
 import * as THREE from 'three';
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { loadGLBModel } from '../engine/assetLoader';
-import { batchStatic } from '../engine/batchStatic';
-import { ps1ifyStatic } from '../engine/ps1Materials';
 import { DOCUMENTS } from '../content/documents';
+import { ps1ifyStatic } from '../engine/ps1Materials';
 import { BoxCollider, hasLineOfSight } from './collision';
-import { Figure } from './figure';
-import { createNightmareWatcherMaterial, instantiateWatcherHorror, loadAllWatcherProtos, watcherKindFor } from './horrorModels';
-import { AuditorSyncState, TheAuditor, TheMimic } from './overhaulMonsters';
+import { LevelHost, LevelWorld, Rift, boxCollider } from './level';
+import { HotelVoices } from './redVoices';
+import { Auditor, Copy, CopyState, Eye } from './yellowCast';
+import { Desk, Maze, N, Nav, PANEL_H, X0, Z0, cellAt, cellX, cellZ } from './yellowMaze';
 import {
-  LevelHost,
-  LevelWorld,
-  Placement,
-  Rift,
-  boxCollider,
-  loadProps,
-  propClone,
-  propField,
-  slab,
-  speckle,
-  surface,
-  swatch,
-} from './level';
+  ARCH, A_X, B_X, CAB, CRATE, DOCK, DOOR_Z, EXIT, FLOORS, Floor, GLASS, GONE, LANE, LOBBY, PLAT, POST, ROW, RUN, SAFE, SIDE, STATION,
+  WALL_PHONE, YellowSet, laneX,
+} from './yellowSet';
 
-/** Cab centre. Every floor hangs off the same shaft, doors to the +Z side. */
-const CAB = { x: 12, z: -35.6, half: 1.7 };
-const FLOORS = { office: 0, safe: -40, deck: -90 } as const;
-type Floor = keyof typeof FLOORS;
+type Hymn = 'sing' | 'slow' | 'silent';
+type Stage = 'wait' | 'race' | 'glass' | 'out';
+type Going = { x: number; z: number; yaw: number; path: Array<[number, number]> | null; repath: number };
 
-const WALK_W = 2.5;
-const SEG = 3;
-/** Short, punchy ~71m gantry under −110, as corners. The elevator is at one end and the glass at the other. */
-const PATH: Array<[number, number]> = [[12, -33.6], [12, -10], [-6, -10], [-6, 20]];
-const LEG_1 = PATH[1][1] - PATH[0][1]; // 23.6m
-const LEG_2 = PATH[1][0] - PATH[2][0]; // 18.0m
-const Z_GLASS = PATH[3][1] + 2.95; // 22.95
-const VOID = 46;
-/** The gantry shears right at your heels once you hit s = 18m. */
-const COLLAPSE_AT = 18.0;
-/** Beyond this point along the gantry the glass gives up its ending. */
-const REVEAL_AT = LEG_1 + LEG_2 + (PATH[3][1] - 6 - PATH[2][1]);
-const COLLAPSE_SPEED = 3.45;
-/** Window glass pane plane on Floor +115. */
-const PANE = { x: -13.2, y: 1.65, z: -44.0, w: 4.8, h: 1.65 };
+/** Seconds of singing, by how many telephones have been answered. */
+const TAPE = [38, 26, 22, 18];
+/** How many seconds of tape one second of running costs. */
+const RUN_COST = 2.2;
+const SLOW = 3.8;
+const quietFor = (calls: number): number => 10 + calls * 1.4;
 
-export interface YellowWorldSnapshot {
-  floor: Floor;
-  terminalRead: boolean;
-  safeOpened: boolean;
-  gunTaken: boolean;
-  auditor: AuditorSyncState;
-  deckPhase: 'walk' | 'collapsing' | 'reveal';
-  exitReady: boolean;
+const BLINK_EVERY = 4.6;
+const BLINK = 0.2;
+const AUDITOR_BIT = 1 << 20;
+const COPIES = 5;
+const WAIT_LIFT = 14;
+const WAIT_GLASS = 20;
+
+/** Twelve times a second: everything that moves. */
+interface Tick {
+  f: Floor;
+  h: Hymn;
+  /** Seconds of tape, and of quiet. */
+  t: number;
+  q: number;
+  c: CopyState[];
+  /** x, y, z, yaw, pitch. */
+  e: [number, number, number, number, number];
+  /** x, z, yaw, moving + seen*2, reel. */
+  a: [number, number, number, number, number];
+  /** Seconds until the lift stops waiting, or -1. */
+  b: number;
+  /** Where the light is on the deck: x, z, and 0 passing, 1 about to, 2 holding. */
+  w: [number, number, number];
+}
+
+/** What everybody else tells the host. */
+interface Report {
+  /** One bit for each thing this player can see right now. */
+  m: number;
+  e?: Tick['e'];
+}
+
+export interface YellowWorldSnapshot extends Tick {
+  ride: { to: Floor; t: number } | null;
+  calls: number;
+  walls: string;
+  phone: number;
+  combo: number[];
+  pilot: string;
+  dialed: number;
+  gunBy: string;
+  stage: Stage;
+  stageT: number;
+  owners: string[];
   tapeTimeSec: number;
 }
 
-interface Segment {
-  x: number;
-  z: number;
-  along: 'x' | 'z';
-  halfLen: number;
-  s: number;
-  mesh: THREE.Group;
-  fall: number;
-}
-
-type Hymn = 'off' | 'sing' | 'slow' | 'silent';
+const MIN = (n: number): string => (n < 0 ? `−${Math.abs(n)}` : String(n));
 
 /**
- * YELLOW TEST — Corporate Abyss of Stanlee Milamitz & Herval Toliwis:
- * - Floor +115: Haunted Faithful OS cubicle maze. When the Hymn dies a copy of YOU (same harness,
- *   head on backwards, moonwalking backwards toward you) closes in — but only while the tape is
- *   silent AND you are not looking at it. It is always set down behind you.
- *   Reading Milamitz's terminal kills the office lights row by row: in the glass your reflection
- *   lags half a second behind you while the office behind it fills with standing silhouettes.
- * - Elevator (115 -> -54): pitch-black descent with 14 invisible passengers and their marks.
- * - Floor -54 Vault: Milamitz's safe holds the Strange Revolver. Taking it seals the wing with
- *   THE AUDITOR (the tall porcelain-masked thing): shoot it reeling, get past it to the lift.
- *   Caught = static blackout and thrown back to the safe, never an eaten-respawn loop.
- * - Floor -110 Abyssal Gantry: the walkway shears behind you over the tanks; at its end a glass
- *   observation window shows THIS office reproduced beyond it, every desk occupied by a copy of
- *   you that rises to look back. No giant, no eye. When the glass goes dark, the way home opens.
+ * YELLOW is about looking, and every floor has a different opinion about it.
+ *
+ * +115  Whoever is wearing your suit only moves when nobody is looking. While the hymn plays it works here.
+ *       Running wears the tape out. You blink. One of you can fly the camera, and the camera does not blink.
+ * −54   The tall one only moves when somebody is.
+ * −110  The camera has its own mind. What it looks at cannot move, and that includes you.
+ *       Shoot it, and everything it was looking at can.
  */
 export class YellowTestWorld extends LevelWorld {
   public readonly spawnPos = new THREE.Vector3(0, 0, 4.4);
+  private set: YellowSet;
   private rift = new Rift(0xe0b040);
   private exitRift = new Rift(0xe0b040);
-  private officeRoot = new THREE.Group();
-  private safeRoot = new THREE.Group();
-  private deckRoot = new THREE.Group();
+  private voices: HotelVoices;
+  private fog = new THREE.FogExp2(0x281f08, 0.03);
+  private hemi = new THREE.HemisphereLight(0xcaa84c, 0x261e0c, 0.3);
+
   private floor: Floor = 'office';
-  private walls: Record<Floor, BoxCollider[]> = { office: [], safe: [], deck: [] };
-  private _colliders: BoxCollider[] = [];
-  private cab = new THREE.Group();
-  private cabDoors: THREE.Mesh[] = [];
-  private cabLight = new THREE.PointLight(0xffe2a0, 7, 8, 1.5);
-  private cabOpen = 0;
   private ride: { to: Floor; t: number; dur: number } | null = null;
-  private marks = new THREE.Group();
-  private ownMark: THREE.Mesh | null = null;
-  private officeLights: THREE.PointLight[] = [];
-  private panelMat = new THREE.MeshBasicMaterial({ color: 0xffe9a8 });
-  private panelMesh: THREE.InstancedMesh | null = null;
-  private panelZ: number[] = [];
-  private panelBase: number[] = [];
-  private lightOrder: number[] = [];
-  private rowKilled = 0;
+  private cabOpen = 0;
+  private boxes: BoxCollider[] = [];
+  private cabWalls: Record<Floor, BoxCollider[]>;
+  private cabDoor: Record<Floor, BoxCollider>;
 
-  private hymn: Hymn = 'off';
-  private hymnTimer = 4;
-  private silences = 0;
-  private mimic: TheMimic;
-  /** Vault armory Auditor on Floor −54 (not the office silence monster anymore). */
-  private auditor: TheAuditor;
-  private grace = 0;
-  /** Times it has had this player in the vault. It only lets go twice. */
-  private vaultCatches = 0;
-  private timers: number[] = [];
+  // the office
+  private maze = Maze.make();
+  private deskAt: Desk[] = [];
+  private nav!: Nav;
+  private navSafe: Nav;
+  private calls = 0;
+  private phone = -1;
+  private phonePos = new THREE.Vector3();
+  private ringT = -3;
+  private combo: number[] = [];
+  private hymn: Hymn = 'sing';
+  private tape = TAPE[0];
+  private quiet = 0;
+  private phraseT = 1.2;
+  /** Seconds left with the power off. */
+  private dark = 0;
+  private lit = 1;
+  private pilot = '';
+  private flying = false;
+  private before = { yaw: 0, pitch: 0 };
 
-  private terminalRead = false;
-  private memoRead = false;
-  private safeNoteRead = false;
-  private faceTimer = -1;
-  private paneMat!: THREE.MeshBasicMaterial;
-  private mirrorSelf!: Figure;
-  private mirrorHist: Array<{ x: number; z: number; yaw: number; t: number; moving: boolean }> = [];
-  private scareSilhouettes = new THREE.Group();
-  private windowReflectBackdrop = new THREE.Group();
-  private lampRowsWasOut = false;
+  // the archive
+  private dialed = 0;
+  private dialing = false;
+  private dial = 1;
   private safeOpen = 0;
-  private safeOpened = false;
-  private gunTaken = false;
-  private gunMesh: THREE.Object3D | null = null;
-  private safeDoor: THREE.Object3D | null = null;
-  private shutter: THREE.Mesh;
+  private gunBy = '';
+  private alarm = 0;
 
-  private segments: Segment[] = [];
-  private deckPhase: 'walk' | 'collapsing' | 'reveal' = 'walk';
-  private deckFront = 0;
-  private revealT = 0;
-  private exitReady = false;
-  private collapseCue = false;
-  private floatCam = new THREE.Group();
-  private floatLight = new THREE.SpotLight(0xfff0c8, 0, 44, 0.24, 0.52, 1.15);
-  private copyStage = new THREE.Group();
-  private copyInterior = new THREE.Group();
-  private copyDarkBacking: THREE.Mesh | null = null;
-  private copyOfficeLight: THREE.PointLight | null = null;
-  private copyRows: THREE.Group[] = [];
-  private copyStanders: THREE.Group[][] = [];
-  private copyLampMats: THREE.MeshBasicMaterial[] = [];
-  private copyWindowMat!: THREE.MeshBasicMaterial;
-  private copySelf!: Figure;
-  private copyGun = new THREE.Group();
-  private copyGunAttached = false;
-  private copyShot = false;
-  private copyShotT = -1;
-  private copySatSfx = false;
-  private copyCrackMesh: THREE.Mesh | null = null;
-  private copyPoundsFired = 0;
-  private exitReadyTime = 0;
-  private vaultLockPending = false;
-  private vaultLockDelay = 0;
-  private cues = new Set<string>();
-  private fog = new THREE.FogExp2(0x281f08, 0.056);
-  private hemi = new THREE.HemisphereLight(0xcaa84c, 0x261e0c, 0.30);
+  // the deck
+  private stage: Stage = 'wait';
+  private stageT = 0;
+  private owners: string[] = [];
+  private sweep = { x: A_X, z: DOOR_Z + 10, phase: 0, t: 1.5, turn: 0 };
+  private arrived = 0;
   private falling = false;
-  private over = false;
+  private pinned = false;
 
-  // Pre-allocated scratch vectors for zero-GC updates
-  private readonly _vA = new THREE.Vector3();
-  private readonly _vB = new THREE.Vector3();
-  private readonly _camPos = new THREE.Vector3();
-  private readonly _camDir = new THREE.Vector3();
-  private readonly _tint = new THREE.Color();
+  // the people in it
+  private copies = Array.from({ length: COPIES }, () => new Copy());
+  private auditor = new Auditor();
+  private eye = new Eye();
+  private seen = new Map<string, { m: number; at: number }>();
+  private myMask = 0;
+  private blinkClock = 0;
+  private blinking = false;
+
+  private me: string;
+  private boardT = -1;
+  private sendT = 0;
+  private grace = 2;
+  private catches = 0;
+  private over = false;
+  private leaving = false;
+  private runT = 0;
+  private apart = 0;
+  private age = 0;
+  private stampT = 0;
+  private cues = new Set<string>();
+  private timers: number[] = [];
+  private gone = false;
+  private v = new THREE.Vector3();
+  private v2 = new THREE.Vector3();
+  private eyePos = new THREE.Vector3();
 
   constructor(host: LevelHost) {
     super(host);
+    this.me = host.myId || 'me';
     this.label = 'SCP-093 // YELLOW TEST · 1974';
     this.space = 'house';
-    this.objective = 'FIND THE OFFICE WITH A WINDOW';
     this.grade = [0, 0, 0, 0.85, 0];
     this.scene.background = this.fog.color.clone();
     this.scene.fog = this.fog;
-    this.scene.add(this.hemi, this.officeRoot, this.safeRoot, this.deckRoot);
-
-    this.rift.group.position.set(0, 0, 6.2);
-    this.officeRoot.add(this.rift.group);
-
-    // Floor −54 vault Auditor: patrols the armory wing once the revolver leaves the safe.
-    const sy = FLOORS.safe;
-    const z0 = CAB.z + CAB.half;
-    this.auditor = new TheAuditor([
-      new THREE.Vector3(CAB.x, sy, z0 + 2.2),
-      new THREE.Vector3(CAB.x - 1.0, sy, z0 + 6.2),
-      new THREE.Vector3(CAB.x + 1.0, sy, z0 + 10.6),
-      new THREE.Vector3(CAB.x, sy, z0 + 14.8),
-    ]);
-
-    // Floor +115 silence stalker: the copy of you.
-    this.mimic = new TheMimic();
-
-    this.shutter = this.buildOffice();
-    this.buildWindowScare();
-    this.buildCab();
-    this.buildSafeFloor();
-    this.buildDeck();
-    this.setupInteractables();
-    this.safeRoot.add(this.auditor.group);
-    this.officeRoot.add(this.mimic.group, this.mirrorSelf.group, this.scareSilhouettes, this.windowReflectBackdrop);
-    this.syncFloorVisibility();
-    ps1ifyStatic(this.scene);
-    void this.furnish();
-  }
-
-  private schedule(ms: number, fn: () => void): void {
-    const id = window.setTimeout(() => {
-      const idx = this.timers.indexOf(id);
-      if (idx >= 0) this.timers.splice(idx, 1);
-      fn();
-    }, ms);
-    this.timers.push(id);
-  }
-
-  private clearTimers(): void {
-    for (const id of this.timers) window.clearTimeout(id);
-    this.timers.length = 0;
-  }
-
-  // ------------------------------------------------------------------------------------------------ building
-
-  private buildOffice(): THREE.Mesh {
-    const carpet = surface(swatch(64, 64, 1, speckle('#5d4f2b', ['#4a3d20', '#6f5f36', '#3d331c'], 1.2)));
-    const wall = surface(swatch(64, 64, 2, (c, w, h, r) => {
-      speckle('#8d7a45', ['#7c6b3b', '#9a864f'], 0.5)(c, w, h, r);
-      c.fillStyle = 'rgba(50,38,14,0.5)';
-      for (let i = 0; i < 9; i++) c.fillRect((r() * w) | 0, 0, 1 + ((r() * 3) | 0), 10 + r() * 44);
-      c.fillStyle = '#4c3f20';
-      c.fillRect(0, h - 7, w, 7);
-    }));
-    const ceil = surface(swatch(64, 64, 3, (c, w, h, r) => {
-      speckle('#857648', ['#6f6239', '#94855a'], 0.8, 1)(c, w, h, r);
-      c.strokeStyle = '#4d4325';
-      c.strokeRect(0.5, 0.5, w, h);
-      c.fillStyle = 'rgba(70,45,12,0.6)';
-      c.beginPath();
-      c.arc(20, 40, 11, 0, 7);
-      c.fill();
-    }));
-    const s = this.officeRoot;
-    const H = 2.75;
-    s.add(slab(carpet, 0, -0.1, -15, 41, 0.2, 46, 2));
-    s.add(slab(ceil, 0, H + 0.1, -13.2, 41, 0.2, 42, 1.3));
-    s.add(slab(wall, -20.4, H / 2, -15, 0.2, H, 46, H));
-    s.add(slab(wall, 20.4, H / 2, -15, 0.2, H, 46, H));
-    s.add(slab(wall, 0, H / 2, 7.6, 41, H, 0.2, H));
-    s.add(slab(wall, -18, H / 2, -33.8, 5, H, 0.2, H));
-    s.add(slab(wall, 0.2, H / 2, -33.8, 20.2, H, 0.2, H));
-    s.add(slab(wall, 17.1, H / 2, -33.8, 6.8, H, 0.2, H));
-    s.add(slab(wall, 12, H - 0.12, -33.8, 3.4, 0.24, 0.2, H));
-    this.walls.office.push(
-      boxCollider(-20.4, -15, 0.2, 46, 0, 3),
-      boxCollider(20.4, -15, 0.2, 46, 0, 3),
-      boxCollider(0, 7.6, 41, 0.2, 0, 3),
-      boxCollider(-18, -33.8, 5, 0.2, 0, 3),
-      boxCollider(0.2, -33.8, 20.2, 0.2, 0, 3),
-      boxCollider(17.1, -33.8, 6.8, 0.2, 0, 3)
-    );
-    s.add(slab(carpet, -13, -0.11, -39, 11, 0.2, 10.6, 2), slab(ceil, -13, H + 0.1, -39, 11, 0.2, 10.4, 1.3));
-    s.add(slab(wall, -18.4, H / 2, -39, 0.2, H, 10.4, H), slab(wall, -7.6, H / 2, -39, 0.2, H, 10.4, H));
-    s.add(slab(wall, -16.9, H / 2, -44.1, 3, H, 0.2, H), slab(wall, -9.2, H / 2, -44.1, 3.4, H, 0.2, H));
-    s.add(slab(wall, -13.2, 0.42, -44.1, 4.8, 0.84, 0.2, H), slab(wall, -13.2, 2.6, -44.1, 4.8, 0.3, 0.2, H));
-    this.walls.office.push(
-      boxCollider(-18.4, -39, 0.2, 10.4, 0, 3),
-      boxCollider(-7.6, -39, 0.2, 10.4, 0, 3),
-      boxCollider(-13, -44.1, 11, 0.2, 0, 3),
-      boxCollider(-13.2, -41, 1.7, 0.9, 0, 1.2)
-    );
-
-    // Pre-add all cubicle colliders synchronously so players can NEVER get trapped while props.glb loads!
-    const P = 3.22;
-    for (let cx = 0; cx < 6; cx++) {
-      for (let cz = 0; cz < 5; cz++) {
-        const x = -16.2 + cx * 6.1 + (cz % 2) * 0.9;
-        const z = -28.2 + cz * 6.2;
-        if (Math.hypot(x, z - 4) < 4 || (x > 8.6 && cz === 0)) continue;
-        const flip = (cx + cz) % 2 === 0 ? 1 : -1;
-        this.walls.office.push(
-          boxCollider(x, z - flip * (P / 2), P, 0.08, 0, 1.5),
-          boxCollider(x - P / 2, z, 0.08, P, 0, 1.5),
-          boxCollider(x + P / 2, z, 0.08, P, 0, 1.5),
-          boxCollider(x + 0.8, z + flip * (P / 2), P / 2, 0.08, 0, 1.5),
-          boxCollider(x, z - flip * 1.1, 1.5, 0.75, 0, 1.1)
-        );
-      }
-    }
-
-    // 115th-Floor Window + Towering 3D Misty Sodium-Yellow Skyscraper Skyline & Star Eye Eden Monoliths!
-    this.paneMat = new THREE.MeshBasicMaterial({ color: 0xd8a638, transparent: true, opacity: 0.14, depthWrite: false });
-    const pane = new THREE.Mesh(new THREE.PlaneGeometry(PANE.w, PANE.h), this.paneMat);
-    pane.position.set(PANE.x, PANE.y, PANE.z);
-    s.add(pane);
-
-    const skyGrad = swatch(16, 64, 71, (c, w, h) => {
-      const g = c.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, '#3e2d08');
-      g.addColorStop(0.55, '#7c5d19');
-      g.addColorStop(1, '#4b370d');
-      c.fillStyle = g;
-      c.fillRect(0, 0, w, h);
-    });
-    const beyond = new THREE.Mesh(new THREE.PlaneGeometry(140, 80), new THREE.MeshBasicMaterial({ map: skyGrad, fog: false }));
-    beyond.position.set(-13.2, 2, -108);
-    s.add(beyond);
-
-    // 14 looming silhouetted high-rise towers + dark distant sky-platform monoliths outside Floor 115!
-    const towerMatNear = new THREE.MeshBasicMaterial({ color: 0x332509, fog: false });
-    const towerMatFar = new THREE.MeshBasicMaterial({ color: 0x523c10, fog: false });
-    const towers: Array<[number, number, number, number, number, boolean]> = [
-      [-46, -68, 11, 56, 10, true],
-      [-31, -60, 8.5, 48, 8, true],
-      [-21, -78, 12, 68, 11, false],
-      [-6, -72, 9.5, 58, 9, false],
-      [8, -64, 10, 52, 9, true],
-      [22, -82, 14, 74, 12, false],
-      [-38, -90, 15, 72, 12, false],
-      [-12, -96, 18, 86, 14, false],
-      [14, -92, 13, 66, 10, false],
-      [-26, -54, 6.2, 34, 6, true],
-      [1, -56, 6.5, 38, 6, true],
-    ];
-    for (const [tx, tz, tw, th, td, near] of towers) {
-      const b = new THREE.Mesh(new THREE.BoxGeometry(tw, th, td), near ? towerMatNear : towerMatFar);
-      b.position.set(tx, -12 + th * 0.35, tz);
-      s.add(b);
-    }
-    // Floating dark "Star Eye Eden" evacuation platform silhouette suspended in the yellow haze
-    const plat = new THREE.Mesh(new THREE.CylinderGeometry(11, 13, 2.2, 8), towerMatFar);
-    plat.position.set(-14, 13.5, -88);
-    s.add(plat);
-
-    const slats = surface(swatch(8, 8, 4, speckle('#b39c5c', ['#8e7a42'], 0.4)));
-    for (let i = 0; i < 7; i++) s.add(slab(slats, -13.2, 1.98 + i * 0.075, -43.93, 4.7, 0.02, 0.06, 1));
-
-    // Grounded paper memo resting directly on cubicle desk (cx=2, cz=2 -> x=-4.0, desk z=-16.9)
-    const memoMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.28, 0.36),
-      new THREE.MeshStandardMaterial({ color: 0xd6c79a, roughness: 0.92 })
-    );
-    memoMesh.rotation.x = -Math.PI / 2;
-    memoMesh.position.set(-4.0, 0.77, -16.9);
-    s.add(memoMesh);
-
-    const shut = slab(
-      surface(swatch(32, 64, 5, (c, w, h, r) => {
-        speckle('#524835', ['#403828', '#645842'], 0.8)(c, w, h, r);
-        c.fillStyle = '#241f15';
-        for (let y = 0; y < h; y += 6) c.fillRect(0, y, w, 2);
-        c.fillStyle = '#8b7342';
-        c.fillRect(0, h - 5, w, 5);
-      }), { metalness: 0.35, roughness: 0.58 }),
-      CAB.x,
-      1.28,
-      -33.72,
-      3.4,
-      2.56,
-      0.08,
-      2.56
-    );
-    s.add(shut);
-
-    // Art-Deco tarnished-bronze exterior elevator portal frame, floor dial & call button plate (Floor +115)
-    this.buildElevatorPortalFacade(s, CAB.x, 0, -33.68, '115');
-
-    const panels: THREE.Vector3[] = [];
-    for (let x = -16; x <= 16; x += 8) for (let z = -30; z <= 4; z += 6.8) panels.push(new THREE.Vector3(x, H - 0.01, z));
-    panels.push(new THREE.Vector3(-13, H - 0.01, -38.6));
-    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1.25, 0.04, 0.62), this.panelMat, panels.length);
-    const m = new THREE.Matrix4();
-    const tint = new THREE.Color();
-    panels.forEach((p, i) => {
-      im.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z));
-      const base = (i * 7) % 5 === 0 ? 0.12 : (i * 3) % 7 === 0 ? 0.5 : 1;
-      im.setColorAt(i, tint.setScalar(base));
-      this.panelZ.push(p.z);
-      this.panelBase.push(base);
-    });
-    im.instanceColor!.needsUpdate = true;
-    this.panelMesh = im;
-    s.add(im);
-    for (const [x, z] of [[-13, -38.6], [-8, -23], [8, -23], [0, -9], [12, -30], [-13, -5]]) {
-      const l = new THREE.PointLight(0xffdc86, 13, 16, 1.5);
-      l.position.set(x, 2.4, z);
-      this.officeLights.push(l);
-      s.add(l);
-    }
-    // Rows fail from the elevator end of the office inward, the manager's office going dark last.
-    this.lightOrder = this.officeLights.map((_, i) => i).sort((a, b) => this.officeLights[b].position.z - this.officeLights[a].position.z);
-    return shut;
-  }
-
-  /**
-   * Floor +115 window scare cast: a reflection of YOU behind the glass (driven with a half-second lag
-   * from the player's own body history) and real sculpted Watcher silhouettes filling the dark office behind it.
-   */
-  private buildWindowScare(): void {
-    this.mirrorSelf = new Figure('./models/player.glb', { hide: ['HeldDisc'], glow: 0.5 });
-    this.mirrorSelf.group.visible = false;
-
-    const spots: Array<[number, number, number]> = [
-      [-16.4, -47.4, 0.25],
-      [-15.35, -49.3, -0.2],
-      [-14.2, -46.6, 0.1],
-      [-12.2, -48.3, -0.3],
-      [-11.15, -46.7, 0.3],
-      [-10.35, -49.1, -0.15],
-      [-15.8, -51.4, 0.05],
-      [-13.4, -50.8, 0.2],
-      [-10.9, -51.5, -0.1],
-    ];
-    const groups: THREE.Group[] = [];
-    spots.forEach(([x, z, yaw], i) => {
-      const g = new THREE.Group();
-      g.position.set(x, 0.02, z);
-      g.rotation.y = yaw;
-      g.scale.setScalar(0.94 + (i % 3) * 0.05);
-      g.visible = false;
-      this.scareSilhouettes.add(g);
-      groups.push(g);
-    });
-    this.scareSilhouettes.visible = true;
-
-    // Dark reflected office room shell behind the 115th-floor window (visible ONLY during the dark-mirror scare
-    // so your reflection & standing silhouettes stand inside a mirrored room instead of floating in open sky!)
-    const reflFloorMat = new THREE.MeshBasicMaterial({ color: 0x16120a, fog: false });
-    const reflWallMat = new THREE.MeshBasicMaterial({ color: 0x0d0b07, fog: false });
-    const reflFloor = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 10.6), reflFloorMat);
-    reflFloor.rotation.x = -Math.PI / 2;
-    reflFloor.position.set(PANE.x, -0.02, PANE.z - 5.3);
-    const reflBack = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 3.2), reflWallMat);
-    reflBack.position.set(PANE.x, 1.5, PANE.z - 10.5);
-    const reflCeil = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 10.6), reflWallMat);
-    reflCeil.rotation.x = Math.PI / 2;
-    reflCeil.position.set(PANE.x, 2.85, PANE.z - 5.3);
-    this.windowReflectBackdrop.add(reflFloor, reflBack, reflCeil);
-    this.windowReflectBackdrop.visible = false;
-
-    const silMat = createNightmareWatcherMaterial({
-      instanced: false,
-      rimStrength: 0.22,
-      farFadeStart: 18,
-      farFadeEnd: 46,
-    });
-    silMat.uniforms.uExposure.value = 0.24;
-    void loadAllWatcherProtos()
-      .then((protos) => {
-        groups.forEach((g, i) => {
-          const rig = instantiateWatcherHorror(protos[watcherKindFor(i)], silMat);
-          rig.head.rotation.z = ((i % 3) - 1) * 0.14;
-          g.add(rig.group);
-        });
-      })
-      .catch(() => {});
-  }
-
-  /** Art-Deco brushed-bronze elevator doorway surround, semicircular floor dial & hall call button. */
-  private buildElevatorPortalFacade(parent: THREE.Object3D, cx: number, floorY: number, zFace: number, floorText: string): void {
-    const bronze = new THREE.MeshStandardMaterial({ color: 0x5d4b29, roughness: 0.38, metalness: 0.72 });
-    const brass = new THREE.MeshStandardMaterial({ color: 0xb6924a, roughness: 0.30, metalness: 0.82 });
-    const darkMetal = new THREE.MeshStandardMaterial({ color: 0x221d14, roughness: 0.62, metalness: 0.55 });
-    const g = new THREE.Group();
-    g.position.set(cx, floorY, zFace);
-    parent.add(g);
-
-    // Fluted bronze architrave jambs & heavy stepped Art-Deco lintel cornice
-    for (const sx of [-1.72, 1.72]) {
-      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.74, 0.22), bronze);
-      jamb.position.set(sx, 1.37, 0.04);
-      const flute = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.62, 0.25), brass);
-      flute.position.set(sx - Math.sign(sx) * 0.06, 1.37, 0.05);
-      g.add(jamb, flute);
-    }
-    const header = new THREE.Mesh(new THREE.BoxGeometry(3.84, 0.30, 0.28), bronze);
-    header.position.set(0, 2.66, 0.06);
-    const headerTrim = new THREE.Mesh(new THREE.BoxGeometry(3.92, 0.06, 0.32), brass);
-    headerTrim.position.set(0, 2.52, 0.08);
-    g.add(header, headerTrim);
-
-    // Grooved metal floor threshold plate
-    const sill = new THREE.Mesh(
-      new THREE.BoxGeometry(3.48, 0.03, 0.32),
-      new THREE.MeshStandardMaterial({ color: 0x3b3428, roughness: 0.52, metalness: 0.68, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })
-    );
-    sill.position.set(0, 0.015, 0.02);
-    g.add(sill);
-
-    // Illuminated semicircular Art-Deco floor indicator dial above the doors
-    const dialC = document.createElement('canvas');
-    dialC.width = 256;
-    dialC.height = 96;
-    const dctx = dialC.getContext('2d')!;
-    dctx.fillStyle = '#1a140a';
-    dctx.fillRect(0, 0, 256, 96);
-    dctx.strokeStyle = '#c89e4c';
-    dctx.lineWidth = 6;
-    dctx.strokeRect(4, 4, 248, 88);
-    dctx.fillStyle = '#ffd984';
-    dctx.font = 'bold 46px Georgia, serif';
-    dctx.textAlign = 'center';
-    dctx.textBaseline = 'middle';
-    dctx.fillText(`FL  ${floorText}`, 128, 50);
-    const dialTex = new THREE.CanvasTexture(dialC);
-    dialTex.magFilter = THREE.NearestFilter;
-    dialTex.minFilter = THREE.NearestFilter;
-    const dialBox = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.34, 0.08), darkMetal);
-    dialBox.position.set(0, 2.66, 0.19);
-    const dialFace = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.26), new THREE.MeshBasicMaterial({ map: dialTex }));
-    dialFace.position.set(0, 2.66, 0.235);
-    g.add(dialBox, dialFace);
-
-    // Brass hall call-button plate on the right jamb
-    const callPlate = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.035), brass);
-    callPlate.position.set(1.94, 1.24, 0.04);
-    const callBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.04, 10), new THREE.MeshBasicMaterial({ color: 0xffc864 }));
-    callBtn.rotation.x = Math.PI / 2;
-    callBtn.position.set(1.94, 1.24, 0.062);
-    g.add(callPlate, callBtn);
-  }
-
-  private buildCab(): void {
-    // Rich 1950s Art-Deco Corporate Brass & Walnut Elevator Cab (replaces crude flat beige cube!)
-    const floorTex = swatch(64, 64, 61, (c, w, h, r) => {
-      speckle('#252017', ['#1b1710', '#312b1f'], 0.7)(c, w, h, r);
-      c.fillStyle = '#3d3321';
-      c.fillRect(0, 0, w / 2, h / 2);
-      c.fillRect(w / 2, h / 2, w / 2, h / 2);
-      c.strokeStyle = '#14110b';
-      c.lineWidth = 1;
-      c.strokeRect(0.5, 0.5, w / 2, h / 2);
-      c.strokeRect(w / 2 + 0.5, h / 2 + 0.5, w / 2, h / 2);
-    });
-    const cabFloorMat = surface(floorTex, { roughness: 0.52, metalness: 0.15 });
-    const walnutMat = surface(
-      swatch(64, 64, 62, (c, w, h, r) => {
-        speckle('#402818', ['#331e11', '#4d321f', '#2b180d'], 0.8)(c, w, h, r);
-        c.fillStyle = 'rgba(20, 10, 4, 0.42)';
-        for (let x = 0; x < w; x += 16) c.fillRect(x, 0, 2, h);
-      }),
-      { roughness: 0.48, metalness: 0.10 }
-    );
-    const bronzeWallMat = surface(
-      swatch(64, 64, 63, (c, w, h, r) => {
-        speckle('#5e4e33', ['#4f412a', '#6d5b3c'], 0.65)(c, w, h, r);
-        c.fillStyle = '#332918';
-        for (let x = 0; x < w; x += 8) c.fillRect(x, 0, 1, h);
-      }),
-      { metalness: 0.52, roughness: 0.46 }
-    );
-    const doorMat = surface(
-      swatch(64, 64, 64, (c, w, h, r) => {
-        speckle('#6c5a38', ['#5b4b2e', '#7e6a44'], 0.55)(c, w, h, r);
-        c.strokeStyle = '#2d2415';
-        c.lineWidth = 3;
-        c.strokeRect(5, 5, w - 10, h - 10);
-        c.strokeStyle = '#997f4c';
-        c.lineWidth = 1;
-        c.strokeRect(9, 9, w - 18, h - 18);
-      }),
-      { metalness: 0.62, roughness: 0.36 }
-    );
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xb89348, roughness: 0.30, metalness: 0.82 });
-    const darkBronzeMat = new THREE.MeshStandardMaterial({ color: 0x2c2417, roughness: 0.52, metalness: 0.62 });
-    const rubberMat = new THREE.MeshStandardMaterial({ color: 0x161410, roughness: 0.94 });
-
-    const k = CAB.half;
-    // Floor, Coffered Ceiling & Outer Shell Walls
-    this.cab.add(
-      slab(cabFloorMat, 0, -0.06, 0, k * 2, 0.12, k * 2, 0.85),
-      slab(darkBronzeMat, 0, 2.58, 0, k * 2, 0.12, k * 2, 1.7),
-      slab(bronzeWallMat, -k, 1.26, 0, 0.1, 2.6, k * 2, 1.4),
-      slab(bronzeWallMat, k, 1.26, 0, 0.1, 2.6, k * 2, 1.4),
-      slab(bronzeWallMat, 0, 1.26, -k, k * 2, 2.6, 0.1, 1.4)
-    );
-    // Lower Mahogany/Walnut Wainscot Panels + Brass Kickplates + Brass Chair Rail + Wrap-Around Handrails!
-    const wIn = k - 0.062;
-    this.cab.add(
-      // Walnut wainscot panels (y = 0.08..1.08)
-      slab(walnutMat, -wIn, 0.58, 0, 0.03, 1.0, k * 1.94, 1.2),
-      slab(walnutMat, wIn, 0.58, 0, 0.03, 1.0, k * 1.94, 1.2),
-      slab(walnutMat, 0, 0.58, -wIn, k * 1.94, 1.0, 0.03, 1.2),
-      // Tarnished brass floor kickplates
-      slab(brassMat, -wIn + 0.015, 0.06, 0, 0.02, 0.12, k * 1.94, 1),
-      slab(brassMat, wIn - 0.015, 0.06, 0, 0.02, 0.12, k * 1.94, 1),
-      slab(brassMat, 0, 0.06, -wIn + 0.015, k * 1.94, 0.12, 0.02, 1),
-      // Brass chair rail molding at wainscot top (y = 1.09)
-      slab(brassMat, -wIn + 0.02, 1.09, 0, 0.04, 0.055, k * 1.94, 1),
-      slab(brassMat, wIn - 0.02, 1.09, 0, 0.04, 0.055, k * 1.94, 1),
-      slab(brassMat, 0, 1.09, -wIn + 0.02, k * 1.94, 0.055, 0.04, 1),
-      // Crown molding at ceiling perimeter (y = 2.48)
-      slab(brassMat, -wIn + 0.02, 2.48, 0, 0.05, 0.07, k * 1.94, 1),
-      slab(brassMat, wIn - 0.02, 2.48, 0, 0.05, 0.07, k * 1.94, 1),
-      slab(brassMat, 0, 2.48, -wIn + 0.02, k * 1.94, 0.07, 0.05, 1)
-    );
-    // Cylindrical brushed-brass handrails along back & side walls (y = 0.94)
-    const railBack = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, k * 1.72, 8), brassMat);
-    railBack.rotation.z = Math.PI / 2;
-    railBack.position.set(0, 0.94, -k + 0.14);
-    this.cab.add(railBack);
-    for (const sx of [-1, 1]) {
-      const railSide = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, k * 1.56, 8), brassMat);
-      railSide.rotation.x = Math.PI / 2;
-      railSide.position.set(sx * (k - 0.14), 0.94, -0.06);
-      this.cab.add(railSide);
-    }
-
-    // Paneled brushed-brass sliding elevator doors with vertical rubber safety edges & recessed trim
-    for (const sgn of [-1, 1]) {
-      const d = slab(doorMat, sgn * (k / 2), 1.26, k, k, 2.54, 0.07, 1.7);
-      const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.035, 2.54, 0.085), rubberMat);
-      bumper.position.set(-sgn * (k / 2 - 0.018), 0, 0);
-      d.add(bumper);
-      this.cabDoors.push(d);
-      this.cab.add(d);
-    }
-
-    // Recessed Art-Deco ceiling frosted-glass luminaire framed by bronze lattice bars
-    this.cabLight.position.set(0, 2.22, 0);
-    const lampFrame = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.08, 1.32), darkBronzeMat);
-    lampFrame.position.y = 2.51;
-    const bulb = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.03, 1.14), new THREE.MeshBasicMaterial({ color: 0xffe4a0 }));
-    bulb.position.y = 2.485;
-    const barX = new THREE.Mesh(new THREE.BoxGeometry(1.20, 0.04, 0.04), brassMat);
-    barX.position.y = 2.47;
-    const barZ = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 1.20), brassMat);
-    barZ.position.y = 2.47;
-    this.cab.add(this.cabLight, lampFrame, bulb, barX, barZ);
-
-    // Detailed recessed brass elevator control console (right wall near doors)
-    const padFrame = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.78, 0.34), darkBronzeMat);
-    padFrame.position.set(k - 0.08, 1.32, 0.62);
-    const padPlate = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.70, 0.28), brassMat);
-    padPlate.position.set(k - 0.105, 1.32, 0.62);
-    const padGlow = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.22), new THREE.MeshBasicMaterial({ color: 0xffd27a }));
-    padGlow.position.set(k - 0.115, 1.56, 0.62);
-    this.cab.add(padFrame, padPlate, padGlow);
-    // 3x2 tactile brass floor buttons + glowing active floor button + red emergency stop knob
-    const btnOffMat = new THREE.MeshStandardMaterial({ color: 0x453924, roughness: 0.4, metalness: 0.7 });
-    const btnLitMat = new THREE.MeshBasicMaterial({ color: 0xffbe4a });
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 2; c++) {
-        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.03, 10), r === 1 && c === 0 ? btnLitMat : btnOffMat);
-        b.rotation.z = Math.PI / 2;
-        b.position.set(k - 0.12, 1.38 - r * 0.10, 0.56 + c * 0.12);
-        this.cab.add(b);
-      }
-    }
-    const eStop = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.045, 10), new THREE.MeshStandardMaterial({ color: 0x9e1f1c, roughness: 0.38 }));
-    eStop.rotation.z = Math.PI / 2;
-    eStop.position.set(k - 0.125, 1.04, 0.62);
-    this.cab.add(eStop);
-    this.cab.position.set(CAB.x, 0, CAB.z);
-    this.scene.add(this.cab);
-
-    // Greasy human silhouettes that bleed onto the cab walls after the pitch-black invisible crowd ride!
-    const stain = (hat: boolean, seed: number): THREE.MeshBasicMaterial => {
-      const tex = swatch(56, 128, seed, (c, w, h, r) => {
-        c.clearRect(0, 0, w, h);
-        const body = (grow: number, alpha: number): void => {
-          c.fillStyle = `rgba(18,11,3,${alpha})`;
-          c.beginPath();
-          c.ellipse(28, 23, 7.5 + grow, 10.5 + grow, 0, 0, 7);
-          c.fill();
-          if (hat) {
-            c.beginPath();
-            c.ellipse(28, 15.5, 14 + grow, 2.4 + grow * 0.5, (r() - 0.5) * 0.12, 0, 7);
-            c.ellipse(28, 11, 8 + grow, 6 + grow, 0, 0, 7);
-            c.fill();
-          }
-          c.beginPath();
-          c.moveTo(24 - grow, 32);
-          c.lineTo(32 + grow, 32);
-          c.quadraticCurveTo(44 + grow, 37, 46 + grow, 46);
-          c.lineTo(48 + grow, 78);
-          c.lineTo(43 + grow, 80);
-          c.lineTo(41 + grow, 56);
-          c.lineTo(42 + grow, 92);
-          c.lineTo(37 + grow, 126);
-          c.lineTo(19 - grow, 126);
-          c.lineTo(14 - grow, 92);
-          c.lineTo(15 - grow, 56);
-          c.lineTo(13 - grow, 80);
-          c.lineTo(8 - grow, 78);
-          c.lineTo(10 - grow, 46);
-          c.quadraticCurveTo(12 - grow, 37, 24 - grow, 32);
-          c.fill();
-        };
-        body(3, 0.16);
-        body(1.2, 0.26);
-        body(-0.4, 0.42);
-        for (let i = 0; i < 9; i++) {
-          c.fillStyle = `rgba(18,11,3,${0.15 + r() * 0.3})`;
-          c.fillRect(10 + ((r() * 36) | 0), 70 + ((r() * 20) | 0), 1, 20 + ((r() * 34) | 0));
-        }
-        const px = c.getImageData(0, 0, w, h);
-        for (let i = 3; i < px.data.length; i += 4) {
-          const y = ((i / 4) | 0) / w / h;
-          px.data[i] *= (1 - (0.6 * Math.max(0, y - 0.55)) / 0.45) * (0.72 + r() * 0.28);
-        }
-        c.putImageData(px, 0, 0);
-      });
-      return new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -6,
-      });
-    };
-    const mats = [stain(true, 31), stain(true, 32), stain(true, 33)];
-    const geo = new THREE.PlaneGeometry(0.78, 1.82);
-    const put = (m: THREE.Material, side: number, u: number, y = 0.93): THREE.Mesh => {
-      const e = k - 0.095;
-      const q = new THREE.Mesh(geo, m);
-      q.position.set(side === 0 ? u : side === 1 ? -e : e, y, side === 0 ? -e : u);
-      q.rotation.y = side === 0 ? 0 : side === 1 ? Math.PI / 2 : -Math.PI / 2;
-      return q;
-    };
-    for (let i = 0; i < 10; i++) {
-      const side = i < 4 ? 0 : i < 7 ? 1 : 2;
-      const u = side === 0 ? [-1.2, -0.66, 0.66, 1.2][i] : -0.85 + ((i - 4) % 3) * 0.75;
-      this.marks.add(put(mats[i % 3], side, u));
-    }
-    this.ownMark = put(stain(false, 34), 0, 0, 0.9);
-    this.marks.visible = this.ownMark.visible = false;
-    this.cab.add(this.marks, this.ownMark);
-  }
-
-  private buildSafeFloor(): void {
-    const y = FLOORS.safe;
-    const wall = surface(swatch(64, 64, 7, (c, w, h, r) => {
-      speckle('#5b5232', ['#4b4328', '#6b613d'], 0.9)(c, w, h, r);
-      c.fillStyle = 'rgba(20,16,6,0.55)';
-      for (let i = 0; i < 5; i++) c.fillRect(0, (r() * h) | 0, w, 1);
-    }));
-    const tiles = surface(swatch(32, 32, 8, (c, w, h, r) => {
-      speckle('#6e6238', ['#5d5330', '#7e7145'], 0.8)(c, w, h, r);
-      c.strokeStyle = '#2e2814';
-      c.strokeRect(0.5, 0.5, w, h);
-    }));
-    const s = this.safeRoot;
-    const z0 = CAB.z + CAB.half;
-    const len = 18;
-    // Wider Vault Wing (5.2m wide) with 2 concrete support columns so you can dodge/shoot HollowMilitia!
-    this.buildElevatorPortalFacade(s, CAB.x, y, z0 + 0.05, '-54');
-    s.add(slab(tiles, CAB.x, y - 0.1, z0 + len / 2, 5.4, 0.2, len, 0.8));
-    s.add(slab(wall, CAB.x, y + 2.66, z0 + len / 2, 5.4, 0.2, len, 2.5));
-    for (const g of [-2.7, 2.7]) {
-      s.add(slab(wall, CAB.x + g, y + 1.28, z0 + len / 2, 0.14, 2.7, len, 2.5));
-      this.walls.safe.push(boxCollider(CAB.x + g, z0 + len / 2, 0.14, len, y, y + 3));
-    }
-    s.add(slab(wall, CAB.x, y + 1.28, z0 + len, 5.4, 2.7, 0.14, 2.5));
-    // Vault side alcoves & pillars
-    for (const [px, pz] of [[-1.6, z0 + 6.5], [1.6, z0 + 11.5]]) {
-      s.add(slab(wall, CAB.x + px, y + 1.3, pz, 0.65, 2.6, 0.65, 1.5));
-      this.walls.safe.push(boxCollider(CAB.x + px, pz, 0.65, 0.65, y, y + 3));
-    }
-    this.walls.safe.push(
-      boxCollider(CAB.x, z0 + len, 5.4, 0.14, y, y + 3),
-      boxCollider(CAB.x, z0 + len - 0.6, 0.9, 0.9, y, y + 1.4)
-    );
-    const l = new THREE.PointLight(0xffcf70, 8.5, 13, 1.4);
-    l.position.set(CAB.x, y + 2.2, z0 + len - 2.4);
-    const lMid = new THREE.PointLight(0xd9a84c, 4.4, 12, 1.45);
-    lMid.position.set(CAB.x, y + 2.2, z0 + 10.6);
-    const l2 = new THREE.PointLight(0xd9a84c, 4.2, 11, 1.45);
-    l2.position.set(CAB.x, y + 2.2, z0 + 4.8);
-    s.add(l, lMid, l2);
-  }
-
-  private buildDeck(): void {
-    const y = FLOORS.deck;
-    const grate = surface(
-      swatch(32, 32, 9, (c, w, h) => {
-        c.fillStyle = '#14110a';
-        c.fillRect(0, 0, w, h);
-        c.fillStyle = '#7a6c42';
-        for (let i = 0; i < w; i += 4) c.fillRect(i, 0, 1, h);
-        for (let i = 0; i < h; i += 8) c.fillRect(0, i, w, 2);
-      }),
-      { metalness: 0.2 }
-    );
-    const rail = surface(swatch(8, 8, 10, speckle('#8b7433', ['#5a4a20'], 0.6)));
-    const edge = WALK_W / 2 - 0.04;
-    let s = 0;
-    for (let i = 0; i < PATH.length - 1; i++) {
-      const [ax, az] = PATH[i];
-      const [bx, bz] = PATH[i + 1];
-      const along = ax === bx ? 'z' : 'x';
-      const delta = along === 'z' ? bz - az : bx - ax;
-      const total = Math.abs(delta);
-      const n = Math.round(total / SEG);
-      const L = total / n;
-      for (let k = 0; k < n; k++) {
-        const c = (k + 0.5) * L * Math.sign(delta);
-        const g = new THREE.Group();
-        g.add(slab(grate, 0, -0.06, 0, along === 'x' ? L : WALK_W, 0.12, along === 'z' ? L : WALK_W, 1));
-        const open = (k === 0 && i > 0) || (k === n - 1 && i < PATH.length - 2);
-        if (!open) {
-          for (const side of [-edge, edge]) {
-            for (const h of [0.55, 1.05]) {
-              g.add(along === 'z' ? slab(rail, side, h, 0, 0.05, 0.05, L, 1) : slab(rail, 0, h, side, L, 0.05, 0.05, 1));
-            }
-            g.add(along === 'z' ? slab(rail, side, 0.5, L / 2, 0.06, 1.1, 0.06, 1) : slab(rail, L / 2, 0.5, side, 0.06, 1.1, 0.06, 1));
-          }
-        }
-        const x = along === 'x' ? ax + c : ax;
-        const z = along === 'z' ? az + c : az;
-        g.position.set(x, y, z);
-        this.deckRoot.add(g);
-        this.segments.push({ x, z, along, halfLen: L * 0.5, s: s + (k + 0.5) * L, mesh: g, fall: 0 });
-      }
-      s += total;
-    }
-    // Add corner junction plates into `this.segments` so they fall cleanly instead of floating in mid-air!
-    const corners: Array<[number, number, number]> = [
-      [PATH[1][0], PATH[1][1], LEG_1],
-      [PATH[2][0], PATH[2][1], LEG_1 + LEG_2],
-    ];
-    for (const [cx, cz, cs] of corners) {
-      const cg = new THREE.Group();
-      cg.add(slab(grate, 0, -0.07, 0, WALK_W + 0.25, 0.12, WALK_W + 0.25, 1));
-      cg.position.set(cx, y, cz);
-      this.deckRoot.add(cg);
-      this.segments.push({ x: cx, z: cz, along: 'z', halfLen: (WALK_W + 0.25) * 0.5, s: cs, mesh: cg, fall: 0 });
-    }
-    // The way home opens cleanly a couple steps back along the final gantry pad so you ALWAYS see it and deliberately step through!
-    this.exitRift.group.position.set(PATH[3][0], y, PATH[3][1] - 2.6);
+    this.set = new YellowSet(this.scene);
+    this.voices = new HotelVoices(host.audio);
+    this.rift.group.position.set(0, 0, 6.6);
+    this.set.office.add(this.rift.group);
+    this.exitRift.group.position.copy(EXIT);
+    this.exitRift.group.rotation.y = Math.PI / 2;
     this.exitRift.group.visible = false;
-    this.deckRoot.add(this.exitRift.group);
-    this.buildElevatorPortalFacade(this.deckRoot, CAB.x, y, CAB.z + CAB.half + 0.04, '-110');
-    this.buildCopyStage();
-    this.floatCam.position.set(2, y + 3.2, -20);
-    this.floatLight.target.position.set(CAB.x, y - 14, -20);
-    this.deckRoot.add(this.floatCam, this.floatLight, this.floatLight.target);
-  }
+    this.set.deck.add(this.exitRift.group);
+    this.scene.add(this.hemi, this.auditor.group, this.eye.group, ...this.copies.map((c) => c.group));
+    this.auditor.group.visible = false;
 
-  /**
-   * The ending set beyond the gantry: a wall of glass showing Floor +115 rebuilt in the abyss.
-   * Four rows of desks with a real harnessed copy of YOU (`player.glb`) at every chair, dark until you arrive.
-   */
-  private buildCopyStage(): void {
-    const y = FLOORS.deck;
-    const wx = PATH[3][0];
-    const zGlass = Z_GLASS;
-    const floorY = y + 0.42;
-    // Fog-enabled industrial dark bulkhead facade around the observation window (NO bright floating billboard in the mist!)
-    const darkBulkhead = new THREE.MeshStandardMaterial({ color: 0x18140c, roughness: 0.92, metalness: 0.25, fog: true });
-    const frame = new THREE.Group();
-    const addBox = (w: number, h: number, d: number, x: number, yc: number, z: number, m: THREE.Material = darkBulkhead): THREE.Mesh => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
-      mesh.position.set(x, yc, z);
-      frame.add(mesh);
-      return mesh;
-    };
-    addBox(12.2, 1.4, 0.75, wx, y - 0.15, zGlass);
-    addBox(12.2, 1.4, 0.75, wx, y + 6.4, zGlass);
-    addBox(1.2, 7.6, 0.75, wx - 5.45, y + 3.15, zGlass);
-    addBox(1.2, 7.6, 0.75, wx + 5.45, y + 3.15, zGlass);
-    addBox(0.09, 5.2, 0.12, wx - 1.65, y + 3.15, zGlass + 0.02);
-    addBox(0.09, 5.2, 0.12, wx + 1.65, y + 3.15, zGlass + 0.02);
-    // Dark exterior shell backing so from 60m away on the gantry it looms as a dark shadowed monolith until reveal,
-    // then hides cleanly in startReveal() so the copies & reflection behind the glass are 100% unobstructed!
-    this.copyDarkBacking = addBox(12.2, 7.6, 0.35, wx, y + 3.15, zGlass + 0.55);
-    this.copyStage.add(frame);
-
-    // Window pane starts dark & fog-affected until startReveal() snaps the copy office lights ON!
-    this.copyWindowMat = new THREE.MeshBasicMaterial({ color: 0x2a2110, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide, fog: true });
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(9.7, 5.2), this.copyWindowMat);
-    glass.position.set(wx, y + 3.15, zGlass + 0.03);
-    this.copyStage.add(glass);
-
-    // Spiderweb fracture overlay on the glass (snaps visible on gunshot OR cracks progressively if your double pounds on it!)
-    {
-      const crackC = document.createElement('canvas');
-      crackC.width = 256;
-      crackC.height = 256;
-      const cctx = crackC.getContext('2d')!;
-      cctx.clearRect(0, 0, 256, 256);
-      cctx.strokeStyle = 'rgba(245, 240, 224, 0.92)';
-      const cx = 128, cy = 128;
-      for (let i = 0; i < 16; i++) {
-        const a = (i / 16) * Math.PI * 2 + (i % 3) * 0.09;
-        const len = 48 + ((i * 37) % 74);
-        cctx.lineWidth = i % 3 === 0 ? 2.2 : 1.2;
-        cctx.beginPath();
-        cctx.moveTo(cx, cy);
-        const mx = cx + Math.cos(a + 0.08) * (len * 0.55);
-        const my = cy + Math.sin(a + 0.08) * (len * 0.55);
-        cctx.lineTo(mx, my);
-        cctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
-        cctx.stroke();
-      }
-      for (const rad of [18, 38, 66]) {
-        cctx.lineWidth = 1.2;
-        cctx.beginPath();
-        cctx.arc(cx, cy, rad, 0, Math.PI * 2);
-        cctx.stroke();
-      }
-      cctx.fillStyle = 'rgba(255, 250, 232, 0.95)';
-      cctx.beginPath();
-      cctx.arc(cx, cy, 5, 0, Math.PI * 2);
-      cctx.fill();
-      const crackTex = new THREE.CanvasTexture(crackC);
-      const crackMat = new THREE.MeshBasicMaterial({
-        map: crackTex,
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        fog: false,
-      });
-      const crackMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 3.1), crackMat);
-      crackMesh.position.set(wx, y + 1.95, zGlass - 0.06);
-      crackMesh.renderOrder = 4;
-      crackMesh.visible = false;
-      this.copyCrackMesh = crackMesh;
-      this.copyStage.add(crackMesh);
-    }
-
-    // Copy office interior hidden until startReveal() so it NEVER floats as a bright tan billboard 60m away!
-    this.copyInterior.visible = false;
-    this.copyStage.add(this.copyInterior);
-    const shell = new THREE.MeshBasicMaterial({ color: 0x382c14, fog: false });
-    const shellDark = new THREE.MeshBasicMaterial({ color: 0x4a3918, fog: false });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(24, 22), shell);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.set(wx, floorY, zGlass + 11.05);
-    this.copyInterior.add(floor);
-    const back = new THREE.Mesh(new THREE.PlaneGeometry(24, 7.5), shellDark);
-    back.position.set(wx, floorY + 3.2, zGlass + 21.65);
-    this.copyInterior.add(back);
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(22, 0.14), new THREE.MeshBasicMaterial({ color: 0xc29338, fog: false }));
-    strip.position.set(wx, floorY + 4.9, zGlass + 21.55);
-    this.copyInterior.add(strip);
-    for (const sx of [-1, 1]) {
-      const side = new THREE.Mesh(new THREE.PlaneGeometry(22, 7.5), shellDark);
-      side.rotation.y = sx * Math.PI * 0.5;
-      side.position.set(wx + sx * 12, floorY + 3.2, zGlass + 11.05);
-      this.copyInterior.add(side);
-    }
-    const copyOfficeLight = new THREE.PointLight(0xffd880, 0, 24, 1.2);
-    copyOfficeLight.position.set(wx, floorY + 3.6, zGlass + 4.5);
-    this.copyOfficeLight = copyOfficeLight;
-    this.copyInterior.add(copyOfficeLight);
-
-    const screenMat = new THREE.MeshBasicMaterial({ color: 0xe6bb54, fog: false });
-    const deskMat = new THREE.MeshBasicMaterial({ color: 0x261d0d, fog: false });
-    const geoDesk = new THREE.BoxGeometry(2.05, 0.08, 0.9);
-    const geoLeg = new THREE.BoxGeometry(0.08, 0.82, 0.08);
-    const geoScreen = new THREE.BoxGeometry(0.64, 0.42, 0.05);
-    const cols = [-7.6, -3.8, 0.0, 3.8, 7.6].map((o) => wx + o);
-    const rowsZ = [3.95, 8.15, 12.35, 16.55].map((o) => zGlass + o);
-    const allStanders: THREE.Group[] = [];
-    for (let r = 0; r < rowsZ.length; r++) {
-      const row = new THREE.Group();
-      row.visible = false;
-      const rz = rowsZ[r];
-      const lampMat = new THREE.MeshBasicMaterial({ color: 0x181308, fog: false });
-      this.copyLampMats.push(lampMat);
-      const lamp = new THREE.Mesh(new THREE.BoxGeometry(17.4, 0.12, 0.42), lampMat);
-      lamp.position.set(wx, floorY + 4.55, rz + 0.75);
-      row.add(lamp);
-      const standers: THREE.Group[] = [];
-      for (const cx of cols) {
-        const desk = new THREE.Mesh(geoDesk, deskMat);
-        desk.position.set(cx, floorY + 0.84, rz + 0.12);
-        const legA = new THREE.Mesh(geoLeg, deskMat);
-        legA.position.set(cx - 0.86, floorY + 0.42, rz + 0.12);
-        const legB = new THREE.Mesh(geoLeg, deskMat);
-        legB.position.set(cx + 0.86, floorY + 0.42, rz + 0.12);
-        const screen = new THREE.Mesh(geoScreen, screenMat);
-        screen.position.set(cx, floorY + 1.2, rz - 0.1);
-        row.add(desk, legA, legB, screen);
-
-        const stander = new THREE.Group();
-        stander.position.set(cx, floorY - 0.42, rz + 0.72);
-        stander.rotation.y = Math.PI;
-        stander.userData.baseY = floorY - 0.42;
-        row.add(stander);
-        standers.push(stander);
-        allStanders.push(stander);
-      }
-      this.copyRows.push(row);
-      this.copyStanders.push(standers);
-      this.copyStage.add(row);
-    }
-
-    // Populate all 20 desk-copy standers with properly skeleton-cloned player.glb explorer meshes!
-    void loadGLBModel('./models/player.glb', true)
-      .then((proto) => {
-        for (const st of allStanders) {
-          const clone = cloneSkinned(proto);
-          clone.traverse((o) => {
-            const m = o as THREE.Mesh;
-            if (!m.isMesh) return;
-            m.frustumCulled = false;
-            if (m.name.includes('HeldDisc')) m.visible = false;
-            const mat = m.material;
-            if (mat instanceof THREE.MeshStandardMaterial) {
-              const c = mat.clone();
-              c.fog = false;
-              // Crisp dark silhouetted explorer figures against backlit amber office walls & screens!
-              c.color.multiplyScalar(0.52);
-              c.emissive.setHex(0x141008);
-              c.emissiveIntensity = 0.25;
-              m.material = c;
-            }
-          });
-          st.add(clone);
-        }
-      })
-      .catch(() => {});
-
-    this.copySelf = new Figure('./models/player.glb', { hide: ['HeldDisc'], glow: 0.55 });
-    this.copySelf.group.position.set(wx, floorY, zGlass + 0.70);
-    this.copySelf.group.rotation.y = Math.PI; // face the player through the glass
-    this.copySelf.group.visible = false;
-    this.copyStage.add(this.copySelf.group);
-
-    // Load real strange_revolver.glb into copyGun (with dark fallback); attached directly to copySelf.foreR once loaded!
-    const fallbackGun = new THREE.Group();
-    const gunMetal = new THREE.MeshBasicMaterial({ color: 0x15171c, fog: false });
-    const gunGrip = new THREE.MeshBasicMaterial({ color: 0x2a1a0c, fog: false });
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.24, 8), gunMetal);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.062, 0.13);
-    const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.043, 0.043, 0.078, 10), gunMetal);
-    cylinder.rotation.x = Math.PI / 2;
-    cylinder.position.set(0, 0.058, 0.0);
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.145, 0.058), gunGrip);
-    grip.position.set(0, -0.036, -0.038);
-    grip.rotation.x = -0.36;
-    fallbackGun.add(barrel, cylinder, grip);
-    this.copyGun.add(fallbackGun);
-    this.copyGun.visible = false;
-    this.copySelf.group.add(this.copyGun);
-
-    void loadGLBModel('./models/strange_revolver.glb', true)
-      .then((sr) => {
-        fallbackGun.visible = false;
-        sr.scale.setScalar(1.2);
-        sr.rotation.set(0, Math.PI, 0);
-        sr.traverse((o) => {
-          const m = o as THREE.Mesh;
-          if (!m.isMesh) return;
-          const mats = Array.isArray(m.material) ? m.material : [m.material];
-          for (const mt of mats) {
-            if (mt && 'fog' in mt) (mt as THREE.MeshStandardMaterial).fog = false;
-          }
-        });
-        this.copyGun.add(sr);
-      })
-      .catch(() => {});
-
-    this.deckRoot.add(this.copyStage);
-  }
-
-  private async furnish(): Promise<void> {
-    const src = await loadProps();
-    const panels: Placement[] = [];
-    const desks: Placement[] = [];
-    const chairs: Placement[] = [];
-    const screens: Placement[] = [];
-    const phones: Placement[] = [];
-    const cabs: Placement[] = [];
-    const P = 3.22;
-    for (let cx = 0; cx < 6; cx++) {
-      for (let cz = 0; cz < 5; cz++) {
-        const x = -16.2 + cx * 6.1 + (cz % 2) * 0.9;
-        const z = -28.2 + cz * 6.2;
-        if (Math.hypot(x, z - 4) < 4 || (x > 8.6 && cz === 0)) continue;
-        const flip = (cx + cz) % 2 === 0 ? 1 : -1;
-        for (const o of [-0.8, 0.8]) {
-          panels.push({ x: x + o, y: 0, z: z - flip * (P / 2) });
-          panels.push({ x: x - P / 2, y: 0, z: z + o, yaw: Math.PI / 2 });
-          panels.push({ x: x + P / 2, y: 0, z: z + o, yaw: Math.PI / 2 });
-        }
-        panels.push({ x: x + 0.8, y: 0, z: z + flip * (P / 2) });
-        const yaw = flip > 0 ? 0 : Math.PI;
-        desks.push({ x, y: 0, z: z - flip * 1.1, yaw });
-        screens.push({ x: x - 0.2, y: 0.75, z: z - flip * 1.15, yaw });
-        if ((cx * 3 + cz) % 3 === 0) phones.push({ x: x + 0.5, y: 0.75, z: z - flip, yaw: yaw + 0.4 });
-        if ((cx + cz * 2) % 4 === 0) cabs.push({ x: x + 1.2, y: 0, z: z + flip * 1.1, yaw: yaw + Math.PI });
-        if ((cx * 5 + cz * 3) % 3 !== 0) {
-          chairs.push({ x: x + 0.1, y: 0, z: z - flip * 0.35, yaw });
-          // Desks are all empty (no seated Watchers anywhere in Yellow).
-        } else {
-          chairs.push({ x: x + 0.6, y: 0, z: z + flip * 0.5, yaw: cx * 1.3 });
-        }
-      }
-    }
-
-    desks.push({ x: -13.2, y: 0, z: -41, yaw: 0 });
-    screens.push({ x: -13.0, y: 0.75, z: -41.05, yaw: 0 });
-    phones.push({ x: -12.6, y: 0.75, z: -40.9, yaw: 0.3 });
-    chairs.push({ x: -14.9, y: 0, z: -42.3, yaw: 0.5 });
-    cabs.push({ x: -18, y: 0, z: -37, yaw: Math.PI / 2 }, { x: -18, y: 0, z: -37.6, yaw: Math.PI / 2 });
-    const officeProps = new THREE.Group();
-    officeProps.add(
-      propField(src, 'P_Partition', panels),
-      propField(src, 'P_Desk', desks),
-      propField(src, 'P_Chair', chairs),
-      propField(src, 'P_Terminal', screens),
-      propField(src, 'P_Phone', phones),
-      propField(src, 'P_Cabinet', cabs),
-      propField(src, 'P_Cooler', [{ x: 5.4, y: 0, z: -33.4 }, { x: -20, y: 0, z: -12, yaw: Math.PI / 2 }])
-    );
-    const donut = propClone(src, 'P_Donut');
-    donut.position.set(-13.75, 0.755, -40.85);
-    officeProps.add(donut);
-    ps1ifyStatic(officeProps);
-    this.officeRoot.add(officeProps);
-
-    const safeProps = new THREE.Group();
-    const sy = FLOORS.safe;
-    const safeZ = CAB.z + CAB.half + 18 - 0.6;
-    const safe = propClone(src, 'P_Safe');
-    safe.position.set(CAB.x, sy, safeZ);
-    safe.rotation.y = Math.PI;
-    const door = propClone(src, 'P_SafeDoor');
-    door.position.set(CAB.x + 0.36, sy + 0.55, safeZ - 0.3);
-    door.rotation.y = Math.PI;
-    this.safeDoor = door;
-    safeProps.add(safe, door);
-
-    // Place Milamitz Field Notebook on a side crate 1.45m east of the safe so prompts never fight y_gun!
-    const noteStand = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46, 0.56, 0.46),
-      new THREE.MeshStandardMaterial({ color: 0x3b3324, roughness: 0.9 })
-    );
-    noteStand.position.set(CAB.x + 1.45, sy + 0.28, safeZ - 0.35);
-    const noteMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.024, 0.24),
-      new THREE.MeshStandardMaterial({ color: 0x5c3a1e, emissive: 0x1a0e04, roughness: 0.85 })
-    );
-    noteMesh.position.set(CAB.x + 1.45, sy + 0.58, safeZ - 0.35);
-    noteMesh.rotation.y = -0.25;
-    safeProps.add(noteStand, noteMesh);
-    ps1ifyStatic(safeProps);
-    this.safeRoot.add(safeProps);
-
-    // Load our brand-new Blender-sculpted Strange Revolver inside Milamitz's safe!
-    try {
-      const sr = await loadGLBModel('./models/strange_revolver.glb', true);
-      sr.position.set(CAB.x - 0.08, sy + 0.56, safeZ - 0.1);
-      sr.rotation.set(0, Math.PI * 0.45, Math.PI * 0.5);
-      sr.scale.setScalar(1.35);
-      this.gunMesh = sr;
-      this.safeRoot.add(sr);
-    } catch {
-      const gun = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.035, 0.09),
-        new THREE.MeshStandardMaterial({ color: 0xcdbd90, emissive: 0x332a10 })
-      );
-      gun.position.set(CAB.x - 0.08, sy + 0.54, safeZ - 0.1);
-      this.gunMesh = gun;
-      this.safeRoot.add(gun);
-    }
-
-    const deckProps = new THREE.Group();
-    const tanks: Placement[] = [];
-    const broken: Placement[] = [];
-    const base = FLOORS.deck - VOID;
-    for (let ix = -11; ix <= 11; ix++) {
-      for (let iz = -10; iz <= 12; iz++) {
-        const x = ix * 8.8;
-        const z = iz * 8.8 + 8;
-        const r = Math.hypot(x, z - 10);
-        if (r > 24 && r < 44) continue;
-        const h = Math.abs(Math.sin(ix * 12.9 + iz * 78.2) * 43758.5) % 1;
-        (h < 0.6 ? broken : tanks).push({ x, y: base, z, scale: 1.7, roll: h < 0.22 ? 0.5 + h : 0, yaw: h * 6 });
-      }
-    }
-    deckProps.add(propField(src, 'P_Tank', [...tanks, ...broken]));
-    const lit = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(1.42, 1.42, 5.8, 8),
-      new THREE.MeshBasicMaterial({ color: 0xa47a1c }),
-      tanks.length
-    );
-    const m = new THREE.Matrix4();
-    tanks.forEach((p, i) => lit.setMatrixAt(i, m.makeTranslation(p.x, p.y + 5.4, p.z)));
-    lit.computeBoundingSphere();
-    deckProps.add(lit);
-    const gmat = surface(swatch(64, 64, 11, speckle('#3a3014', ['#2a220d', '#4d401d'], 1)));
-    gmat.map!.repeat.set(40, 40);
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), gmat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = base;
-    deckProps.add(ground);
-
-    ps1ifyStatic(deckProps);
-    this.deckRoot.add(deckProps);
-    this.floatCam.add(propClone(src, 'P_FloatCam'));
-
-    // Batch static geometry per floor root AFTER async props are attached (massive draw-call drop!)
-    batchStatic(this.officeRoot, this);
-    batchStatic(this.safeRoot, this);
-    batchStatic(this.deckRoot, this);
-  }
-
-  private setupInteractables(): void {
-    const at = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
-    const safeZ = CAB.z + CAB.half + 18 - 0.6;
-    this.interactables.push(
-      {
-        id: 'y_herval_memo',
-        label: 'E · READ SMUGGLED MEMO',
-        position: at(-4.0, 0.9, -16.9),
-        size: [0.42, 0.16, 0.42],
-        radius: 1.85,
-        enabled: () => this.floor === 'office' && !this.memoRead,
-        onInteract: () => {
-          this.memoRead = true;
-          const doc = DOCUMENTS['yellow_herval_memo'];
-          if (doc) this.host.openModal(() => this.host.ui.showDocument(doc));
-        },
-      },
-      {
-        id: 'y_donut',
-        label: 'E · DONUT',
-        position: at(-13.75, 0.85, -40.85),
-        size: [0.22, 0.12, 0.22],
-        radius: 1.6,
-        enabled: () => this.floor === 'office' && !this.cues.has('donut'),
-        onInteract: () => this.cue('donut', 'yellow_donut'),
-      },
-      {
-        id: 'y_terminal',
-        label: 'E · READ SCREEN',
-        position: at(-13.0, 1.0, -41.05),
-        size: [0.55, 0.48, 0.5],
-        radius: 1.85,
-        enabled: () => this.floor === 'office' && !this.terminalRead,
-        onInteract: () => this.readTerminal(),
-      },
-      {
-        id: 'y_lift',
-        label: 'E · FLOOR −54',
-        position: at(CAB.x + CAB.half - 0.12, 1.32, CAB.z + 0.25),
-        size: [0.42, 0.72, 0.55],
-        radius: 2.1,
-        enabled: () => !this.ride && this.inCab() && this.floor === 'office' && this.terminalRead,
-        onInteract: () => this.host.act('lift_safe'),
-      },
-      {
-        id: 'y_lift2',
-        label: 'E · FLOOR −110',
-        position: at(CAB.x + CAB.half - 0.12, FLOORS.safe + 1.32, CAB.z + 0.25),
-        size: [0.42, 0.72, 0.55],
-        radius: 2.1,
-        enabled: () => !this.ride && this.inCab() && this.floor === 'safe' && this.gunTaken,
-        onInteract: () => this.host.act('lift_deck'),
-      },
-      {
-        id: 'y_safe',
-        label: 'E · DIAL 31 · 7 · 19',
-        position: at(CAB.x, FLOORS.safe + 0.55, safeZ - 0.3),
-        size: [0.85, 1.1, 0.72],
-        radius: 1.9,
-        enabled: () => this.floor === 'safe' && !this.safeOpened,
-        onInteract: () => this.host.act('safe_open'),
-      },
-      {
-        id: 'y_gun',
-        label: 'E · TAKE STRANGE REVOLVER',
-        position: at(CAB.x - 0.08, FLOORS.safe + 0.6, safeZ - 0.2),
-        size: [0.36, 0.24, 0.36],
-        radius: 1.85,
-        enabled: () => this.floor === 'safe' && this.safeOpen > 0.8 && !this.gunTaken,
-        onInteract: () => this.host.act('gun_taken'),
-      },
-      {
-        id: 'y_safe_note',
-        label: 'E · READ MILAMITZ FIELD NOTEBOOK',
-        position: at(CAB.x + 1.45, FLOORS.safe + 0.62, safeZ - 0.35),
-        size: [0.38, 0.24, 0.38],
-        radius: 1.85,
-        enabled: () => this.floor === 'safe' && !this.safeNoteRead,
-        onInteract: () => {
-          this.safeNoteRead = true;
-          const doc = DOCUMENTS['yellow_milamitz_note'];
-          if (doc) this.host.openModal(() => this.host.ui.showDocument(doc));
-        },
-      }
-    );
-  }
-
-  // --------------------------------------------------------------------------------------------- level contract
-
-  private inCab(): boolean {
-    const p = this.host.player.pos;
-    return Math.abs(p.x - CAB.x) < CAB.half && Math.abs(p.z - CAB.z) < CAB.half + 0.1;
-  }
-
-  private syncFloorVisibility(): void {
-    this.officeRoot.visible = this.floor === 'office' && !this.ride;
-    this.safeRoot.visible = this.floor === 'safe' && !this.ride;
-    this.deckRoot.visible = this.floor === 'deck' && !this.ride;
-    if (this.floor !== 'office' || this.ride) {
-      this.officeLights.forEach((l) => (l.intensity = 0));
-    }
-  }
-
-  public override colliders(): BoxCollider[] {
-    const y = FLOORS[this.floor];
     const k = CAB.half;
-    const list = this._colliders;
-    list.length = 0;
-    const fw = this.walls[this.floor];
-    for (let i = 0; i < fw.length; i++) list.push(fw[i]);
-    list.push(
+    const cab = (y: number): BoxCollider[] => [
       boxCollider(CAB.x - k, CAB.z, 0.12, k * 2, y, y + 3),
       boxCollider(CAB.x + k, CAB.z, 0.12, k * 2, y, y + 3),
-      boxCollider(CAB.x, CAB.z - k, k * 2, 0.12, y, y + 3)
-    );
-    if (this.ride || this.cabOpen < 0.72 || (this.floor === 'office' && this.shutter.position.y < 3.2)) {
-      list.push(boxCollider(CAB.x, CAB.z + k, k * 2, 0.16, y, y + 3));
+      boxCollider(CAB.x, CAB.z - k, k * 2, 0.12, y, y + 3),
+    ];
+    const door = (y: number): BoxCollider => boxCollider(CAB.x, CAB.z + k, k * 2, 0.16, y, y + 3);
+    this.cabWalls = { office: cab(FLOORS.office), safe: cab(FLOORS.safe), deck: cab(FLOORS.deck) };
+    this.cabDoor = { office: door(FLOORS.office), safe: door(FLOORS.safe), deck: door(FLOORS.deck) };
+    this.navSafe = new Nav(ARCH.x0, CAB.z - k, ARCH.x1, ARCH.z1, [...this.set.walls.safe, ...this.cabWalls.safe], FLOORS.safe, 0.42);
+
+    const all = Array.from({ length: 38 }, (_, i) => i + 1);
+    while (this.combo.length < 3) this.combo.push(all.splice((Math.random() * all.length) | 0, 1)[0]);
+    this.lay(this.maze);
+    this.setPhone(this.pickPhone([this.spawnPos]));
+    this.seatCopies(this.staff(0), [this.spawnPos]);
+    this.dockEye();
+    this.auditor.put(POST.x, POST.z, Math.PI);
+    this.setupInteractables();
+    this.setAir();
+    ps1ifyStatic(this.scene);
+    void this.set.furnish().then(() => {
+      if (this.gone) return;
+      ps1ifyStatic(this.scene);
+      if (this.set.gun) this.set.gun.visible = !this.gunBy;
+    });
+  }
+
+  // ----------------------------------------------------------------------------------------------------- small things
+
+  private later(sec: number, fn: () => void): void {
+    this.timers.push(window.setTimeout(() => !this.gone && fn(), sec * 1000));
+  }
+
+  private say(id: string | string[], interrupt = false): void {
+    const key = String(id);
+    if (this.cues.has(key)) return;
+    this.cues.add(key);
+    this.host.voice.line(id, interrupt);
+  }
+
+  private get alive(): boolean {
+    return this.host.alive !== false;
+  }
+
+  private roster(): string[] {
+    const r = this.host.roster?.() ?? [];
+    return r.length ? r : [this.me];
+  }
+
+  /** Everybody standing on this floor. */
+  private people(): Array<{ id: string; pos: THREE.Vector3; run: boolean }> {
+    const out: Array<{ id: string; pos: THREE.Vector3; run: boolean }> = [];
+    const p = this.host.player;
+    if (this.alive && !this.leaving) out.push({ id: this.me, pos: p.pos, run: p.speed > 3.6 });
+    for (const e of this.host.extraPlayers?.() ?? []) {
+      if (Math.abs(e.pos.y - FLOORS[this.floor]) < 4) out.push({ id: e.id, pos: e.pos, run: e.speed > 3.6 });
     }
+    return out;
+  }
+
+  /** How many of them there are, by how many telephones have been answered. */
+  private staff(calls: number): number {
+    const crew = this.roster().length;
+    return Math.min(COPIES, Math.max(1, calls) + (crew >= 3 ? 1 : 0) + (crew >= 5 ? 1 : 0));
+  }
+
+  private inCab(p: THREE.Vector3, pad = 0): boolean {
+    return Math.abs(p.x - CAB.x) < CAB.half + pad && Math.abs(p.z - CAB.z) < CAB.half + 0.05 + pad;
+  }
+
+  private walls(): BoxCollider[] {
+    return this.set.walls[this.floor];
+  }
+
+  // ------------------------------------------------------------------------------------------------------- the office
+
+  private officeWalls: BoxCollider[] | null = null;
+
+  private lay(m: Maze): void {
+    this.maze = m;
+    this.set.lay(m);
+    this.deskAt = m.desks();
+    this.officeWalls ??= [...this.set.walls.office];
+    this.set.walls.office = [...this.officeWalls, ...m.boxes()];
+    this.nav = new Nav(X0, CAB.z - CAB.half, -X0, LOBBY.z, [...this.set.walls.office, ...this.cabWalls.office]);
+  }
+
+  private nearestSteps(from: THREE.Vector3[]): Int16Array {
+    const out = new Int16Array(N * N).fill(999);
+    for (const p of from) {
+      const d = this.maze.steps(cellAt(p.x, p.z));
+      for (let i = 0; i < d.length; i++) if (d[i] >= 0) out[i] = Math.min(out[i], d[i]);
+    }
+    return out;
+  }
+
+  /** The next telephone: a long way round, and the last one a long way from the lift. */
+  private pickPhone(from: THREE.Vector3[]): number {
+    const d = this.nearestSteps(from);
+    const want = [11, 16, 19][Math.min(2, this.calls)];
+    const score = (k: Desk): number => {
+      const row = Math.floor(k.cell / N);
+      return Math.abs(d[k.cell] - want) + (this.calls === 2 ? Math.max(0, 8 - row) * 3 : 0) + (this.calls === 0 ? Math.max(0, 6 - row) : 0) + Math.random() * 3;
+    };
+    return [...this.deskAt].sort((a, b) => score(a) - score(b))[0]?.cell ?? -1;
+  }
+
+  private seat(c: Copy, d: Desk): void {
+    c.put(cellX(d.cell) + d.dx * 0.34, cellZ(d.cell) + d.dz * 0.34, Math.atan2(d.dx, d.dz), 'sit');
+    c.seat = d;
+    c.rest = 8 + Math.random() * 14;
+  }
+
+  /** Put this many of them at desks: near enough to be walked past, too far to be stood next to. */
+  private seatCopies(n: number, from: THREE.Vector3[]): void {
+    const d = this.nearestSteps(from);
+    const free = this.deskAt.filter((k) => k.cell !== this.phone && d[k.cell] >= 5);
+    free.sort((a, b) => Math.abs(d[a.cell] - 8) - Math.abs(d[b.cell] - 8) + (Math.random() - 0.5) * 5);
+    this.copies.forEach((c, i) => {
+      if (i < n && free[i]) this.seat(c, free[i]);
+      else c.put(0, 0, 0, 'off');
+    });
+  }
+
+  private dockEye(): void {
+    this.eye.group.position.copy(DOCK);
+    this.eye.yaw = 0;
+    this.eye.pitch = -0.42;
+  }
+
+  /** The tape is a thing everybody hears, so it changes on everybody at once. */
+  private setHymn(h: Hymn): void {
+    if (h === this.hymn) return;
+    const { horror, audio, voice } = this.host;
+    const was = this.hymn;
+    this.hymn = h;
+    if (h === 'slow') {
+      horror.hymnStop(0.12);
+      horror.hymn({ power: 1.3, slow: 0.5, detune: -420 });
+      this.say('yellow_hymn_warn', true);
+    } else if (h === 'silent') {
+      horror.hymnStop(0.08);
+      this.blinkClock = 1.6 + (this.roster().indexOf(this.me) % 2) * (BLINK_EVERY / 2);
+      this.grace = Math.max(this.grace, 0.8);
+      audio.playOneShot('sfx_switch', { volume: 0.55, rate: 0.6 });
+      horror.holdBreath(4);
+    } else {
+      this.phraseT = 0;
+      this.eyesOff();
+      if (was === 'silent') {
+        audio.playOneShot('sfx_switch', { volume: 0.45, rate: 0.9 });
+        if (!voice.busy) this.say('yellow_hymn_safe');
+      }
+    }
+  }
+
+  private eyesOff(): void {
+    this.blinking = false;
+    this.proximity = 0;
+  }
+
+  // --------------------------------------------------------------------------------------------- things you can touch
+
+  private setupInteractables(): void {
+    const { host: h } = this;
+    const read = (id: keyof typeof DOCUMENTS): void => h.openModal(() => h.ui.showDocument(DOCUMENTS[id]));
+    const on = (f: Floor): boolean => this.floor === f && !this.ride && !this.flying && !this.dialing;
+    const self = this;
+    this.interactables.push(
+      {
+        id: 'y_memo', label: 'E · READ', position: new THREE.Vector3(-5.6, 0.85, 3.4), size: [0.42, 0.16, 0.42], radius: 1.9,
+        enabled: () => on('office'),
+        onInteract: () => read('yellow_herval_memo'),
+      },
+      {
+        id: 'y_donut', label: 'E · DONUT', position: new THREE.Vector3(-5.05, 0.84, 3.5), size: [0.22, 0.14, 0.22], radius: 1.7,
+        enabled: () => on('office') && !this.cues.has('yellow_donut'),
+        onInteract: () => this.say('yellow_donut'),
+      },
+      {
+        id: 'y_phone', label: 'E · ANSWER', position: this.phonePos, size: [0.6, 0.5, 0.6], radius: 2.1,
+        enabled: () => on('office') && this.phone >= 0 && this.ringT > 0 && this.hymn !== 'silent',
+        onInteract: () => h.act(`answer:${this.calls}:${this.me}`),
+      },
+      {
+        id: 'y_eye',
+        get label() {
+          return self.pilot ? 'SOMEBODY IS FLYING IT' : 'E · FLY THE CAMERA';
+        },
+        position: new THREE.Vector3(STATION.x, 1.1, STATION.z - 0.75), size: [2.4, 0.9, 0.5], radius: 2.1,
+        enabled: () => on('office'),
+        onInteract: () => {
+          if (!this.pilot) h.act(`pilot:${this.me}`);
+        },
+      },
+      {
+        id: 'y_wall_phone', label: 'E · LISTEN', position: WALL_PHONE.clone(), size: [0.5, 0.7, 0.4], radius: 2,
+        enabled: () => on('safe') && !this.gunBy && this.stampT <= 0,
+        onInteract: () => {
+          this.stampT = 4.4;
+          this.stamp = this.combo.join('  ·  ');
+          h.audio.playOneShot('sfx_clasp', { volume: 0.4, rate: 1.2 });
+          this.combo.forEach((n, i) => this.number(n, WALL_PHONE, 0.6 + i * 1.25));
+        },
+      },
+      {
+        id: 'y_notebook', label: 'E · READ', position: new THREE.Vector3(CRATE.x, CRATE.y + 0.86, CRATE.z), size: [0.4, 0.2, 0.4], radius: 1.9,
+        enabled: () => on('safe'),
+        onInteract: () => read('yellow_milamitz_note'),
+      },
+      {
+        id: 'y_dial', label: 'E · DIAL', position: new THREE.Vector3(SAFE.x, SAFE.y + 0.65, SAFE.z - 0.3), size: [0.85, 1.2, 0.6], radius: 2,
+        enabled: () => on('safe') && this.dialed < 3,
+        onInteract: () => this.startDial(),
+      },
+      {
+        id: 'y_gun', label: 'E · TAKE IT', position: new THREE.Vector3(SAFE.x - 0.08, SAFE.y + 0.6, SAFE.z - 0.25), size: [0.5, 0.4, 0.5], radius: 2,
+        enabled: () => on('safe') && this.safeOpen > 0.8 && !this.gunBy,
+        onInteract: () => h.act(`gun:${this.me}`),
+      }
+    );
+  }
+
+  private number(n: number, at: THREE.Vector3, delay: number): void {
+    void this.voices.say(`n${String(n).padStart(2, '0')}`, at, { volume: 1.5, ref: 1.7, muffle: 2400, delay });
+  }
+
+  private startDial(): void {
+    this.dialing = true;
+    this.locked = true;
+    this.dial = 1;
+    this.host.press('KeyE');
+    this.host.player.pos.set(SAFE.x, SAFE.y, SAFE.z - 1.35);
+    this.host.player.yaw = Math.PI;
+    this.host.player.pitch = -0.2;
+    this.eyeHeight = 0.98;
+    this.say('yellow_dial');
+  }
+
+  private stopDial(): void {
+    this.dialing = false;
+    this.eyeHeight = 1.56;
+    this.locked = this.flying;
+    this.stamp = null;
+  }
+
+  private updateDial(dt: number): void {
+    const h = this.host;
+    const a = h.axis();
+    const was = Math.round(this.dial);
+    this.dial += a.x * dt * 11;
+    if (this.dial < 0.5) this.dial += 38;
+    if (this.dial >= 38.5) this.dial -= 38;
+    const n = Math.max(1, Math.min(38, Math.round(this.dial)));
+    if (n !== was) h.audio.playOneShot('sfx_dipswitch', { volume: 0.2, rate: 1.4 });
+    this.set.dialFace.rotation.z = (this.dial / 38) * Math.PI * 2;
+    const done = this.combo.map((c, i) => (i < this.dialed ? String(c) : '––')).join('  ');
+    this.stamp = `◄ ${String(n).padStart(2, '0')} ►     ${done}`;
+    if (h.press('KeyE')) h.act(`dial:${this.dialed}:${n}`);
+    if (a.y < -0.5 || !this.alive || this.dialed >= 3) this.stopDial();
+  }
+
+  // -------------------------------------------------------------------------------------------------- flying the camera
+
+  private startFlying(): void {
+    const p = this.host.player;
+    this.flying = true;
+    this.locked = true;
+    this.before = { yaw: p.yaw, pitch: p.pitch };
+    p.yaw = this.eye.yaw;
+    p.pitch = this.eye.pitch;
+    this.host.rig.setEquipped(false);
+    this.host.press('KeyE');
+    this.host.glitch(0.6);
+    this.host.audio.playOneShot('sfx_static_burst', { volume: 0.2, maxDuration: 0.3 });
+    this.say('yellow_eye_fly', true);
+  }
+
+  private stopFlying(): void {
+    if (!this.flying) return;
+    const p = this.host.player;
+    this.flying = false;
+    this.locked = this.dialing;
+    p.yaw = this.before.yaw;
+    p.pitch = this.before.pitch;
+    this.eye.setModelHidden(false);
+    if (this.alive) this.host.rig.setEquipped(true);
+    this.host.glitch(0.5);
+    this.stamp = null;
+  }
+
+  private updateFlying(dt: number): void {
+    const h = this.host;
+    const p = h.player;
+    const a = h.axis();
+    const g = this.eye.group.position;
+    p.pitch = THREE.MathUtils.clamp(p.pitch, -1.4, 0.15);
+    const s = Math.sin(p.yaw);
+    const c = Math.cos(p.yaw);
+    const v = 5.6 * dt;
+    g.x = THREE.MathUtils.clamp(g.x + (-s * a.y + c * a.x) * v, X0 + 0.5, -X0 - 0.5);
+    const free = Math.abs(g.x) < LOBBY.x - 0.5;
+    g.z = THREE.MathUtils.clamp(g.z + (-c * a.y - s * a.x) * v, Z0 + 0.6, free ? LOBBY.z - 0.5 : -0.5);
+    g.y = 3.3;
+    this.eye.yaw = p.yaw;
+    this.eye.pitch = p.pitch;
+    this.eye.setModelHidden(true);
+    h.camera.position.copy(g);
+    h.camera.rotation.set(p.pitch, p.yaw, 0, 'YXZ');
+    h.camera.updateMatrixWorld();
+    const held = this.copies.filter((k) => k.mode !== 'off' && this.eye.sees(k.x, 1.2, k.z, this.walls())).length;
+    // Nobody is minding the chair
+    const behind = this.hymn === 'silent' && this.copies.some((k) => k.mode === 'hunt' && Math.hypot(k.x - p.pos.x, k.z - p.pos.z) < 8);
+    this.stamp = behind ? 'SOMEBODY IS BEHIND YOUR CHAIR' : held ? `FEED 01 · HOLDING ${held}` : 'FEED 01';
+    if (h.press('KeyE')) h.act(`unpilot:${this.me}`);
+  }
+
+  // ---------------------------------------------------------------------------------------------------- the level contract
+
+  public override colliders(): BoxCollider[] {
+    const list = this.boxes;
+    list.length = 0;
+    for (const b of this.walls()) list.push(b);
+    for (const b of this.cabWalls[this.floor]) list.push(b);
+    if (this.ride || this.cabOpen < 0.72 || (this.floor === 'office' && !this.liftOpen)) list.push(this.cabDoor[this.floor]);
     return list;
+  }
+
+  private get liftOpen(): boolean {
+    return this.calls >= 3 && this.dark <= 0;
+  }
+
+  /** Is there a plate here? A little kinder than the picture. */
+  private plate(x: number, z: number): boolean {
+    if (z < DOOR_Z + 0.25 || z > PLAT.z0 - 0.2) return true;
+    const r = Math.floor((z - DOOR_Z) / ROW);
+    const gone = GONE[r];
+    if (!gone) return true;
+    const e = 0.16;
+    const at = (px: number, pz: number): boolean => {
+      const g = GONE[Math.floor((pz - DOOR_Z) / ROW)];
+      return !g || ![0, 1, 2].some((l) => g.includes(l) && Math.abs(px - laneX(l)) < LANE / 2);
+    };
+    return at(x, z) || at(x - e, z) || at(x + e, z) || at(x, z - e) || at(x, z + e);
   }
 
   public override floorAt(x: number, z: number): number {
     const y = FLOORS[this.floor];
-    if (this.floor !== 'deck') return y;
-    if (Math.abs(x - CAB.x) < CAB.half + 0.3 && z < CAB.z + CAB.half + 0.4) return y;
-    return this.holds(x, z) ? y : y - 60;
+    if (this.floor !== 'deck' || Math.abs(x - B_X) < 1) return y;
+    return this.plate(x, z) ? y : y - 60;
   }
 
-  /** Is there still walkway here? Corner plates are now real falling segments in `this.segments`! */
-  private holds(x: number, z: number): boolean {
-    for (const s of this.segments) {
-      const hx = s.along === 'x' ? s.halfLen + 0.16 : WALK_W / 2;
-      const hz = s.along === 'z' ? s.halfLen + 0.16 : WALK_W / 2;
-      if (Math.abs(x - s.x) > hx || Math.abs(z - s.z) > hz) continue;
-      if (s.fall <= 0.25) return true;
-    }
-    return false;
-  }
-
-  public override constrain(prev: THREE.Vector3, pos: THREE.Vector3): void {
+  public override constrain(_prev: THREE.Vector3, pos: THREE.Vector3): void {
     if (this.floor !== 'deck' || this.falling) return;
-    const M = 0.26;
-    const solid = (x: number, z: number): boolean => {
-      if (Math.abs(x - CAB.x) < CAB.half - 0.2 && z < CAB.z + CAB.half + 0.6 && z > CAB.z - CAB.half) return true;
-      for (const s of this.segments) {
-        const hx = s.along === 'x' ? s.halfLen + 0.12 : WALK_W / 2 - M;
-        const hz = s.along === 'z' ? s.halfLen + 0.12 : WALK_W / 2 - M;
-        if (Math.abs(x - s.x) <= hx && Math.abs(z - s.z) <= hz) return true;
-      }
-      return [PATH[1], PATH[2]].some(([cx, cz]) => Math.abs(x - cx) <= WALK_W / 2 && Math.abs(z - cz) <= WALK_W / 2);
-    };
-    if (solid(pos.x, pos.z)) return;
-    if (solid(pos.x, prev.z)) pos.z = prev.z;
-    else if (solid(prev.x, pos.z)) pos.x = prev.x;
-    else {
-      pos.x = prev.x;
-      pos.z = prev.z;
+    const m = 0.3;
+    if (pos.z < PLAT.z0 - 0.05 && !(pos.x > PLAT.x1)) {
+      const w = pos.z < DOOR_Z ? CAB.half - 0.35 : LANE * 1.5 - m;
+      pos.x = THREE.MathUtils.clamp(pos.x, A_X - w, A_X + w);
+      return;
     }
+    const inSide = Math.abs(pos.z - SIDE.z) < SIDE.w / 2;
+    if (pos.x > PLAT.x1 - m && inSide) {
+      pos.x = Math.min(pos.x, SIDE.x1 - m);
+      if (pos.x > PLAT.x1 + 0.05) pos.z = THREE.MathUtils.clamp(pos.z, SIDE.z - SIDE.w / 2 + m, SIDE.z + SIDE.w / 2 - m);
+      return;
+    }
+    pos.x = THREE.MathUtils.clamp(pos.x, PLAT.x0 + m, PLAT.x1 - m);
+    const home = Math.abs(pos.x - A_X) < LANE * 1.5 - m;
+    pos.z = THREE.MathUtils.clamp(pos.z, home ? PLAT.z0 - 1 : PLAT.z0 + m, PLAT.z1 - m);
   }
 
   public override stand(x: number, z: number): number | null {
     const y = FLOORS[this.floor];
-    if (this.floor === 'deck') return this.holds(x, z) ? y : null;
-    if (this.floor === 'safe') return Math.abs(x - CAB.x) < 2.2 && z < CAB.z + CAB.half + 17 && z > CAB.z + CAB.half + 1 ? y : null;
-    if (Math.abs(x) > 19.6 || z > 6.8 || z < -33) return null;
-    const hit = this.walls.office.some((b) => x > b.minX - 0.3 && x < b.maxX + 0.3 && z > b.minZ - 0.3 && z < b.maxZ + 0.3);
-    return hit ? null : y;
+    if (this.floor === 'office') return this.nav.isFree(x, z) ? y : null;
+    if (this.floor === 'safe') return this.navSafe.isFree(x, z) ? y : null;
+    if (z > PLAT.z0 && z < PLAT.z1 && x > PLAT.x0 && x < PLAT.x1) return y;
+    return Math.abs(x - A_X) < 1.2 && z > DOOR_Z && z < PLAT.z0 && this.plate(x, z) ? y : null;
   }
 
-  private facing(cam: THREE.PerspectiveCamera, at: THREE.Vector3): number {
-    cam.getWorldPosition(this._vA);
-    cam.getWorldDirection(this._vB);
-    return this._vA.subVectors(at, this._vA).normalize().dot(this._vB);
+  private aim(cam: THREE.PerspectiveCamera, x: number, y: number, z: number): number {
+    cam.getWorldPosition(this.v);
+    cam.getWorldDirection(this.v2);
+    return new THREE.Vector3(x, y, z).sub(this.v).normalize().dot(this.v2);
   }
 
   public override photo(cam: THREE.PerspectiveCamera): string | null {
-    if (this.floor === 'office') {
-      if (this.mimic.active && this.facing(cam, this.mimic.group.position) > 0.84) return 'photo_mimic';
-      return null;
-    }
-    if (this.floor === 'safe') {
-      if (this.auditor.active && this.facing(cam, this.auditor.group.position) > 0.84) return 'photo_auditor';
-      return null;
-    }
-    if (this.copySelf.group.visible && this.facing(cam, this.copySelf.group.position) > 0.82) {
-      return this.copyShot ? 'photo_self_armed' : 'photo_self';
-    }
-    return this.facing(cam, this.floatCam.position) > 0.88 ? 'yellow_cam' : null;
+    const y = FLOORS[this.floor];
+    if (this.floor === 'deck' && this.stage === 'glass' && this.stageT > 2 && this.aim(cam, GLASS.x, y + 2.4, GLASS.z + 4) > 0.8) return 'photo_self';
+    if (this.floor === 'safe' && this.aim(cam, this.auditor.x, y + 1.5, this.auditor.z) > 0.86 && this.clear(cam, this.auditor.x, this.auditor.z)) return 'photo_auditor';
+    if (this.copies.some((c) => c.mode !== 'off' && this.aim(cam, c.x, y + 1.3, c.z) > 0.86 && this.clear(cam, c.x, c.z))) return 'photo_mimic';
+    const e = this.eye.group.position;
+    return this.floor !== 'safe' && !this.eye.dead && this.aim(cam, e.x, e.y, e.z) > 0.9 ? 'yellow_cam' : null;
   }
 
-  /** The Strange Revolver is for the thing in the vault: one round puts the Auditor reeling. Behind the glass it reminds the copies who they were. */
+  private clear(cam: THREE.Camera, x: number, z: number): boolean {
+    cam.getWorldPosition(this.v);
+    return hasLineOfSight(this.v.x, this.v.z, x, z, FLOORS[this.floor] + 1.3, this.walls(), 0);
+  }
+
   public override fire(cam: THREE.PerspectiveCamera): boolean {
-    if (this.floor === 'safe' && this.auditor.active) {
-      cam.getWorldPosition(this._vA);
-      cam.getWorldDirection(this._vB);
-      const mp = this.auditor.group.position;
-      const d = Math.hypot(mp.x - this._vA.x, mp.z - this._vA.z);
-      const aim = this.facing(cam, new THREE.Vector3(mp.x, mp.y + 1.35, mp.z));
-      cam.getWorldPosition(this._vA); // facing() used it as scratch
-      const clearLOS = hasLineOfSight(this._vA.x, this._vA.z, mp.x, mp.z, mp.y + 1.3, this.walls.safe, 0.04);
-      if (d < 24 && aim > 0.9 && clearLOS) {
-        this.host.act('auditor_shot');
-        return true;
+    if (this.ride) return false;
+    const y = FLOORS[this.floor];
+    let hit = '-';
+    let best = 0;
+    const test = (id: string, x: number, h: number, z: number, size: number): void => {
+      const a = Math.acos(Math.min(1, this.aim(cam, x, h, z)));
+      // How far off the middle of it, as a share of how big it looks
+      const off = 1 - a / (0.025 + Math.atan(size / Math.max(0.5, this.v.distanceTo(new THREE.Vector3(x, h, z)))));
+      if (off > best && (id === 'e' || this.clear(cam, x, z))) {
+        best = off;
+        hit = id;
       }
-      return false;
-    }
-    if (
-      this.floor === 'deck' &&
-      this.deckPhase === 'reveal' &&
-      !this.copyShot &&
-      !this.exitReady &&
-      this.revealT > 2.3 &&
-      this.copySelf.group.visible
-    ) {
-      const cp = cam.getWorldPosition(new THREE.Vector3());
-      const wx = PATH[3][0];
-      const aim = this.facing(cam, new THREE.Vector3(wx, FLOORS.deck + 1.85, Z_GLASS));
-      if (cp.z < Z_GLASS + 0.25 && Math.abs(cp.z - Z_GLASS) < 32 && Math.abs(cp.x - wx) < 14 && aim > 0.78) {
-        this.host.act('copy_shot');
-        return true;
-      }
-    }
-    return false;
+    };
+    this.copies.forEach((c, i) => c.mode !== 'off' && test(`c${i}`, c.x, y + 1.15, c.z, 0.75));
+    if (this.floor === 'safe') test('a', this.auditor.x, y + 1.4, this.auditor.z, 1);
+    const e = this.eye.group.position;
+    if (this.floor === 'deck' && this.stage === 'glass') test('e', e.x, e.y, e.z, 0.8);
+    this.host.act(`shot:${this.me}:${this.host.rig.strange ? 1 : 0}:${hit}`);
+    return hit !== '-';
   }
 
   public override enter(): void {
-    this.host.voice.line('yellow_intro');
+    this.voices.preload(this.combo.map((n) => `n${String(n).padStart(2, '0')}`));
+    if (this.floor === 'office') this.say('yellow_intro');
   }
 
-  private cue(key: string, line: string, interrupt = false): void {
-    if (this.cues.has(key)) return;
-    this.cues.add(key);
-    this.host.voice.line(line, interrupt);
-  }
-
-  private readTerminal(): void {
-    this.host.openModal(() =>
-      this.host.ui.showTerminal(
-        'FAITHFUL OS',
-        [
-          {
-            name: 'TO WHOEVER SITS HERE',
-            body:
-              'Gone to lunch.\n\nFIFTY-FOUR.   31 R · 7 L · 19 R\n\nIt does not kill them. But they stop, and for a moment I think they know who they were before the Tears.\n\n                          S. MILAMITZ',
-          },
-          {
-            name: 'HYMNAL',
-            body:
-              'PLAYING ON ALL FLOORS\n\nDo not stop playback.\nWhen the tape dies, what wears your harness moves along the aisles — only when nobody is looking.\nTurn around. Hold it still until the singing comes back.\n\nOPERATORS ON DUTY ....... 0',
-          },
-          {
-            name: 'ATTENDANCE',
-            body: 'PRESENT ................. 0\nABSENT .................. 0\nSTILL HERE ............ 614\nSTAR EYE EDEN ..... SEALED',
-          },
-        ],
-        () => this.host.act('terminal_read')
-      )
-    );
-  }
+  // ----------------------------------------------------------------------------------------------- things that happen once
 
   public override apply(action: string): void {
+    const [what, a, b, c] = action.split(':');
     const h = this.host;
-    if (action === 'terminal_read' && !this.terminalRead) {
-      this.terminalRead = true;
-      this.faceTimer = 0;
-      this.hymn = 'off';
-      this.hymnTimer = 15;
-      this.mimic.setActive(false);
-      h.horror.holdBreath(4);
-    } else if (action === 'lift_safe' || action === 'lift_deck') {
-      const to: Floor = action === 'lift_safe' ? 'safe' : 'deck';
-      if (this.ride || this.floor === to) return;
-      this.clearTimers();
-      this.hymn = 'off';
-      this.mimic.setActive(false);
-      this.auditor.setActive(false);
-      this.ride = { to, t: 0, dur: to === 'safe' ? 14 : 9 };
-      this.syncFloorVisibility();
-      if (!this.inCab()) h.player.pos.set(CAB.x, FLOORS[this.floor], CAB.z);
-      h.audio.playElevatorCue('ding');
-    } else if (action === 'safe_open' && !this.safeOpened) {
-      this.safeOpened = true;
-      void h.audio.playOneShot('sfx_clasp', { volume: 0.5, rate: 0.8 });
-      this.schedule(500, () => void h.audio.playOneShot('sfx_creak', { volume: 0.6, rate: 0.7, maxDuration: 1.6 }));
-    } else if (action === 'gun_taken' && !this.gunTaken) {
-      this.gunTaken = true;
-      if (this.gunMesh) this.gunMesh.visible = false;
-      // The revolver is bait: lifting it out of the safe wakes the thing at the vault door.
-      this.auditor.setActive(true);
-      this.auditor.place(new THREE.Vector3(CAB.x, FLOORS.safe, CAB.z + CAB.half + 2.1), 0);
-      h.rig.setStrangeGun(true, 6);
-      h.rig.setPistolDrawn(true);
-      void h.audio.playOneShot('sfx_clasp', { volume: 0.55 });
-      void h.audio.playOneShot('sfx_slam', {
-        volume: 0.85,
-        rate: 0.55,
-        position: new THREE.Vector3(CAB.x, FLOORS.safe, CAB.z + CAB.half + 1.6),
-        refDistance: 8,
-        maxDistance: 50,
-      });
-      h.horror.vacuumDrop(0.8);
-      h.shake(0.03);
-      this.cue('gun', 'yellow_safe', true);
-      // Delay yellow_vault_lock to 6.4s (or until stepping out of safe end) so yellow_safe never gets chopped off!
-      this.vaultLockPending = true;
-      this.vaultLockDelay = 6.4;
-    } else if (action === 'hymn_slow') {
-      if (this.floor === 'office' && !this.ride && this.hymn === 'sing') this.windDown();
-    } else if (action === 'auditor_shot') {
-      if (this.floor === 'safe' && this.auditor.active) {
-        this.auditor.stagger(3.4);
-        h.horror.auditorScrape(this.auditor.group.position, true);
-        h.flash(0.42);
-        h.shake(0.03);
-      }
-    } else if (action === 'copy_shot') {
-      if (this.floor === 'deck' && this.deckPhase === 'reveal' && !this.copyShot && !this.exitReady) {
-        const wx = PATH[3][0];
-        this.copyShot = true;
-        this.copyShotT = this.revealT;
-        this.copyGun.visible = true;
-        if (this.copyCrackMesh) {
-          this.copyCrackMesh.visible = true;
-          (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.92;
+    const at = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
+    switch (what) {
+      case 'answer': {
+        if (Number(a) !== this.calls || this.phone < 0) return;
+        const from = this.phonePos.clone();
+        const n = this.calls;
+        this.calls++;
+        this.phone = -1;
+        h.audio.playOneShot('sfx_clasp', { volume: 0.5, rate: 1.3, position: from, refDistance: 3 });
+        this.number(this.combo[n], from, 0.8);
+        const close = h.player.pos.distanceTo(from) < 6;
+        if (close) {
+          this.later(0.9, () => {
+            this.stamp = String(this.combo[n]);
+            this.stampT = 5;
+          });
         }
-        h.horror.glassStress(this._vA.set(wx, FLOORS.deck + 2.2, Z_GLASS), 0.95);
-        h.flash(0.36);
-        h.shake(0.038);
-        h.glitch(0.44);
-        void h.audio.playOneShot('sfx_creak', {
-          volume: 0.5,
-          rate: 0.66,
-          maxDuration: 0.9,
-          position: new THREE.Vector3(wx, FLOORS.deck + 1.3, Z_GLASS + 5),
-          refDistance: 8,
-          maxDistance: 60,
+        this.later(2.5, () => h.voice.line(`yellow_call_${n + 1}`, true));
+        this.later(3.1, () => {
+          this.dark = 3.2;
+          h.horror.vacuumDrop(0.7);
+          h.audio.playOneShot('sfx_slam', { volume: 0.4, rate: 0.45 });
         });
+        this.later(4.1, () => {
+          h.blackout(0.7);
+          h.audio.playOneShot('sfx_creak', { volume: 0.5, rate: 0.5, maxDuration: 1.6 });
+          if (h.leads) this.shift();
+        });
+        break;
+      }
+      case 'shift': {
+        const s = JSON.parse(action.slice(6)) as { n: number; w: string; p: number; c: CopyState[]; t: number };
+        this.calls = s.n;
+        this.lay(Maze.decode(s.w));
+        this.setPhone(s.p);
+        this.tape = s.t;
+        this.setHymn('sing');
+        this.copies.forEach((k, i) => {
+          k.put(0, 0, 0, 'off');
+          if (s.c[i]) k.state = s.c[i];
+          k.seat = this.deskAt.find((d) => d.cell === cellAt(k.x, k.z)) ?? null;
+          k.rest = 6 + i * 4;
+        });
+        // Whoever is not where the host thought they were
+        if (this.alive && !this.nav.isFree(h.player.pos.x, h.player.pos.z) && !this.inCab(h.player.pos)) {
+          const i = cellAt(h.player.pos.x, Math.min(h.player.pos.z, -0.1));
+          if (h.player.pos.z < 0) h.player.pos.set(cellX(i), 0, cellZ(i));
+        }
+        h.shake(0.05);
+        if (s.n >= 3) {
+          this.later(2.4, () => {
+            h.audio.playElevatorCue('ding');
+            this.say('yellow_lift_open', true);
+          });
+        }
+        break;
+      }
+      case 'pilot':
+        if (this.pilot && this.pilot !== a) return;
+        this.pilot = a;
+        if (a === this.me && !this.flying) this.startFlying();
+        break;
+      case 'unpilot':
+        if (this.pilot !== a) return;
+        this.pilot = '';
+        if (a === this.me) this.stopFlying();
+        break;
+      case 'ride': {
+        const to = a as Floor;
+        if (this.ride || this.floor === to) return;
+        this.stopDial();
+        this.stopFlying();
+        this.pilot = '';
+        this.setHymn('sing');
+        h.horror.hymnStop(0.4);
+        this.boardT = -1;
+        this.copies.forEach((k) => k.put(0, 0, 0, 'off'));
+        this.ride = { to, t: 0, dur: to === 'safe' ? 14 : 9 };
+        const p = h.player.pos;
+        if (!this.inCab(p)) {
+          if (this.alive) {
+            h.blackout(0.5);
+            h.horror.breath(0.3, 1);
+          }
+          p.set(CAB.x + (Math.random() - 0.5) * 1.6, FLOORS[this.floor], CAB.z + (Math.random() - 0.5) * 1.6);
+        }
+        this.setAir();
+        h.audio.playElevatorCue('ding');
+        break;
+      }
+      case 'dial': {
+        const k = Number(a);
+        if (k !== this.dialed || this.floor !== 'safe') return;
+        const pos = SAFE.clone().setY(SAFE.y + 0.7);
+        if (Number(b) === this.combo[k]) {
+          this.dialed++;
+          h.audio.playOneShot('sfx_clasp', { volume: 0.7, rate: 0.7 + k * 0.1, position: pos, refDistance: 4 });
+          if (this.dialed === 3) {
+            this.later(0.5, () => h.audio.playOneShot('sfx_creak', { volume: 0.7, rate: 0.7, maxDuration: 1.6, position: pos, refDistance: 5 }));
+          }
+        } else {
+          this.alarm = 5;
+          h.audio.playOneShot('sfx_slam', { volume: 0.8, rate: 1.3, position: pos, refDistance: 9 });
+          h.shake(0.03);
+          this.say('yellow_f54_wrong', true);
+        }
+        break;
+      }
+      case 'gun': {
+        const first = !this.gunBy;
+        this.gunBy = a;
+        this.dialed = 3;
+        if (this.set.gun) this.set.gun.visible = false;
+        if (a === this.me) {
+          h.rig.setStrangeGun(true, 6);
+          h.rig.setPistolDrawn(true);
+        }
+        if (!first) return;
+        h.audio.playOneShot('sfx_clasp', { volume: 0.6 });
+        h.horror.vacuumDrop(0.8);
+        h.shake(0.035);
+        this.dark = 1.6;
+        this.blinkClock = 2;
+        if (h.leads) this.ambush();
+        h.voice.line('yellow_safe', true);
+        this.later(5.5, () => this.floor === 'safe' && this.say('yellow_both', true));
+        break;
+      }
+      case 'shot':
+        this.shot(a, b === '1', c);
+        break;
+      case 'got': {
+        // It has what it came for. It goes and sits at your desk.
+        const k = this.copies[Number(a)];
+        if (!k || !h.leads) return;
+        if (this.floor === 'office') {
+          const d = this.nearestSteps(this.people().map((p) => p.pos));
+          const far = [...this.deskAt].sort((x, y) => d[y.cell] - d[x.cell])[0];
+          if (far) this.seat(k, far);
+        } else if (this.floor === 'safe') {
+          k.mode = 'down';
+          k.rest = 7;
+        }
+        break;
+      }
+      case 'race':
+        this.owners = a ? a.split(',') : [];
+        this.stage = 'race';
+        this.stageT = 0;
+        this.arrived = 0;
+        this.blinkClock = 2;
+        this.owners.forEach((id, i) => {
+          const k = this.copies[i];
+          if (!k) return;
+          k.put(B_X + (i % 2 ? 0.35 : -0.35), DOOR_Z + 6 - i * 1.6, 0, 'stand');
+          k.owner = id;
+          k.rest = 1.6;
+        });
+        h.audio.playOneShot('sfx_creak', { volume: 0.6, rate: 0.6, position: at(B_X, FLOORS.deck, DOOR_Z + 6), refDistance: 8, maxDuration: 1.4 });
+        this.later(0.8, () => this.say('yellow_race', true));
+        break;
+      case 'swap':
+        h.horror.stinger(0.9, 1.6);
+        if (a === this.me && this.alive && !this.over) this.caught('swap');
+        break;
+      case 'glass':
+        this.stage = 'glass';
+        this.stageT = 0;
+        this.resetGlass();
+        this.copies.forEach((k) => k.put(0, 0, 0, 'off'));
+        if (h.player.pos.z < PLAT.z0 || h.player.pos.z > PLAT.z1) this.toPlatform();
+        h.horror.eyeLockOn(this.eye.group.position, 1.2);
+        break;
+    }
+  }
+
+  private setPhone(cell: number): void {
+    this.phone = cell;
+    this.ringT = -2.6;
+    const d = this.deskAt.find((k) => k.cell === cell);
+    if (!d) return;
+    this.phonePos.set(cellX(cell) + d.dx * 0.98 + Math.cos(d.yaw) * 0.48, 0.85, cellZ(cell) + d.dz * 0.98 - Math.sin(d.yaw) * 0.48);
+  }
+
+  /** Host: the lights are off, and nobody will ever be sure it was like this before. */
+  private shift(): void {
+    const ppl = this.people().map((p) => p.pos);
+    if (!ppl.length) ppl.push(this.spawnPos);
+    const keep = new Set<number>();
+    for (const p of ppl) {
+      if (p.z > 1.5) continue;
+      const i = cellAt(p.x, p.z);
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const c = (i % N) + dx;
+          const r = Math.floor(i / N) + dz;
+          if (c >= 0 && c < N && r >= 0 && r < N) keep.add(r * N + c);
+        }
       }
     }
+    this.maze = Maze.make(this.maze, keep);
+    this.deskAt = this.maze.desks();
+    const phone = this.calls < 3 ? this.pickPhone(ppl) : -1;
+    this.phone = phone;
+    this.seatCopies(this.staff(this.calls), ppl);
+    const c = this.copies.filter((k) => k.mode !== 'off').map((k) => k.state);
+    // The first time, they are shown what happens when it stops while they are still thinking about the number
+    const t = this.calls === 1 ? 12 : TAPE[this.calls];
+    this.host.act(`shift:${JSON.stringify({ n: this.calls, w: this.maze.encode(), p: phone, c, t })}`);
+  }
+
+  private shot(who: string, strange: boolean, hit: string): void {
+    const h = this.host;
+    if (this.floor === 'office' && this.hymn === 'sing' && h.leads) this.tape = Math.min(this.tape, SLOW);
+    if (hit[0] === 'c') {
+      const k = this.copies[Number(hit.slice(1))];
+      if (!k || k.mode === 'off') return;
+      h.horror.glassStress(new THREE.Vector3(k.x, FLOORS[this.floor] + 1.2, k.z), 0.4);
+      // One of ours only makes it flinch. The other one makes it remember, and it has to sit down.
+      if (h.leads) {
+        if (strange) {
+          k.mode = 'down';
+          k.rest = 9;
+        } else k.rest = 1.8;
+      }
+      if (strange && who === this.me) this.say('yellow_shot_copy');
+    } else if (hit === 'a') {
+      this.auditor.reel = strange ? 4 : 1.2;
+      h.horror.auditorScrape(this.auditor.group.position, true);
+    } else if (hit === 'e' && this.stage === 'glass' && !this.eye.dead) {
+      if (!strange && this.stageT < 13) {
+        h.horror.brassRicochet(this.eye.group.position, 1);
+        return;
+      }
+      this.breakOut();
+    } else if (this.floor === 'safe') this.alarm = Math.max(this.alarm, 2.5);
+  }
+
+  /** The camera goes out. Everything it was looking at can move again. */
+  private breakOut(): void {
+    const h = this.host;
+    const y = FLOORS.deck;
+    const g = new THREE.Vector3(GLASS.x, y + 2.4, GLASS.z);
+    this.eye.shoot();
+    this.stage = 'out';
+    this.stageT = 0;
+    this.pinned = false;
+    this.grace = Math.max(this.grace, 1.6);
+    h.horror.eyeShatter(this.eye.group.position, 1.3);
+    h.flash(0.7);
+    h.glitch(0.8);
+    this.set.crack(0.9);
+    h.horror.glassStress(g, 1.2);
+    this.exitRift.group.visible = true;
+    this.blinkClock = 1;
+    this.set.lead(1);
+    this.later(1.1, () => {
+      if (this.stage !== 'out') return;
+      this.set.shatter();
+      h.horror.eyeShatter(g, 1.5);
+      h.audio.playOneShot('sfx_slam', { volume: 1, rate: 0.5, position: g, refDistance: 14 });
+      h.shake(0.08);
+      h.horror.stinger(1.2, 2);
+      this.say('yellow_shot', true);
+      if (!h.leads) return;
+      const n = Math.min(COPIES, 2 + this.people().length);
+      for (let i = 0; i < n; i++) {
+        this.copies[i].put(GLASS.x + (i - (n - 1) / 2) * 1.7, GLASS.z + 0.8 + (i % 2), Math.PI, 'stand');
+        this.copies[i].rest = 0.35 + i * 0.22;
+      }
+    });
+  }
+
+  private resetGlass(): void {
+    this.eye.dead = false;
+    this.eye.group.rotation.z = 0;
+    this.exitRift.group.visible = false;
+    this.set.glassReset();
+    const alive = this.roster().length;
+    this.set.attendance(alive, Math.max(0, (this.host.playerCount ?? alive) - alive), 614);
+  }
+
+  // -------------------------------------------------------------------------------------------------- being caught, and after
+
+  private caught(by: 'copy' | 'auditor' | 'swap' | 'fall' | 'late', i = -1): void {
+    if (this.over || !this.alive) return;
+    const h = this.host;
+    this.over = true;
+    if (i >= 0) h.act(`got:${i}`);
+    h.horror.stinger(1.15, 1.6);
+    h.glitch(0.9);
+    h.shake(0.06);
+    this.stopDial();
+    if (this.flying) {
+      this.stopFlying();
+      h.act(`unpilot:${this.me}`);
+    }
+    // The first times it only takes a few minutes of you
+    const spare = !h.online && ++this.catches % 3 !== 0;
+    if (!spare) {
+      h.taken();
+      return;
+    }
+    h.blackout(1.1);
+    h.flash(0.2);
+    this.restart(true);
+    const line = { copy: 'yellow_mimic_caught', auditor: 'yellow_vault_caught', swap: 'yellow_retry', fall: 'yellow_caught', late: 'yellow_retry' }[by];
+    h.voice.line(line, true);
+  }
+
+  /** Put this floor back to where it can be tried again. `spared` leaves a solo player somewhere else on it. */
+  private restart(spared = false): void {
+    const h = this.host;
+    const p = h.player;
+    this.over = false;
+    this.leaving = false;
+    this.falling = false;
+    this.pinned = false;
+    this.grace = 3.5;
+    this.proximity = 0;
+    this.boardT = -1;
+    this.alarm = 0;
+    this.stopDial();
+    this.stopFlying();
+    this.pilot = '';
+    p.pitch = 0;
+    if (this.floor === 'office') {
+      const last = cellAt(p.pos.x, Math.min(p.pos.z, -0.1));
+      const d = this.maze.steps(last);
+      const seats = spared ? this.deskAt.filter((k) => k.cell !== this.phone && d[k.cell] > 4 && d[k.cell] < 14) : [];
+      const seat = seats[(Math.random() * seats.length) | 0];
+      if (seat) {
+        p.pos.set(cellX(seat.cell), 0, cellZ(seat.cell));
+        p.yaw = seat.yaw;
+      } else {
+        p.pos.copy(this.spawnPos);
+        p.yaw = 0;
+      }
+      this.dockEye();
+      if (h.leads) {
+        this.setHymn('sing');
+        this.tape = Math.max(18, TAPE[Math.min(3, this.calls)]);
+        this.seatCopies(this.staff(this.calls), [p.pos]);
+      }
+    } else if (this.floor === 'safe') {
+      const armed = this.gunBy !== '';
+      p.pos.set(CAB.x + (Math.random() - 0.5), FLOORS.safe, armed ? ARCH.z1 - 2.2 : ARCH.z0 + 1.4);
+      p.yaw = armed ? 0 : Math.PI;
+      if (this.gunBy === this.me) this.arm();
+      if (h.leads) {
+        if (armed) this.ambush();
+        else this.auditor.put(POST.x, POST.z, Math.PI);
+      }
+    } else if (this.stage === 'glass' || this.stage === 'out') {
+      this.toPlatform();
+      if (this.gunBy === this.me) this.arm();
+      if (h.leads) h.act('glass');
+    } else {
+      p.pos.set(A_X + (Math.random() - 0.5), FLOORS.deck, DOOR_Z + 0.5);
+      p.yaw = Math.PI;
+      this.stage = 'wait';
+      this.stageT = 0;
+      this.arrived = 0;
+      if (this.gunBy === this.me) this.arm();
+      if (h.leads) this.copies.forEach((k) => k.put(0, 0, 0, 'off'));
+    }
+  }
+
+  private arm(): void {
+    this.host.rig.setStrangeGun(true, 6);
+    this.host.rig.setPistolDrawn(true);
+  }
+
+  private toPlatform(): void {
+    const i = Math.max(0, this.roster().indexOf(this.me));
+    this.host.player.pos.set(GLASS.x + (i - (this.roster().length - 1) / 2) * 1.1, FLOORS.deck, PLAT.z1 - 6.6);
+    this.host.player.yaw = Math.PI;
   }
 
   public override revived(): void {
     this.over = false;
     this.falling = false;
-    this.grace = 4;
+    this.leaving = false;
+    this.pinned = false;
+    this.grace = 5;
   }
 
   public override retry(): void {
-    const p = this.host.player;
-    this.clearTimers();
-    this.falling = false;
-    this.over = false;
-    this.grace = 3;
-    this.proximity = 0;
-    if (this.floor === 'deck') {
-      this.resetDeck();
-      // Spawn cleanly BEFORE COLLAPSE_AT (s = 13.6 < 18.0) so retry gives a real run-up instead of instant shear!
-      p.pos.set(CAB.x, FLOORS.deck, -20.0);
-      p.yaw = Math.PI;
-      p.pitch = 0;
-      this.host.voice.line('yellow_retry', true);
-    } else if (this.floor === 'safe') {
-      p.pos.set(CAB.x, FLOORS.safe, CAB.z + CAB.half + 15.2);
-      p.yaw = Math.PI;
-      p.pitch = 0;
-      if (this.gunTaken) {
-        this.auditor.setActive(true);
-        this.auditor.place(new THREE.Vector3(CAB.x, FLOORS.safe, CAB.z + CAB.half + 2.1), 0);
-        this.host.rig.setStrangeGun(true, 6);
-        this.host.rig.setPistolDrawn(true);
+    this.restart();
+  }
+
+  /** Host: it has been waiting for you to have your hands full. */
+  private ambush(): void {
+    this.auditor.put(CAB.x, ARCH.z0 + 12.2, 0);
+    const n = Math.min(4, 1 + this.roster().length);
+    const spots: Array<[number, number]> = [[-10.7, 2.6], [10.7, 2.6], [-10.7, 12.2], [10.7, 12.2]];
+    this.copies.forEach((k, i) => {
+      if (i < n) {
+        k.put(CAB.x + spots[i][0], ARCH.z0 + spots[i][1], 0, 'stand');
+        k.rest = 3 + i * 1.5;
+      } else k.put(0, 0, 0, 'off');
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------------------- the host's half
+
+  /** Is anybody looking at it? */
+  private watched(bit: number): boolean {
+    const now = performance.now();
+    if (this.myMask & bit) return true;
+    for (const id of this.roster()) {
+      const s = this.seen.get(id);
+      if (id !== this.me && s && now - s.at < 900 && s.m & bit) return true;
+    }
+    return false;
+  }
+
+  private walk(b: Going, tx: number, tz: number, speed: number, dt: number, nav: Nav | null, still = false): boolean {
+    b.repath -= dt;
+    const d = Math.hypot(tx - b.x, tz - b.z);
+    if (!nav || (d < 3 && !still && hasLineOfSight(b.x, b.z, tx, tz, FLOORS[this.floor] + 0.5, this.walls(), 0.34))) {
+      b.path = [[tx, tz]];
+      b.repath = 0;
+    } else if (!b.path || (b.repath <= 0 && !still)) {
+      b.path = nav.path(b.x, b.z, tx, tz) ?? [];
+      b.repath = 0.4 + Math.random() * 0.25;
+    }
+    let left = speed * dt;
+    while (left > 0 && b.path.length) {
+      const [x, z] = b.path[0];
+      const l = Math.hypot(x - b.x, z - b.z);
+      if (l > 0.01) b.yaw = Math.atan2(x - b.x, z - b.z);
+      if (l <= left) {
+        b.x = x;
+        b.z = z;
+        left -= l;
+        b.path.shift();
+      } else {
+        b.x += ((x - b.x) / l) * left;
+        b.z += ((z - b.z) / l) * left;
+        left = 0;
       }
-    } else {
-      p.pos.copy(this.spawnPos);
-      p.yaw = 0;
-      p.pitch = 0;
-      this.hymn = 'off';
-      this.hymnTimer = 2;
-      this.mimic.setActive(false);
+    }
+    return b.path.length === 0;
+  }
+
+  private think(dt: number): void {
+    const ppl = this.people();
+    const pilotLeft = this.pilot && !this.roster().includes(this.pilot);
+    if (pilotLeft) this.host.act(`unpilot:${this.pilot}`);
+    if (this.gunBy && this.floor !== 'office' && !this.roster().includes(this.gunBy) && ppl.length) this.host.act(`gun:${ppl[0].id}`);
+    if (this.floor === 'office') this.runTape(dt, ppl.some((p) => p.run && !this.inCab(p.pos)));
+    this.runCopies(dt, ppl);
+    if (this.floor === 'safe') this.runAuditor(dt, ppl);
+    if (this.floor === 'deck') this.runDeck(dt, ppl);
+    else this.runLift(dt, ppl);
+  }
+
+  private runTape(dt: number, running: boolean): void {
+    if (this.dark > 0 || this.ride) return;
+    if (this.hymn === 'silent') {
+      // It will not start again while somebody is making that much noise
+      if (!running) this.quiet -= dt;
+      if (this.quiet > 0) return;
+      this.tape = TAPE[Math.min(3, this.calls)] * (0.9 + Math.random() * 0.25);
+      this.setHymn('sing');
+      return;
+    }
+    this.tape -= dt * (this.hymn === 'sing' && running ? RUN_COST : 1);
+    if (this.hymn === 'sing' && this.tape <= SLOW) this.setHymn('slow');
+    if (this.tape <= 0) {
+      this.quiet = quietFor(this.calls);
+      this.setHymn('silent');
     }
   }
 
-  // ------------------------------------------------------------------------------------------------- the frame
+  private runCopies(dt: number, ppl: ReturnType<YellowTestWorld['people']>): void {
+    const office = this.floor === 'office';
+    const calm = office && this.hymn !== 'silent';
+    const nav = office ? this.nav : this.floor === 'safe' ? this.navSafe : null;
+    this.copies.forEach((c, i) => {
+      if (c.mode === 'off') return;
+      if (c.mode === 'down') {
+        c.held = false;
+        c.rest -= dt;
+        if (c.rest <= 0 && this.stage !== 'glass') {
+          c.mode = 'stand';
+          c.rest = 0.8;
+        }
+        return;
+      }
+      if (calm) {
+        c.held = false;
+        if (c.mode === 'hunt' || c.mode === 'stand') {
+          c.mode = 'walk';
+          c.seat = null;
+        }
+        if (c.mode === 'sit') {
+          c.rest -= dt;
+          if (c.rest > 0) return;
+          c.mode = 'walk';
+          c.seat = null;
+        }
+        if (!c.seat) {
+          const taken = this.copies.map((k) => k.seat?.cell);
+          const free = this.deskAt.filter((d) => d.cell !== this.phone && !taken.includes(d.cell));
+          c.seat = free[(Math.random() * free.length) | 0] ?? this.deskAt[0];
+          c.path = null;
+          c.repath = 0;
+        }
+        const d = c.seat;
+        if (this.walk(c, cellX(d.cell) + d.dx * 0.3, cellZ(d.cell) + d.dz * 0.3, 1.35, dt, nav, true)) this.seat(c, d);
+        return;
+      }
+      if (c.mode === 'sit' || c.mode === 'walk') {
+        c.mode = 'stand';
+        c.path = null;
+        c.rest = 1.1;
+      }
+      c.rest -= dt;
+      if (c.rest > 0) return;
+      const h = 1.2 + FLOORS[this.floor];
+      const byEye = this.floor !== 'safe' && !this.eye.dead && this.eyeHolds(c.x, h, c.z);
+      if (byEye || this.watched(1 << i)) {
+        c.held = true;
+        c.mode = 'stand';
+        c.burst = 0.24;
+        return;
+      }
+      c.held = false;
+      c.mode = 'hunt';
+      c.burst = Math.max(0, c.burst - dt);
+      const rush = c.burst > 0 ? 6 : 0;
+      if (this.floor === 'deck' && this.stage === 'race') {
+        c.yaw = 0;
+        c.z = Math.min(c.z + Math.max(rush * 0.8, 3.75) * dt, PLAT.z0 - 0.4);
+        return;
+      }
+      let best: (typeof ppl)[number] | null = null;
+      let bd = 1e9;
+      for (const p of ppl) {
+        const d = Math.hypot(p.pos.x - c.x, p.pos.z - c.z) + (this.inCab(p.pos) ? 4 : 0);
+        if (d < bd) {
+          bd = d;
+          best = p;
+        }
+      }
+      if (!best || bd < 0.45) return;
+      let { x, z } = best.pos;
+      let speed = 2.85 + this.calls * 0.22 + (best.run ? 0.8 : 0);
+      // Nobody outruns the noise they are making
+      if (office && best.run) speed = 5.1;
+      if (this.floor === 'safe') speed = 2.6;
+      if (this.floor === 'deck') {
+        speed = 4.1;
+        if (x > PLAT.x1 - 1 && c.x < PLAT.x1 - 0.6 && Math.abs(c.z - SIDE.z) > 0.8) [x, z] = [PLAT.x1 - 0.7, SIDE.z];
+      }
+      this.walk(c, x, z, Math.max(rush, speed), dt, nav);
+    });
+    // They do not like standing inside one another
+    for (const a of this.copies) {
+      for (const b of this.copies) {
+        if (a === b || a.mode !== 'hunt' || b.mode === 'off') continue;
+        const d = Math.hypot(a.x - b.x, a.z - b.z);
+        if (d > 0.001 && d < 0.65) {
+          const nx = a.x + ((a.x - b.x) / d) * dt * 1.5;
+          const nz = a.z + ((a.z - b.z) / d) * dt * 1.5;
+          if (!nav || nav.isFree(nx, nz)) [a.x, a.z] = [nx, nz];
+        }
+      }
+    }
+  }
+
+  private eyeHolds(x: number, y: number, z: number): boolean {
+    if (this.floor === 'office') return this.eye.sees(x, y, z, this.walls(), PANEL_H);
+    if (this.floor === 'deck' && this.stage === 'race') return this.sweep.phase === 2 && Math.hypot(x - this.sweep.x, z - this.sweep.z) < 2.6;
+    return false;
+  }
+
+  private runAuditor(dt: number, ppl: ReturnType<YellowTestWorld['people']>): void {
+    const a = this.auditor;
+    this.alarm = Math.max(0, this.alarm - dt);
+    if (a.reel > 0) {
+      a.moving = a.seen = false;
+      return;
+    }
+    const looking = this.watched(AUDITOR_BIT);
+    a.seen = looking || this.alarm > 0;
+    if (a.seen) {
+      a.seenT += dt;
+      a.unseenT = 0;
+      let to: THREE.Vector3 | null = null;
+      let bd = 1e9;
+      const now = performance.now();
+      for (const p of ppl) {
+        const mask = p.id === this.me ? this.myMask : (this.seen.get(p.id)?.at ?? 0) > now - 900 ? this.seen.get(p.id)!.m : 0;
+        const d = p.pos.distanceTo(a.group.position) - (mask & AUDITOR_BIT ? 100 : 0);
+        if (d < bd) {
+          bd = d;
+          to = p.pos;
+        }
+      }
+      a.moving = to !== null;
+      if (to) this.walk(a, to.x, to.z, Math.min(3.7, 1.7 + a.seenT * 0.42), dt, this.navSafe);
+      return;
+    }
+    a.seenT = Math.max(0, a.seenT - dt * 0.8);
+    a.unseenT += dt;
+    const post = this.gunBy ? { x: CAB.x, z: ARCH.z0 + 3 } : POST;
+    const home = Math.hypot(a.x - post.x, a.z - post.z) < 0.4;
+    a.moving = !home && a.unseenT > 8;
+    if (a.moving) this.walk(a, post.x, post.z, 1.35, dt, this.navSafe);
+    else if (home) a.yaw = this.gunBy ? 0 : Math.PI;
+  }
+
+  /** The lift goes when everybody is in it, or when it is tired of waiting, and then everybody is in it anyway. */
+  private runLift(dt: number, ppl: ReturnType<YellowTestWorld['people']>): void {
+    const ready = this.floor === 'office' ? this.liftOpen : this.gunBy !== '';
+    const inside = ppl.filter((p) => this.inCab(p.pos)).length;
+    if (!ready || inside === 0) {
+      this.boardT = -1;
+      return;
+    }
+    const all = inside === ppl.length;
+    this.boardT = this.boardT < 0 ? WAIT_LIFT : this.boardT - dt;
+    if (all) this.boardT = Math.min(this.boardT, 1);
+    if (this.boardT <= 0 || (all && this.boardT <= 0.2)) this.host.act(this.floor === 'office' ? 'ride:safe' : 'ride:deck');
+  }
+
+  private runDeck(dt: number, ppl: ReturnType<YellowTestWorld['people']>): void {
+    const h = this.host;
+    if (this.stage === 'wait') {
+      if (ppl.some((p) => p.pos.z > DOOR_Z + 2.4)) h.act(`race:${ppl.map((p) => p.id).slice(0, COPIES).join(',')}`);
+      return;
+    }
+    if (this.stage !== 'race') return;
+    const there = (p: THREE.Vector3): boolean => p.z > PLAT.z0 + 0.6;
+    const done = ppl.filter((p) => there(p.pos)).length;
+    this.copies.forEach((c) => {
+      if (c.mode === 'off' || c.mode === 'down') return;
+      const mine = ppl.find((p) => p.id === c.owner);
+      if (!mine) {
+        // Whoever it was waiting to be is not coming
+        if (!this.roster().includes(c.owner)) c.put(0, 0, 0, 'off');
+      } else if (there(mine.pos)) {
+        c.mode = 'down';
+        c.rest = 999;
+      } else if (c.z >= PLAT.z0 - 0.5) {
+        h.act(`swap:${c.owner}`);
+        c.put(0, 0, 0, 'off');
+      }
+    });
+    if (done > 0) this.arrived += dt;
+    if (ppl.length && (done === ppl.length || this.arrived > 35)) h.act('glass');
+    this.runSweep(dt, ppl.filter((p) => !there(p.pos)));
+  }
+
+  /** The camera takes turns: one of them, then one of you. It says where first. */
+  private runSweep(dt: number, ppl: ReturnType<YellowTestWorld['people']>): void {
+    const s = this.sweep;
+    s.t -= dt;
+    if (s.t > 0) return;
+    if (s.phase === 0) {
+      const runners = this.copies.filter((c) => c.mode === 'hunt' || c.mode === 'stand');
+      const you = s.turn++ % 2 === 1;
+      if (you && ppl.length) {
+        const p = ppl[(Math.random() * ppl.length) | 0];
+        [s.x, s.z] = [p.pos.x, Math.min(PLAT.z0 - 1, p.pos.z + (p.run ? 3.6 : 1.8))];
+      } else if (runners.length) {
+        const c = runners[(Math.random() * runners.length) | 0];
+        [s.x, s.z] = [c.x, c.z + (c.held ? 0 : 3.4)];
+      } else {
+        s.t = 0.5;
+        return;
+      }
+      s.phase = 1;
+      s.t = 0.95;
+    } else if (s.phase === 1) {
+      s.phase = 2;
+      s.t = s.x > (A_X + B_X) / 2 ? 2.1 : 2.8;
+    } else {
+      s.phase = 0;
+      s.t = 0.7;
+    }
+  }
+
+  private tick(): Tick {
+    const g = this.eye.group.position;
+    const r = (n: number): number => +n.toFixed(2);
+    return {
+      f: this.floor, h: this.hymn, t: r(this.tape), q: r(this.quiet),
+      c: this.copies.map((c) => c.state),
+      e: [r(g.x), r(g.y), r(g.z), r(this.eye.yaw), r(this.eye.pitch)],
+      a: [r(this.auditor.x), r(this.auditor.z), r(this.auditor.yaw), (this.auditor.moving ? 1 : 0) + (this.auditor.seen ? 2 : 0), r(this.auditor.reel)],
+      b: r(this.boardT),
+      w: [r(this.sweep.x), r(this.sweep.z), this.sweep.phase],
+    };
+  }
+
+  private take(t: Tick): void {
+    if (t.f !== this.floor || this.ride) return;
+    if (this.floor === 'office' && this.dark <= 0) this.setHymn(t.h);
+    this.tape = t.t;
+    this.quiet = t.q;
+    this.copies.forEach((c, i) => {
+      const s = t.c[i];
+      if (!s) return;
+      // What I am looking at does not move, whatever I am told about it
+      if (this.myMask & (1 << i) && s[3] % 10 !== 0 && Math.hypot(s[0] - c.x, s[1] - c.z) < 1.6) {
+        c.state = [c.x, c.z, c.yaw, s[3]];
+        return;
+      }
+      c.state = s;
+    });
+    if (this.pilot !== this.me && this.floor !== 'safe') {
+      this.eyePos.set(t.e[0], t.e[1], t.e[2]);
+      this.eye.yaw = t.e[3];
+      this.eye.pitch = t.e[4];
+    }
+    const a = this.auditor;
+    [a.x, a.z, a.yaw] = t.a;
+    a.moving = (t.a[3] & 1) > 0;
+    a.seen = (t.a[3] & 2) > 0;
+    if (t.a[4] > a.reel + 0.5) a.reel = t.a[4];
+    this.boardT = t.b;
+    [this.sweep.x, this.sweep.z, this.sweep.phase] = t.w;
+  }
+
+  public override onStream(from: string, data: unknown): void {
+    if (this.host.leads) {
+      const r = data as Report;
+      this.seen.set(from, { m: r.m, at: performance.now() });
+      if (r.e && from === this.pilot && this.floor === 'office') {
+        this.eyePos.set(r.e[0], r.e[1], r.e[2]);
+        this.eye.yaw = r.e[3];
+        this.eye.pitch = r.e[4];
+      }
+    } else this.take(data as Tick);
+  }
+
+  // -------------------------------------------------------------------------------------------------- everybody's own half
+
+  private canSee(x: number, h: number, z: number, wide: number): boolean {
+    const cam = this.host.camera;
+    this.v.set(x, FLOORS[this.floor] + h, z).project(cam);
+    if (this.v.z > 1 || Math.abs(this.v.x) > wide || Math.abs(this.v.y) > 1.15) return false;
+    const p = cam.position;
+    const d = Math.hypot(x - p.x, z - p.z) || 1;
+    const sx = ((z - p.z) / d) * 0.24;
+    const sz = ((p.x - x) / d) * 0.24;
+    const y = FLOORS[this.floor] + h;
+    const w = this.walls();
+    return [0, 1, -1].some((k) => hasLineOfSight(p.x, p.z, x + sx * k, z + sz * k, y, w, 0));
+  }
+
+  private look(dt: number): void {
+    const h = this.host;
+    const awake = !this.ride && this.alive && ((this.floor === 'office' && this.hymn === 'silent') || (this.floor === 'safe' && this.gunBy !== '') || (this.floor === 'deck' && this.stage !== 'glass' && this.stage !== 'wait'));
+    if (awake) {
+      this.blinkClock += dt;
+      const on = this.blinkClock % BLINK_EVERY < BLINK && this.blinkClock > BLINK_EVERY;
+      if (on && !this.blinking && !this.flying) {
+        h.blackout(BLINK);
+        this.say('yellow_blink');
+      }
+      this.blinking = on && !this.flying;
+    } else this.blinking = false;
+
+    let m = 0;
+    if (this.alive && !this.flying && !this.blinking && !this.ride) {
+      this.copies.forEach((c, i) => {
+        if (c.mode === 'off') return;
+        const g = c.group.position;
+        if (this.canSee(g.x, 1.3, g.z, 0.96)) m |= 1 << i;
+      });
+      const a = this.auditor.group.position;
+      // Out of the corner of the eye does not count
+      if (this.floor === 'safe' && this.canSee(a.x, 1.6, a.z, 0.62)) m |= AUDITOR_BIT;
+    }
+    this.myMask = m;
+  }
+
+  private touch(): void {
+    if (this.over || this.grace > 0 || !this.alive || this.leaving || this.ride) return;
+    const p = this.host.player.pos;
+    const y = FLOORS[this.floor];
+    const near = (x: number, z: number, r: number): boolean =>
+      Math.hypot(x - p.x, z - p.z) < r && hasLineOfSight(x, z, p.x, p.z, y + 0.95, this.walls(), 0);
+    if (this.floor !== 'deck' || this.stage === 'out') {
+      for (let i = 0; i < this.copies.length; i++) {
+        const c = this.copies[i];
+        if (c.mode !== 'hunt' || c.held || this.myMask & (1 << i)) continue;
+        if (near(c.group.position.x, c.group.position.z, 0.95)) return this.caught('copy', i);
+      }
+    }
+    const a = this.auditor.group.position;
+    if (this.floor === 'safe' && this.auditor.reel <= 0 && near(a.x, a.z, 1.12)) this.caught('auditor');
+  }
 
   public update(dt: number, elapsed: number): void {
+    const h = this.host;
     this.elapsed = elapsed;
-    this.speedScale = 1.0;
+    this.age += dt;
+    this.speedScale = 1;
+    this.grace = Math.max(0, this.grace - dt);
+    this.dark = Math.max(0, this.dark - dt);
     this.rift.update(elapsed);
     this.exitRift.update(elapsed);
-    this.grace = Math.max(0, this.grace - dt);
-
-    if (this.ride) this.updateRide(dt);
-    else {
-      const p = this.host.player.pos;
-      const nearDoor =
-        Math.abs(p.x - CAB.x) < 2.1 && Math.abs(p.z - (CAB.z + CAB.half + 0.4)) < 2.6 && Math.abs(p.y - FLOORS[this.floor]) < 1.4;
-      const wantOpen = this.inCab() || nearDoor ? 1 : 0;
-      this.cabOpen = THREE.MathUtils.lerp(this.cabOpen, wantOpen, Math.min(1, dt * 4.5));
+    if (this.stampT > 0) {
+      this.stampT -= dt;
+      if (this.stampT <= 0) this.stamp = null;
     }
-    this.cabDoors.forEach((d, i) => (d.position.x = (i ? 1 : -1) * (CAB.half / 2 + this.cabOpen * CAB.half * 0.94)));
-    this.shutter.position.y = THREE.MathUtils.clamp(
-      this.shutter.position.y + (this.terminalRead && this.faceTimer > 8 ? dt * 0.8 : 0),
-      1.28,
-      3.86
-    );
-    this.safeOpen = THREE.MathUtils.clamp(this.safeOpen + (this.safeOpened ? dt * 0.55 : 0), 0, 1);
-    if (this.safeDoor) this.safeDoor.rotation.y = Math.PI - this.safeOpen * 1.9;
+    if (this.dialing) this.updateDial(dt);
+    if (this.flying) this.updateFlying(dt);
+    this.look(dt);
+    if (this.ride) this.updateRide(dt);
+    else if (h.leads) this.think(dt);
+    this.updateLift(dt);
+    this.moveCast(dt, elapsed);
 
     if (this.floor === 'office') this.updateOffice(dt, elapsed);
-    else if (this.floor === 'safe') this.updateSafeFloor(dt, elapsed);
-    else this.updateDeck(dt, elapsed);
+    else if (this.floor === 'safe') this.updateSafe(dt, elapsed);
+    else this.updateDeck(dt);
+    this.touch();
+    this.report(dt);
   }
 
-  private updateSafeFloor(dt: number, elapsed: number): void {
-    if (this.ride) return;
+  private report(dt: number): void {
+    this.sendT -= dt;
+    if (this.sendT > 0 || !this.host.online) return;
+    this.sendT = 0.08;
+    if (this.host.leads) this.host.stream(this.tick());
+    else {
+      const r: Report = { m: this.myMask };
+      if (this.flying) r.e = this.tick().e;
+      this.host.stream(r);
+    }
+  }
+
+  private moveCast(dt: number, elapsed: number): void {
     const h = this.host;
-    const p = h.player;
-    const z0 = CAB.z + CAB.half;
-    this.space = 'concrete';
-    this.hush = this.gunTaken;
-    this.dread = this.gunTaken ? 0.74 : 0.3;
-    this.objective = this.gunTaken
-      ? 'REACH THE ELEVATOR'
-      : this.safeOpened
-        ? 'TAKE THE REVOLVER'
-        : 'THE SAFE';
-    this.readout = 'FL −54';
-    if (p.pos.z > -32.5) this.cue('f54', 'yellow_f54');
-
-    if (this.vaultLockPending && this.gunTaken && this.auditor.active && !this.over) {
-      this.vaultLockDelay -= dt;
-      const steppedOut = p.pos.z < z0 + 13.8;
-      if (this.vaultLockDelay <= 0 || (steppedOut && !h.voice.busy)) {
-        this.vaultLockPending = false;
-        this.cue('vault_lock', 'yellow_vault_lock', false);
+    const y = FLOORS[this.floor];
+    const own = h.leads;
+    const eyeP = h.camera.position;
+    let nearest = 99;
+    for (const c of this.copies) {
+      const step = c.frame(dt, elapsed, y, eyeP, own);
+      if (c.mode === 'off') continue;
+      const d = Math.hypot(c.group.position.x - h.player.pos.x, c.group.position.z - h.player.pos.z);
+      if (c.mode === 'hunt' || c.mode === 'stand') nearest = Math.min(nearest, d);
+      if (step && d < 22) {
+        const hunting = c.mode === 'hunt';
+        h.audio.playOneShot('sfx_step_thud', {
+          volume: hunting ? 0.55 : 0.16, rate: (hunting ? 0.85 : 0.7) + Math.random() * 0.1, lowpassHz: hunting ? 1500 : 700,
+          position: c.group.position.clone(), refDistance: 4, maxDistance: 26,
+        });
       }
     }
-
-    // After it lets you go it stands at the far end and waits. That is your moment to raise the gun.
-    if (this.auditor.active && !this.over && !(this.grace > 0 && this.vaultCatches > 0)) {
-      const extra = (h.extraPlayers?.() ?? [])
-        .filter((ep) => Math.abs(ep.pos.y - FLOORS.safe) < 3.0)
-        .map((ep) => ({
-          pos: ep.pos,
-          moving: ep.speed > 0.35,
-          crouching: ep.crouch > 0.45,
-          lanternOn: ep.lanternOn,
-        }));
-      const res = this.auditor.update(dt, elapsed, p.pos, p.speed > 0.35, p.crouch > 0.45, h.rig.lanternOn, this.walls.safe, extra);
-      // Keep it inside the vault wing (never crawling through the elevator or walls).
-      const g = this.auditor.group.position;
-      g.x = THREE.MathUtils.clamp(g.x, CAB.x - 2.15, CAB.x + 2.15);
-      g.z = THREE.MathUtils.clamp(g.z, z0 + 0.9, z0 + 16.9);
-      this.dread = Math.max(this.dread, THREE.MathUtils.clamp(0.5 + (1 - res.dist / 20) * 0.5, 0.42, 1));
-      this.proximity = THREE.MathUtils.clamp(1 - res.dist / 15, 0, 1);
-      if (res.scrapeTick) {
-        h.horror.auditorScrape(this.auditor.group.position, res.alerted);
-        if (res.alerted) h.glitch(0.28);
-      }
-      if (res.caught) {
-        if (++this.vaultCatches >= 3) {
-          this.vaultCatches = 0;
-          this.over = true;
-          this.auditor.place(new THREE.Vector3(CAB.x, FLOORS.safe, z0 + 2.1), 0);
-          h.horror.auditorScrape(p.pos, true);
-          h.horror.stinger(1.2, 1.5);
-          h.taken();
-          return;
-        }
-        // It puts you back at the safe with a loaded gun, so running dry can never strand you.
-        this.auditor.place(new THREE.Vector3(CAB.x, FLOORS.safe, z0 + 2.1), 0);
-        p.pos.set(CAB.x, FLOORS.safe, z0 + 15.4);
-        p.yaw = Math.PI;
-        p.pitch = 0;
-        if (h.rig.ammo < 2) {
-          h.rig.setStrangeGun(true, 6);
-          h.rig.setPistolDrawn(true);
-        }
-        this.grace = 2.8;
-        this.proximity = 0.3;
-        h.horror.stinger(1.1, 1.5);
-        h.horror.auditorScrape(p.pos, true);
-        h.glitch(0.9);
-        h.shake(0.05);
-        h.blackout(0.75);
-        h.flash(0.28);
-        this.cue('vault_caught', 'yellow_vault_caught', true);
-      }
-    } else if (!this.gunTaken) {
-      this.proximity = THREE.MathUtils.lerp(this.proximity, 0, dt * 3);
+    const e = this.eye;
+    e.hidden = this.floor === 'safe' || Boolean(this.ride);
+    if (this.floor === 'office') {
+      if (this.pilot && this.pilot !== this.me) e.group.position.lerp(this.eyePos, 1 - Math.exp(-12 * dt));
+      e.power = this.dark > 0 ? 0 : 1;
+    } else if (this.floor === 'deck' && !e.dead) this.aimEye(dt);
+    e.frame(dt, elapsed, y);
+    const a = this.auditor;
+    a.group.visible = this.floor === 'safe' && !this.ride;
+    if (a.group.visible) {
+      if (a.frame(dt, elapsed, y, own)) h.horror.auditorScrape(a.group.position, a.seen);
+      const d = Math.hypot(a.group.position.x - h.player.pos.x, a.group.position.z - h.player.pos.z);
+      if (a.moving) nearest = Math.min(nearest, d);
     }
+    this.proximity = THREE.MathUtils.lerp(this.proximity, THREE.MathUtils.clamp(1 - nearest / 15, 0, 1), 1 - Math.exp(-4 * dt));
+  }
+
+  private aimEye(dt: number): void {
+    const e = this.eye;
+    const y = FLOORS.deck;
+    const g = e.group.position;
+    if (this.stage === 'glass') {
+      this.v.set(GLASS.x, y + 2.95, PLAT.z1 - 1.4);
+      g.lerp(this.v, 1 - Math.exp(-2.6 * dt));
+      const p = this.host.player.pos;
+      e.lookAt(p.x, y + 1.2, p.z);
+      e.power = 0.5;
+      e.beam = 0.12;
+      return;
+    }
+    const s = this.sweep;
+    e.beam = 1;
+    const z = this.stage === 'wait' ? DOOR_Z + 26 : s.z;
+    this.v.set((A_X + B_X) / 2 + 0.6, y + 6.4, z + 4.5);
+    g.lerp(this.v, 1 - Math.exp(-2.8 * dt));
+    if (this.stage === 'wait') e.lookAt(B_X, y, DOOR_Z + 18 + Math.sin(this.elapsed * 0.5) * 8);
+    else e.lookAt(s.x, y + 0.6, s.z);
+    e.power = s.phase === 2 ? 1 : s.phase === 1 ? 0.55 + 0.35 * Math.sign(Math.sin(this.elapsed * 34)) : 0.35;
+  }
+
+  private updateLift(dt: number): void {
+    const p = this.host.player.pos;
+    const y = FLOORS[this.floor];
+    const s = this.set;
+    s.cab.position.y = y;
+    if (!this.ride) {
+      const near = this.people().some((q) => Math.abs(q.pos.x - CAB.x) < 2.2 && Math.abs(q.pos.z - DOOR_Z) < 3.2);
+      const want = near || this.inCab(p) ? 1 : 0;
+      const locked = this.floor === 'office' && !this.liftOpen;
+      this.cabOpen = THREE.MathUtils.lerp(this.cabOpen, locked ? 0 : want, Math.min(1, dt * 4.5));
+    }
+    s.cabDoors.forEach((d, i) => (d.position.x = (i ? 1 : -1) * (CAB.half / 2 + this.cabOpen * CAB.half * 0.94)));
+    s.shutter.position.y = THREE.MathUtils.clamp(s.shutter.position.y + (this.liftOpen ? dt * 1.4 : -dt), 1.28, 3.86);
+    s.shutter.visible = s.shutter.position.y < 3.8;
+    this.safeOpen = THREE.MathUtils.clamp(this.safeOpen + (this.dialed >= 3 ? dt * 0.6 : 0), 0, 1);
+    if (s.safeDoor) s.safeDoor.rotation.y = Math.PI - this.safeOpen * 1.9;
+    s.dialFace.visible = this.safeOpen < 0.05;
+  }
+
+  /** What the lift has to say while it is waiting for people. */
+  private waiting(): string | null {
+    if (this.boardT < 0 || this.boardT > WAIT_LIFT - 0.4 || !this.host.online) return null;
+    const n = Math.ceil(this.boardT);
+    return this.inCab(this.host.player.pos) ? `WAITING FOR THEM · ${n}` : `THEY ARE LEAVING · ${n}`;
   }
 
   private updateOffice(dt: number, elapsed: number): void {
     const h = this.host;
     const p = h.player;
-    const lit = this.hymn === 'silent' ? 0.08 : this.hymn === 'slow' ? 0.35 + 0.35 * Math.abs(Math.sin(elapsed * 9)) : 1;
-    const windowPowerActive = this.faceTimer >= 0 && this.faceTimer < 12.6;
-    if (!windowPowerActive) {
-      this.officeLights.forEach((l, i) => {
-        const buzz = i === 2 && Math.sin(elapsed * 23) * Math.sin(elapsed * 3.1) > 0.5 ? 0.3 : 1;
-        l.intensity = THREE.MathUtils.lerp(l.intensity, 15 * lit * buzz, Math.min(1, dt * 12));
-      });
-      this.panelMat.color.setRGB(lit, 0.91 * lit, 0.66 * lit);
-      this.hemi.intensity = 0.06 + 0.24 * lit;
-    }
+    const quiet = this.hymn === 'silent';
+    const want = this.dark > 0 || this.ride ? 0 : quiet ? 0.2 : this.hymn === 'slow' ? 0.4 + 0.4 * Math.abs(Math.sin(elapsed * 9)) : 1;
+    this.lit = THREE.MathUtils.lerp(this.lit, want, 1 - Math.exp(-14 * dt));
+    const k = this.lit;
+    this.set.hallLights.forEach((l, i) => {
+      const buzz = i % 9 === 2 && Math.sin(elapsed * 23) * Math.sin(elapsed * 3.1) > 0.5 ? 0.25 : 1;
+      l.intensity = (l.userData.base as number) * k * buzz;
+    });
+    this.set.panelMat.color.setRGB(k, 0.91 * k, 0.66 * k);
+    this.hemi.intensity = 0.05 + 0.3 * k;
     if (this.ride) return;
 
+    // The telephone. The line is dead for as long as the tape is
+    if (this.phone >= 0 && this.dark <= 0 && !quiet) {
+      const t0 = this.ringT;
+      this.ringT += dt;
+      const beat = this.ringT % 3.4;
+      if (this.ringT > 0 && (t0 <= 0 || Math.floor(t0 / 3.4) !== Math.floor(this.ringT / 3.4))) {
+        h.audio.playOneShot('sfx_phone', { volume: 1, maxDuration: 2, position: this.phonePos, refDistance: 7, maxDistance: 90 });
+      }
+      this.set.ring(this.phonePos, this.ringT > 0 ? (beat < 2 ? 0.75 + 0.25 * Math.sin(elapsed * 40) : 0.12) : 0);
+    } else this.set.ring(null, 0);
+
+    // The hymn, from whichever speaker is nearest
+    if (this.hymn === 'sing' && this.dark <= 0) {
+      this.phraseT -= dt;
+      if (this.phraseT <= 0) {
+        const a = elapsed * 2.4;
+        this.phraseT = h.horror.hymn({ pos: new THREE.Vector3(p.pos.x + Math.sin(a) * 4, 3.4, p.pos.z + Math.cos(a) * 4), power: 1.5 }) || 7.75;
+      }
+    }
+    if (!h.leads && this.dark <= 0) {
+      if (this.hymn === 'silent') this.quiet = Math.max(0, this.quiet - dt);
+      else this.tape = Math.max(0, this.tape - dt);
+    }
+    this.runT = p.speed > 3.6 && this.hymn === 'sing' ? this.runT + dt : 0;
+    if (this.runT > 2.2) this.say('yellow_run', true);
+    if (this.calls === 0 && p.pos.distanceTo(STATION) < 3) this.say('yellow_eye');
+    if (this.hymn === 'sing' && this.age > 8 && this.copies.some((c, i) => this.myMask & (1 << i) && Math.hypot(c.x - p.pos.x, c.z - p.pos.z) < 11)) this.say('yellow_desk');
+
+    const lift = this.liftOpen;
+    const pulse = lift ? 0.5 + 0.5 * Math.sin(elapsed * 4.2) : 0;
+    this.set.beacon.intensity = 34 * pulse;
+    this.set.liftSign.color.setHex(0x3a2f1a).lerp(this.tint.setHex(0xffd890), lift ? 0.6 + 0.4 * pulse : 0);
+    if (lift && Math.floor(elapsed / 5) !== Math.floor((elapsed - dt) / 5)) {
+      h.audio.playOneShot('sfx_clasp', { volume: 0.9, rate: 2.2, position: this.set.beacon.position, refDistance: 9, maxDistance: 90 });
+    }
+
     this.space = 'house';
-    this.hush = this.hymn !== 'sing' || this.silences === 0;
-    const inManager = p.pos.z < -34.2 && p.pos.x < -7;
-    if (p.pos.z < -20 && this.hymn !== 'silent' && this.hymn !== 'slow') this.cue('manager', 'yellow_manager');
-    const scare = this.faceTimer >= 0 && this.faceTimer < 12.3;
-    this.objective = scare
-      ? 'THE GLASS'
-      : this.hymn === 'silent'
-        ? 'HOLD IT STILL'
-        : this.hymn === 'slow'
-          ? 'THE HYMN IS SLIPPING'
-          : !this.terminalRead
-            ? 'THE GLASS'
-            : this.inCab()
-              ? 'FLOOR −54'
-              : 'REACH THE ELEVATOR';
-    this.readout = this.hymn === 'silent' ? 'AUDIO: NONE' : 'AUDIO: HYMN';
-    this.readoutWarn = this.hymn === 'silent' || this.hymn === 'slow';
-
-    if (this.faceTimer >= 0 && this.faceTimer < 20) this.updateWindowFace(dt, elapsed);
-
-    this.hymnTimer -= dt;
-    switch (this.hymn) {
-      case 'off':
-        if (this.faceTimer < 0 || this.faceTimer > 12) this.dread = THREE.MathUtils.lerp(this.dread, 0.2, dt);
-        if (this.hymnTimer <= 0) this.sing();
-        break;
-      case 'sing':
-        this.dread = THREE.MathUtils.lerp(this.dread, 0.16, dt * 0.8);
-        if (this.hymnTimer <= 0) {
-          if (!this.host.leads || inManager || this.inCab() || (this.silences === 0 && p.pos.z > -2)) this.sing(1);
-          else this.host.act('hymn_slow');
-        }
-        break;
-      case 'slow':
-        this.dread = THREE.MathUtils.lerp(this.dread, 0.75, dt);
-        if (this.hymnTimer <= 0) this.beginSilence();
-        break;
-      case 'silent':
-        this.updateSilence(dt, elapsed);
-        break;
-    }
+    this.hush = this.hymn !== 'sing' || this.calls > 0;
+    this.dread = THREE.MathUtils.lerp(this.dread, quiet ? 0.55 + this.proximity * 0.45 : this.hymn === 'slow' ? 0.6 : 0.16, 1 - Math.exp(-2 * dt));
+    const eyes = this.copies.some((_, i) => this.myMask & (1 << i));
+    this.objective = this.flying
+      ? 'WASD MOVE IT · E LET GO'
+      : this.waiting() ?? (quiet
+        ? eyes ? 'HOLD IT STILL' : 'IT MOVES WHEN YOU ARE NOT LOOKING'
+        : lift ? 'THE LIFT' : this.phone >= 0 && this.ringT > 0 ? 'ANSWER THE PHONE' : '');
+    this.readout = this.dark > 0 ? '' : quiet ? 'TAPE: SILENCE' : `TAPE: HYMN ${Math.max(0, Math.ceil(this.tape))}`;
+    this.readoutWarn = quiet || this.tape < 7 || p.speed > 3.6;
   }
 
-  /** Ceiling lamps and room lights die from the far office end (z = -4) inward, manager's office going dark last. */
-  private applyWindowPower(h: LevelHost, power: number): void {
-    const minZ = -38.6;
-    const maxZ = -4.0;
-    const cutoff = maxZ - power * (maxZ - minZ + 0.02);
-    if (this.panelMesh?.instanceColor) {
-      const col = this._tint;
-      for (let i = 0; i < this.panelZ.length; i++) {
-        const dist = cutoff - this.panelZ[i];
-        const b = this.panelBase[i] * (dist >= 0 ? 0.5 + 0.5 * THREE.MathUtils.smoothstep(dist, 0, 4) : 0.025);
-        this.panelMesh.setColorAt(i, col.setScalar(b));
-      }
-      this.panelMesh.instanceColor.needsUpdate = true;
-      this.panelMat.color.setRGB(1 - 0.5 * power, 0.91 * (1 - 0.5 * power), 0.66 * (1 - 0.5 * power));
-    }
-    let killed = 0;
-    for (const idx of this.lightOrder) {
-      const l = this.officeLights[idx];
-      if (!l) continue;
-      if (l.position.z > cutoff) {
-        l.intensity = 0;
-        killed++;
-      }
-    }
-    if (killed > this.rowKilled) {
-      for (let k = this.rowKilled; k < killed; k++) {
-        const l = this.officeLights[this.lightOrder[k]];
-        if (!l) continue;
-        void h.audio.playOneShot('sfx_switch', {
-          volume: 0.42,
-          rate: 0.96 - k * 0.05,
-          position: l.position.clone(),
-          refDistance: 6,
-          maxDistance: 46,
-        });
-      }
-      h.glitch(0.08);
-    }
-    this.rowKilled = killed;
-    this.hemi.intensity = THREE.MathUtils.lerp(0.30, 0.08, power);
-  }
+  private tint = new THREE.Color();
 
-  /**
-   * The terminal kill-switch scare (replaces the giant face at the window):
-   * lights die row by row -> the glass turns into a dark mirror where YOUR reflection trails half a second
-   * behind your movements while the office behind it fills with standing silhouettes -> power slams back.
-   */
-  private updateWindowFace(dt: number, elapsed: number): void {
+  private updateSafe(dt: number, elapsed: number): void {
     const h = this.host;
     const p = h.player;
-    const before = this.faceTimer;
-    this.faceTimer += dt;
-    const t = this.faceTimer;
-    const past = (at: number): boolean => before < at && t >= at;
+    if (this.ride) return;
+    const k = this.dark > 0 ? 0.05 : this.gunBy ? 0.55 + 0.1 * Math.sin(elapsed * 17) * Math.sin(elapsed * 5.3) : 1;
+    this.lit = THREE.MathUtils.lerp(this.lit, k, 1 - Math.exp(-9 * dt));
+    this.set.archLights.forEach((l) => (l.intensity = (l.userData.base as number) * this.lit * 1.5));
+    this.space = 'concrete';
+    this.hush = true;
+    if (p.pos.z > ARCH.z0 + 1) this.say('yellow_f54');
+    if (this.myMask & AUDITOR_BIT) this.later(1.2, () => this.say('yellow_f54_rule', true));
+    if (this.auditor.moving && !this.auditor.seen && !this.gunBy) this.say('yellow_f54_back');
+    this.dread = THREE.MathUtils.lerp(this.dread, 0.35 + this.proximity * 0.6, 1 - Math.exp(-2 * dt));
+    const seen = (this.myMask & AUDITOR_BIT) !== 0;
+    this.objective = this.dialing
+      ? 'A D TURN IT · E SET · S LEAVE'
+      : this.waiting() ?? (this.gunBy ? 'BACK TO THE LIFT' : seen ? 'IT ONLY MOVES WHEN YOU LOOK' : this.dialed >= 3 ? 'THE SAFE' : 'THE SAFE IS BEHIND IT');
+    this.readout = 'FL −54';
+    this.readoutWarn = this.auditor.moving && this.auditor.seen;
+  }
 
-    // Record the player's own body so the reflection can trail it.
-    if (t > 3.2) {
-      this.mirrorHist.push({ x: p.pos.x, z: p.pos.z, yaw: p.yaw, t: elapsed, moving: p.speed > 0.35 });
-      while (this.mirrorHist.length > 2 && this.mirrorHist[0].t < elapsed - 1.6) this.mirrorHist.shift();
-    }
+  private updateDeck(dt: number): void {
+    const h = this.host;
+    const p = h.player;
+    if (this.ride) return;
+    const y = FLOORS.deck;
+    const t0 = this.stageT;
+    this.stageT += dt;
+    const past = (at: number): boolean => t0 < at && this.stageT >= at;
+    this.space = 'chamber';
+    this.hush = true;
+    this.readout = 'FL −110';
+    this.readoutWarn = this.stage !== 'wait';
+    const here = p.pos.z > PLAT.z0 + 0.6;
 
-    // Stage 1: lights fail row by row (0.7 → 4.4s), then slam back on (11.4 → 12.3s).
-    const power = t < 11.4 ? THREE.MathUtils.clamp((t - 0.7) / 3.7, 0, 1) : t < 12.3 ? 1 - THREE.MathUtils.clamp((t - 11.4) / 0.9, 0, 1) : 0;
-    this.applyWindowPower(h, power);
-
-    if (past(0.5)) h.horror.holdBreath(3.5);
-    if (past(4.5)) {
-      h.horror.occludedKnock(new THREE.Vector3(PANE.x, 1.6, PANE.z), 2, true);
-      h.horror.glassStress(new THREE.Vector3(PANE.x, 1.6, PANE.z), 0.95);
-    }
-    if (past(4.8)) {
-      h.horror.stinger(0.92, 2.2);
-      h.shake(0.022);
-      h.glitch(0.55);
+    if (this.stage === 'wait') {
+      this.objective = 'THE FAR END';
+      this.dread = 0.4;
+    } else if (this.stage === 'race') {
+      const mine = this.copies.find((c) => c.owner === this.me && c.mode !== 'off');
+      const mark = (z: number): number => Math.round(THREE.MathUtils.clamp((z - DOOR_Z) / RUN, 0, 1) * 100);
+      this.readout = mine && !here ? `YOU ${mark(p.pos.z)} · IT ${mark(mine.group.position.z)}` : 'FL −110';
+      this.objective = here ? 'WAIT FOR THEM' : 'LOOK AT IT, OR OUTRUN IT';
+      this.dread = 0.75;
+      const s = this.sweep;
+      const hold = this.alive && !here && s.phase === 2 && Math.hypot(p.pos.x - s.x, p.pos.z - s.z) < 2.1;
+      if (hold && !this.pinned) {
+        h.horror.eyeLockOn(this.eye.group.position, 1);
+        h.shake(0.02);
+        this.say('yellow_pin', true);
+      }
+      this.pinned = hold;
+      if (hold) this.objective = 'IT IS LOOKING AT YOU';
+    } else if (this.stage === 'glass') {
+      this.updateGlass(dt, past);
+    } else {
+      this.objective = 'RUN';
       this.dread = 1;
-    }
-    if (past(5.4)) this.cue('window', 'yellow_window', true);
-    if (past(8.8)) this.cue('term', 'yellow_terminal', false);
-    if (past(11.4)) {
-      void h.audio.playOneShot('sfx_switch', { volume: 0.55, rate: 0.8 });
-      h.flash(0.2);
-    }
-    if (past(12.2)) this.cue('liftgo', 'yellow_elevator_go');
-
-    // Stage 2: dark glass = mirror. Reflection + standing silhouettes live inside the dark mirrored room from 4.4s to 11.45s.
-    const scareOn = t > 4.4 && t < 11.45;
-    this.windowReflectBackdrop.visible = scareOn;
-    this.scareSilhouettes.children.forEach((g, i) => (g.visible = t > 4.9 + i * 0.22 && t < 11.45));
-    this.mirrorSelf.group.visible = scareOn;
-    const dark = t < 4.4 ? 0 : t < 11.4 ? THREE.MathUtils.smoothstep(t, 4.15, 4.6) : 1 - THREE.MathUtils.smoothstep(t, 11.4, 11.9);
-    this.paneMat.opacity = 0.14 + dark * 0.42;
-    this.paneMat.color.setRGB(
-      THREE.MathUtils.lerp(0.847, 0.045, dark),
-      THREE.MathUtils.lerp(0.651, 0.05, dark),
-      THREE.MathUtils.lerp(0.22, 0.065, dark)
-    );
-    if (scareOn) {
-      // Half a second behind the player: same x, mirrored z across the glass, mirrored yaw.
-      const target = elapsed - 0.5;
-      let snap = this.mirrorHist[0] ?? { x: p.pos.x, z: p.pos.z, yaw: p.yaw, t: elapsed, moving: false };
-      for (let i = this.mirrorHist.length - 1; i >= 0; i--) {
-        if (this.mirrorHist[i].t <= target) {
-          snap = this.mirrorHist[i];
-          break;
-        }
+      if (this.alive && !this.leaving && p.pos.distanceTo(EXIT) < 1.7) {
+        this.leaving = true;
+        h.leave();
       }
-      this.mirrorSelf.group.position.set(snap.x, FLOORS.office, 2 * PANE.z - snap.z);
-      this.mirrorSelf.group.rotation.y = -snap.yaw;
-      this.mirrorSelf.play(snap.moving ? 'Walk' : 'Idle', 1);
-      // Late tell: after a few seconds the reflection tilts its head on its own.
-      const tilt = THREE.MathUtils.smoothstep(t, 9.2, 9.8);
-      this.mirrorSelf.headTurn.x = tilt * 0.3;
-      this.mirrorSelf.headTurn.z = tilt * 0.62;
-      this.mirrorSelf.update(dt);
     }
-  }
+    if (this.pinned) this.speedScale = 0;
 
-  private sing(phrases = 2 + (this.silences % 2)): void {
-    this.hymn = 'sing';
-    for (let i = 0; i < phrases; i++) {
-      this.schedule(i * 7900, () => {
-        if (this.hymn !== 'sing' || this.floor !== 'office' || this.ride) return;
-        const a = i * 2.4 + this.silences;
-        const p = this.host.player.pos;
-        this.host.horror.hymn({ pos: new THREE.Vector3(p.x + Math.sin(a) * 5, 1.2, p.z + Math.cos(a) * 5), power: 1.5 });
-      });
+    if (p.pos.y < y - 1.2 && !this.falling) {
+      this.falling = true;
+      h.horror.stinger(1, 1.4);
     }
-    this.hymnTimer = phrases * 7.9;
+    if (p.pos.y < y - 12 && this.alive && !this.over) this.caught('fall');
   }
 
-  private windDown(): void {
-    this.hymn = 'slow';
-    this.hymnTimer = this.host.horror.hymn({ power: 1.3, slow: 0.52, detune: -420 }) || 4;
-    if (this.silences === 0) this.host.voice.line('yellow_hymn_warn', true);
-  }
-
-  private get silenceLength(): number {
-    return 8.5 + Math.min(3.5, this.silences);
-  }
-
-  private beginSilence(): void {
+  private updateGlass(dt: number, past: (at: number) => boolean): void {
     const h = this.host;
-    const p = h.player;
-    this.hymn = 'silent';
-    this.hymnTimer = this.silenceLength;
-    this.grace = 0.85;
-    h.camera.getWorldPosition(this._camPos);
-    h.camera.getWorldDirection(this._camDir);
-    // Set it down behind you, outside the view cone. If there is nowhere behind (player backed into a
-    // corner), it waits one wind-down instead of popping into the open.
-    const placed = this.mimic.placeBehind(
-      p.pos,
-      this._camPos,
-      this._camDir,
-      (x, z) => Math.abs(x) < 18.6 && z > -31.8 && z < 6.2,
-      this.walls.office
-    );
-    this.mimic.setActive(placed);
-    if (placed) h.horror.auditorScrape(this.mimic.group.position, false);
-    h.horror.holdBreath(this.hymnTimer);
-    void h.audio.playOneShot('sfx_switch', { volume: 0.5, rate: 0.6 });
+    const y = FLOORS.deck;
+    const g = new THREE.Vector3(GLASS.x, y + 2, GLASS.z);
+    const t = this.stageT;
+    // It puts them in a row, the way it likes them
+    this.pinned = this.alive && t > 1.4;
+    if (this.pinned && t < 4.2) {
+      const p = h.player;
+      const crew = this.roster();
+      const k = 1 - Math.exp(-2.4 * dt);
+      p.pos.x += (GLASS.x + (Math.max(0, crew.indexOf(this.me)) - (crew.length - 1) / 2) * 1.1 - p.pos.x) * k;
+      p.pos.z += (PLAT.z1 - 6.6 - p.pos.z) * k;
+      const turn = Math.atan2(Math.sin(Math.PI - p.yaw), Math.cos(Math.PI - p.yaw));
+      p.yaw += turn * k;
+      p.pitch += (0.1 - p.pitch) * k;
+    }
+    this.dread = Math.min(1, 0.6 + t * 0.025);
+    this.objective = t < 6 ? '' : this.gunBy === this.me || t > 13 ? 'SHOOT IT' : 'IT HAS ALL OF YOU';
+    for (let r = 0; r < 4; r++) {
+      if (past(1.2 + r * 0.5)) {
+        this.set.glassLight(r + 1);
+        h.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 1 + r * 0.05, position: g, refDistance: 10 });
+      }
+      if (past(7.5 + r * 2.4)) {
+        this.set.rise(r);
+        h.audio.playOneShot('sfx_creak', { volume: 0.55, rate: 0.6 + r * 0.06, maxDuration: 0.8, position: g, refDistance: 10 });
+        h.shake(0.012 + r * 0.006);
+      }
+    }
+    if (past(1.6)) this.say('yellow_glass', true);
+    if (past(7)) this.say('yellow_glass2', true);
+    if (past(5)) {
+      if (this.gunBy === this.me && this.alive) {
+        if (!h.rig.strange) this.arm();
+        h.rig.ammo = Math.max(1, h.rig.ammo);
+        h.rig.setPistolDrawn(true);
+      }
+    }
+    if (t > 13 && this.alive && h.rig.ammo < 1) h.rig.ammo = 1;
+    for (let i = 0; i < 3; i++) {
+      if (past(12 + i * 2.5)) {
+        this.set.crack(0.25 + i * 0.25);
+        h.horror.occludedKnock(g, 1, true);
+        h.shake(0.04);
+      }
+    }
+    if (past(WAIT_GLASS)) this.caught('late');
   }
 
-  private readonly mimicBounds = (x: number, z: number): boolean => Math.abs(x) < 19 && z > -32.6 && z < 6.6;
+  // --------------------------------------------------------------------------------------------------------- between floors
 
-  private updateSilence(dt: number, elapsed: number): void {
-    const h = this.host;
-    const p = h.player;
-    h.camera.getWorldPosition(this._camPos);
-    h.camera.getWorldDirection(this._camDir);
-    const res = this.mimic.update(dt, elapsed, p.pos, this._camPos, this._camDir, true, this.mimicBounds, this.walls.office);
-    if (res.stepTick && res.dist < 16) {
-      void h.audio.playOneShot('sfx_step_thud', {
-        volume: THREE.MathUtils.clamp(0.45 * (1 - res.dist / 17), 0.08, 0.42),
-        rate: 0.78 + Math.random() * 0.1,
-        lowpassHz: 950,
-        position: this.mimic.group.position.clone(),
-        refDistance: 4,
-        maxDistance: 18,
-      });
-    }
-    this.dread = THREE.MathUtils.lerp(this.dread, Math.max(0.5, res.dread), dt * 2.4);
-    this.proximity = THREE.MathUtils.clamp(1 - res.dist / 17, 0, 1);
-
-    if (res.caught && !this.over) {
-      // Static catch, no "eaten-respawn" loop: the tape blacks out and you come to at the elevator.
-      this.mimic.setActive(false);
-      this.proximity = 0;
-      h.horror.stinger(1.15, 1.6);
-      h.glitch(0.88);
-      h.shake(0.05);
-      h.blackout(0.95);
-      h.flash(0.2);
-      p.pos.copy(this.spawnPos);
-      p.yaw = 0;
-      p.pitch = 0;
-      this.grace = 3;
-      this.sing(1);
-      this.cue('mimic_caught', 'yellow_mimic_caught', true);
-      return;
-    }
-
-    if (this.hymnTimer <= 0) {
-      this.mimic.setActive(false);
-      this.proximity = 0;
-      this.silences++;
-      this.sing();
-      if (this.silences === 1) h.voice.line('yellow_hymn_safe', true);
-    }
-  }
-
-  /**
-   * Reinvented Yellow Elevator Descent (NO MORE VIOLET 13TH-FLOOR WATCHER DUPLICATE!):
-   * Pitch-black spatial-HRTF breathing crowd shifting politely around you while OCCUPANCY climbs 1 -> 15,
-   * leaving 10 greasy hatted stains + YOUR hatless silhouette on the cab walls when the light returns!
-   */
   private updateRide(dt: number): void {
     const r = this.ride!;
     const h = this.host;
     const p = h.player;
+    const s = this.set;
     const t0 = r.t;
     r.t += dt;
     const past = (at: number): boolean => t0 < at && r.t >= at;
     this.cabOpen = THREE.MathUtils.lerp(this.cabOpen, 0, dt * 4);
-    p.pos.x = THREE.MathUtils.clamp(p.pos.x, CAB.x - 0.9, CAB.x + 0.9);
-    p.pos.z = THREE.MathUtils.clamp(p.pos.z, CAB.z - 0.9, CAB.z + 0.9);
+    p.pos.x = THREE.MathUtils.clamp(p.pos.x, CAB.x - 1.2, CAB.x + 1.2);
+    p.pos.z = THREE.MathUtils.clamp(p.pos.z, CAB.z - 1.2, CAB.z + 1.2);
     this.hush = true;
     this.space = 'concrete';
     h.shake(0.0035);
-    if (Math.floor(t0 / 1.9) !== Math.floor(r.t / 1.9)) {
-      void h.audio.playOneShot('sfx_step_thud', { volume: 0.12, rate: 0.5, lowpassHz: 300 });
-    }
-
+    if (Math.floor(t0 / 1.9) !== Math.floor(r.t / 1.9)) h.audio.playOneShot('sfx_step_thud', { volume: 0.12, rate: 0.5, lowpassHz: 300 });
     const a = r.to === 'safe' ? 115 : -54;
     const b = r.to === 'safe' ? -54 : -110;
-    const f = Math.round(THREE.MathUtils.lerp(a, b, THREE.MathUtils.smoothstep(r.t, 1.2, r.dur - 1)));
-    this.readout = `FL ${f < 0 ? '−' : ''}${Math.abs(f)}`;
+    this.readout = `FL ${MIN(Math.round(THREE.MathUtils.lerp(a, b, THREE.MathUtils.smoothstep(r.t, 1.2, r.dur - 1))))}`;
     this.readoutWarn = false;
     this.objective = '';
+    // Whoever was lost upstairs is standing in here when the light comes back
+    const raise = (): void => {
+      if (h.leads && h.online) h.raiseDead?.(new THREE.Vector3(CAB.x, FLOORS[this.floor], CAB.z));
+    };
 
     if (r.to === 'safe') {
-      if (past(1.0)) this.cue('r1', 'yellow_ride_1', true);
+      if (past(1.0)) this.say('yellow_ride_1', true);
       if (past(3.8)) {
         h.horror.vacuumDrop(0.75);
         h.horror.elevatorCrowdBreath(new THREE.Vector3(CAB.x, FLOORS.office + 1.5, CAB.z), 6.8);
       }
-      if (r.t > 3.8 && r.t < 4.5) {
-        this.cabLight.intensity = Math.random() < 0.45 ? 0.18 : 1.6;
-      }
+      if (r.t > 3.8 && r.t < 4.5) s.cabLight.intensity = Math.random() < 0.45 ? 0.18 : 1.6;
       if (r.t >= 4.5 && r.t < 10.4) {
-        // Dim flickering emergency amber (0.42) while 14 invisible passengers press around you!
-        this.cabLight.color.setHex(0xd8882c);
-        this.cabLight.intensity = 0.42 + (Math.sin(r.t * 19) > 0.84 ? 0.24 : -0.14 * (Math.sin(r.t * 31) > 0.7 ? 1 : 0));
+        s.cabLight.color.setHex(0xd8882c);
+        s.cabLight.intensity = 0.42 + (Math.sin(r.t * 19) > 0.84 ? 0.24 : -0.14 * (Math.sin(r.t * 31) > 0.7 ? 1 : 0));
         this.dread = 0.85;
-        const occ = r.t < 5.8 ? 4 : r.t < 7.4 ? 9 : 15;
-        this.stamp = `OCCUPANCY ${occ} · OVERLOAD`;
-        this.marks.visible = r.t > 7.2;
+        const crew = this.roster().length;
+        this.stamp = `OCCUPANCY ${crew + (r.t < 5.8 ? 3 : r.t < 7.4 ? 8 : 14)} · OVERLOAD`;
+        s.marks.visible = r.t > 7.2;
       }
-      if (past(5.8)) h.voice.line('yellow_ride_2', true);
+      if (past(5.8)) this.say('yellow_ride_2', true);
       if (past(7.8)) h.horror.hymn({ power: 1.55, slow: 0.92, detune: -700 });
+      if (past(10.2)) raise();
       if (past(10.4)) {
         h.flash(0.35);
-        this.marks.visible = true;
-        if (this.ownMark) this.ownMark.visible = true;
+        s.marks.visible = true;
+        if (s.ownMark) s.ownMark.visible = true;
         this.stamp = null;
-        this.cabLight.color.setHex(0xffe2a0);
+        s.cabLight.color.setHex(0xffe2a0);
         h.horror.stinger(0.55, 1.1);
       }
-      if (past(11.1)) h.voice.line('yellow_ride_3', true);
+      if (past(11.1)) this.say('yellow_ride_3', true);
       if (r.t > 10.4) {
-        this.cabLight.intensity = 6.5;
+        s.cabLight.intensity = 6.5;
         this.dread = 0.45;
       }
-    }
-    if (r.to === 'deck') {
-      if (past(1.0)) this.cue('marks', 'yellow_marks', true);
-      if (past(4.8)) h.horror.holdBreath(3.0);
-      if (r.t > 4.8 && r.t < 5.6) this.cabLight.intensity = Math.random() < 0.5 ? 0.22 : 4.5;
+    } else {
+      if (past(1.0)) this.say('yellow_marks', true);
+      if (past(4.8)) h.horror.holdBreath(3);
+      if (r.t > 4.8 && r.t < 5.6) s.cabLight.intensity = Math.random() < 0.5 ? 0.22 : 4.5;
       if (past(5.6)) {
         h.blackout(0.45);
-        this.marks.visible = false;
+        s.marks.visible = false;
         h.horror.breath(-0.4, 1);
+        raise();
       }
-      if (r.t > 5.6) this.cabLight.intensity = 4;
+      if (r.t > 5.6) s.cabLight.intensity = 4;
     }
-    if (r.t >= r.dur) {
-      this.floor = r.to;
-      const y = FLOORS[r.to];
-      p.pos.y = y;
-      this.cab.position.y = y;
-      this.ride = null;
-      this.stamp = null;
-      h.audio.playElevatorCue('ding');
-      void h.audio.playOneShot('sfx_creak', { volume: 0.4, rate: 1.1, maxDuration: 0.7 });
-      this.setAir();
-      this.syncFloorVisibility();
-      if (r.to === 'deck') this.cue('f110', 'yellow_f110');
+    if (r.t < r.dur) return;
+    this.ride = null;
+    this.stamp = null;
+    this.arrive(r.to);
+    h.audio.playElevatorCue('ding');
+    h.audio.playOneShot('sfx_creak', { volume: 0.4, rate: 1.1, maxDuration: 0.7 });
+  }
+
+  private arrive(to: Floor): void {
+    this.floor = to;
+    this.host.player.pos.y = FLOORS[to];
+    this.set.cabLight.intensity = 5;
+    this.grace = 3;
+    this.boardT = -1;
+    this.dark = 0;
+    this.setAir();
+    if (to === 'safe') {
+      this.auditor.put(POST.x, POST.z, Math.PI);
+    } else if (to === 'deck') {
+      this.stage = 'wait';
+      this.stageT = 0;
+      this.eye.group.position.set((A_X + B_X) / 2, FLOORS.deck + 6.4, DOOR_Z + 26);
+      this.eye.dead = false;
+      this.set.glassReset();
+      this.say('yellow_f110');
+      if (this.gunBy === this.me && this.host.rig.ammo < 2) this.host.rig.ammo = 2;
     }
   }
 
   private setAir(): void {
-    const deck = this.floor === 'deck';
-    const c = new THREE.Color(deck ? 0x261d09 : 0x1c1608);
-    this.scene.background = c;
+    const f = this.floor;
+    const c = this.tint.setHex(f === 'deck' ? 0x261d09 : f === 'safe' ? 0x171205 : 0x281f08);
+    (this.scene.background as THREE.Color).copy(c);
     this.fog.color.copy(c);
-    this.fog.density = deck ? 0.0135 : 0.042;
-    this.hemi.intensity = deck ? 0.20 : 0.30;
-    this.officeLights.forEach((l) => (l.intensity = 0));
+    this.fog.density = f === 'deck' ? 0.0135 : f === 'safe' ? 0.036 : 0.03;
+    this.hemi.intensity = f === 'deck' ? 0.36 : 0.2;
+    this.set.office.visible = f === 'office' && !this.ride;
+    this.set.archive.visible = f === 'safe' && !this.ride;
+    this.set.deck.visible = f === 'deck' && !this.ride;
   }
 
-  private along(x: number, z: number): number {
-    if (x > PATH[1][0] - WALK_W / 2) return z - PATH[0][1];
-    if (x > PATH[2][0] + WALK_W / 2) return LEG_1 + (PATH[1][0] - x);
-    return LEG_1 + LEG_2 + Math.max(0, z - PATH[2][1]);
-  }
-
-  /** The walkway starts shearing just 6m behind your heels with metallic structural shearing groans! */
-  private startCollapse(s: number): void {
-    const h = this.host;
-    const p = h.player;
-    this.deckPhase = 'collapsing';
-    this.deckFront = Math.max(0, s - 6.0);
-    this.dread = 0.86;
-    h.horror.vacuumDrop(0.85);
-    const shearPos = new THREE.Vector3(p.pos.x, FLOORS.deck, p.pos.z - 5);
-    void h.audio.playOneShot('sfx_creak', {
-      volume: 0.92,
-      rate: 0.42,
-      maxDuration: 1.8,
-      position: shearPos,
-      refDistance: 9,
-      maxDistance: 70,
-    });
-    void h.audio.playOneShot('sfx_slam', {
-      volume: 0.9,
-      rate: 0.45,
-      position: shearPos,
-      refDistance: 9,
-      maxDistance: 70,
-    });
-    this.schedule(650, () => {
-      h.audio.playSubDrop(0.95, 2.2);
-      void h.audio.playOneShot('sfx_creak', { volume: 0.85, rate: 0.36, maxDuration: 1.8, position: shearPos });
-      void h.audio.playOneShot('sfx_slam', { volume: 0.85, rate: 0.38, position: shearPos });
-      h.horror.stinger(1.05, 2.2);
-      h.shake(0.06);
-      h.glitch(0.75);
-    });
-    this.cue('collapse', 'yellow_crawler_wakes', true);
-  }
-
-  /** At the end of the gantry the glass wakes: a copy of Floor +115 with a copy of you at every desk. */
-  private startReveal(s: number): void {
-    const h = this.host;
-    this.deckPhase = 'reveal';
-    this.deckFront = Math.min(this.deckFront, s - 4.5);
-    this.revealT = 0;
-    this.exitReady = false;
-    this.exitRift.group.visible = false;
-    this.copySelf.group.visible = false;
-    this.copySelf.reach = 0;
-    this.copySelf.headTurn.set(0, 0, 0);
-    this.copyShot = false;
-    this.copyShotT = -1;
-    this.copySatSfx = false;
-    this.copyPoundsFired = 0;
-    this.exitReadyTime = 0;
-    this.copyGun.visible = false;
-    if (this.copyCrackMesh) {
-      this.copyCrackMesh.visible = false;
-      (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.0;
-    }
-    this.copyRows.forEach((r, i) => {
-      r.visible = false;
-      this.copyLampMats[i]?.color.setHex(0x181308);
-      for (const st of this.copyStanders[i] ?? []) {
-        st.position.y = st.userData.baseY as number;
-        if (typeof st.userData.baseZ === 'number') st.position.z = st.userData.baseZ as number;
-      }
-    });
-    this.copyInterior.visible = true;
-    if (this.copyDarkBacking) this.copyDarkBacking.visible = false;
-    if (this.copyOfficeLight) this.copyOfficeLight.intensity = 14;
-    this.copyWindowMat.fog = false;
-    this.copyWindowMat.needsUpdate = true;
-    this.copyWindowMat.opacity = 0.42;
-    this.copyWindowMat.color.setHex(0xffd98a);
-    // The revolver always has one round left for the glass.
-    if (!h.rig.strange) h.rig.setStrangeGun(true, 1);
-    else if (h.rig.ammo < 1) h.rig.ammo = 1;
-    h.rig.setPistolDrawn(true);
-    h.horror.vacuumDrop(0.7);
-    h.horror.holdBreath(5.5);
-    void h.audio.playOneShot('sfx_slam', {
-      volume: 0.5,
-      rate: 0.4,
-      position: new THREE.Vector3(PATH[3][0], FLOORS.deck, Z_GLASS),
-      refDistance: 8,
-      maxDistance: 60,
-    });
-  }
-
-  private updateReveal(h: LevelHost, dt: number, elapsed: number): void {
-    const p = h.player;
-    const y = FLOORS.deck;
-    const zGlass = Z_GLASS;
-    const t0 = this.revealT;
-    this.revealT += dt;
-    const t = this.revealT;
-    const past = (at: number): boolean => t0 < at && t >= at;
-    // Two distinct dramatic paths:
-    // - Path A (player shoots): copies drop back to chairs, double raises its own revolver -> muzzle flash blackout at copyShotT + 6.0s!
-    // - Path B (player holds fire): copies advance toward the glass while double POUNDS on the pane 3 times cracking it -> blackout at 12.6s!
-    const endAt = this.copyShot ? Math.max(12.2, this.copyShotT + 6.0) : 12.6;
-    const sitT = this.copyShot ? THREE.MathUtils.smoothstep(t, this.copyShotT + 0.12, this.copyShotT + 0.85) : 0;
-    const armT = this.copyShot ? THREE.MathUtils.smoothstep(t, this.copyShotT + 0.65, this.copyShotT + 1.85) : 0;
-    const advanceT = !this.copyShot ? THREE.MathUtils.smoothstep(t, 6.4, 11.4) : 0;
-
-    // Attach copyGun directly onto copySelf.foreR once player.glb finishes loading so it raises WITH the reflection's arm!
-    if (!this.copyGunAttached && this.copySelf.foreR) {
-      this.copyGunAttached = true;
-      this.copyGun.removeFromParent();
-      this.copyGun.position.set(0.0, -0.24, 0.04);
-      this.copyGun.rotation.set(Math.PI * 0.5, 0, 0);
-      this.copySelf.foreR.add(this.copyGun);
-    }
-
-    // The glass clears to crisp observation clarity (0.03 opacity, no yellow frosted haze); four rows light up.
-    this.copyWindowMat.opacity = THREE.MathUtils.lerp(0.38, 0.03, THREE.MathUtils.smoothstep(t, 0.2, 1.6));
-    // At the end the glass turns opaque and dead black.
-    const soot = THREE.MathUtils.smoothstep(t, endAt - 0.25, endAt);
-    if (soot > 0) {
-      this.copyWindowMat.opacity = THREE.MathUtils.lerp(this.copyWindowMat.opacity, 0.86, soot);
-      this.copyWindowMat.color.setRGB(
-        THREE.MathUtils.lerp(1, 0.045, soot),
-        THREE.MathUtils.lerp(0.85, 0.04, soot),
-        THREE.MathUtils.lerp(0.54, 0.028, soot)
-      );
-    }
-    for (let r = 0; r < this.copyRows.length; r++) {
-      const onAt = 0.45 + r * 0.42;
-      if (t > onAt && !this.copyRows[r].visible) {
-        this.copyRows[r].visible = true;
-        this.copyLampMats[r].color.setHex(0xffdc86);
-        void h.audio.playOneShot('sfx_switch', {
-          volume: 0.42,
-          rate: 1.04 + r * 0.04,
-          position: this._vA.set(PATH[3][0], y + 4.4, zGlass + 3.95 + r * 4.2),
-          refDistance: 7,
-          maxDistance: 70,
-        });
-        h.glitch(0.1);
-      }
-      // Every copy rises from its chair a row at a time — and if you refuse to shoot, they march closer to the glass!
-      const rise = THREE.MathUtils.smoothstep(t, 1.8 + r * 0.3, 2.7 + r * 0.3) * (1 - sitT);
-      for (const st of this.copyStanders[r] ?? []) {
-        if (typeof st.userData.baseZ !== 'number') st.userData.baseZ = st.position.z;
-        st.position.y = (st.userData.baseY as number) + rise * 0.44;
-        st.position.z = (st.userData.baseZ as number) - advanceT * 2.1;
-      }
-    }
-
-    if (past(0.9)) this.cue('final_reveal', 'yellow_final_reveal', true);
-    if (past(3.8) && !this.copyShot) this.cue('final_turn', 'yellow_final_turn', false);
-    // Path B (Player holds fire): double pounds heavily on the glass 3 times, cracking it progressively!
-    if (!this.copyShot && !this.exitReady) {
-      const poundTimes = [7.2, 8.9, 10.6];
-      for (let pi = 0; pi < poundTimes.length; pi++) {
-        if (this.copyPoundsFired === pi && t >= poundTimes[pi]) {
-          this.copyPoundsFired = pi + 1;
-          h.horror.occludedKnock(this._vA.set(PATH[3][0], y + 1.8, zGlass), 1, true);
-          h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.8, zGlass), 0.75 + pi * 0.12);
-          h.shake(0.028 + pi * 0.012);
-          h.glitch(0.24 + pi * 0.12);
-          if (this.copyCrackMesh) {
-            this.copyCrackMesh.visible = true;
-            (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.28 + pi * 0.26;
-          }
-        }
-      }
-    }
-    if (this.copyShot) {
-      if (t > this.copyShotT + 0.55) this.cue('final_remind', 'yellow_final_remind', true);
-      if (t > this.copyShotT + 2.8) this.cue('final_reflect', 'yellow_final_reflect', false);
-      if (!this.copySatSfx && sitT > 0.4) {
-        this.copySatSfx = true;
-        void h.audio.playOneShot('sfx_slam', {
-          volume: 0.34,
-          rate: 0.82,
-          position: this._vA.set(PATH[3][0], y + 1.2, zGlass + 5),
-          refDistance: 8,
-          maxDistance: 60,
-        });
-        void h.audio.playOneShot('sfx_creak', {
-          volume: 0.32,
-          rate: 0.7,
-          maxDuration: 0.8,
-          position: this._vA.set(PATH[3][0], y + 1.2, zGlass + 7),
-          refDistance: 8,
-          maxDistance: 60,
-        });
-      }
-    }
-
-    // Your own double appears at the glass.
-    if (t > 1.5) {
-      if (!this.copySelf.group.visible) {
-        this.copySelf.group.visible = true;
-        this.copySelf.group.traverse((o) => {
-          const m = o as THREE.Mesh;
-          if (!m.isMesh) return;
-          const mats = Array.isArray(m.material) ? m.material : [m.material];
-          for (const mt of mats) {
-            if (mt && 'fog' in mt) (mt as THREE.MeshStandardMaterial).fog = false;
-          }
-        });
-        this.copySelf.group.position.set(PATH[3][0], y + 0.42, zGlass + 0.70);
-        this.copySelf.group.rotation.y = Math.PI;
-        this.copySelf.play('Idle', 1);
-        h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.6, zGlass), 0.75);
-      }
-      // Step right up against the glass if the player holds fire
-      const pressZ = !this.copyShot ? THREE.MathUtils.lerp(zGlass + 0.70, zGlass + 0.36, advanceT) : zGlass + 0.70;
-      this.copySelf.group.position.z = pressZ;
-      this.copySelf.headTurn.y = this.copyShot ? Math.sin(elapsed * 0.5) * 0.025 : Math.sin(elapsed * 0.8) * 0.09;
-      this.copySelf.headTurn.z = this.copyShot
-        ? armT * 0.05
-        : THREE.MathUtils.smoothstep(t, 2.2, 3.0) * 0.16 + advanceT * 0.24;
-      const poundPulse = !this.copyShot && this.copyPoundsFired > 0 ? Math.abs(Math.sin(elapsed * 5.2)) * 0.35 : 0;
-      const reachAtGlass = THREE.MathUtils.smoothstep(t, 3.4, 4.5);
-      this.copySelf.reach = this.copyShot ? Math.max(reachAtGlass, armT) : Math.min(1.0, reachAtGlass + poundPulse);
-      if (this.copyShot) {
-        this.copyGun.visible = true;
-        if (!this.copyGunAttached) {
-          this.copyGun.position.set(
-            THREE.MathUtils.lerp(-0.3, -0.2, armT),
-            THREE.MathUtils.lerp(0.84, 1.43, armT),
-            THREE.MathUtils.lerp(0.14, 0.36, armT)
-          );
-          this.copyGun.rotation.x = THREE.MathUtils.lerp(0.35, 0, armT);
-        }
-      }
-      this.copySelf.update(dt);
-    }
-
-    this.dread = THREE.MathUtils.lerp(this.dread, t < endAt ? 0.9 : 0.5, dt * 2);
-    this.proximity = THREE.MathUtils.lerp(this.proximity, t < endAt ? 0.85 : 0, dt * 2);
-
-    // The lamps die all at once, the glass goes black, and the way home opens BEHIND you on the gantry pad.
-    if (past(endAt)) {
-      this.copyRows.forEach((r) => (r.visible = false));
-      this.copySelf.group.visible = false;
-      this.copyGun.visible = false;
-      if (this.copyCrackMesh) this.copyCrackMesh.visible = false;
-      this.exitReady = true;
-      this.exitReadyTime = 0;
-      this.exitRift.group.visible = true;
-      h.blackout(0.6);
-      h.glitch(0.35);
-      h.shake(0.03);
-      h.horror.stinger(0.85, 1.8);
-      if (this.copyShot) {
-        h.flash(0.5);
-        h.glitch(0.55);
-        h.shake(0.045);
-      } else {
-        h.audio.playSubDrop(0.95, 2.2);
-      }
-      h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.6, zGlass), 1.0);
-      void h.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.6 });
-      h.voice.line('yellow_final_open', true);
-    }
-
-    // Require 1.5s grace & stepping deliberately into the exit mirror (never auto-exit the instant exitReady flips!)
-    if (this.exitReady && !this.over) {
-      this.exitReadyTime += dt;
-      const rx = this.exitRift.group.position.x;
-      const rz = this.exitRift.group.position.z;
-      if (this.exitReadyTime > 1.5 && Math.hypot(p.pos.x - rx, p.pos.z - rz) < 1.35) {
-        this.over = true;
-        h.leave();
-      }
-    }
-  }
-
-  private resetDeck(): void {
-    for (const seg of this.segments) {
-      seg.fall = 0;
-      seg.mesh.visible = true;
-      seg.mesh.position.y = FLOORS.deck;
-      seg.mesh.rotation.set(0, 0, 0);
-    }
-    this.deckPhase = 'walk';
-    this.deckFront = 0;
-    this.revealT = 0;
-    this.exitReady = false;
-    this.exitRift.group.visible = false;
-    this.copySelf.group.visible = false;
-    this.copySelf.reach = 0;
-    this.copySelf.headTurn.set(0, 0, 0);
-    this.copyShot = false;
-    this.copyShotT = -1;
-    this.copySatSfx = false;
-    this.copyPoundsFired = 0;
-    this.exitReadyTime = 0;
-    this.copyGun.visible = false;
-    if (this.copyCrackMesh) {
-      this.copyCrackMesh.visible = false;
-      (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.0;
-    }
-    if (!this.copyGunAttached) {
-      this.copyGun.position.set(-0.3, 0.84, 0.14);
-      this.copyGun.rotation.set(0.35, 0, 0);
-    }
-    this.copyInterior.visible = false;
-    if (this.copyDarkBacking) this.copyDarkBacking.visible = true;
-    if (this.copyOfficeLight) this.copyOfficeLight.intensity = 0;
-    this.copyRows.forEach((row, i) => {
-      row.visible = false;
-      this.copyLampMats[i]?.color.setHex(0x181308);
-      for (const st of this.copyStanders[i] ?? []) st.position.y = st.userData.baseY as number;
-    });
-    this.copyWindowMat.fog = true;
-    this.copyWindowMat.needsUpdate = true;
-    this.copyWindowMat.opacity = 0.88;
-    this.copyWindowMat.color.setHex(0x2a2110);
-    this.floatCam.position.set(4, FLOORS.deck + 2.4, -20);
-    this.floatLight.intensity = 22;
-  }
-
-  private updateDeck(dt: number, elapsed: number): void {
-    const h = this.host;
-    const p = h.player;
-    const y = FLOORS.deck;
-    const s = this.along(p.pos.x, p.pos.z);
-    this.space = 'chamber';
-    this.readout = 'FL −110';
-    this.hush = true;
-    this.readoutWarn = this.deckPhase !== 'walk';
-
-    // Orbit floatCam 9-12m out sweeping the dark specimen vats far below (never blinding the player's face!)
-    const orbitR = 10.5 + Math.sin(elapsed * 0.27) * 1.5;
-    this._vA.set(
-      p.pos.x + Math.sin(elapsed * 0.32) * orbitR,
-      y + 3.8 + Math.sin(elapsed * 0.72) * 0.45,
-      p.pos.z + Math.cos(elapsed * 0.32) * orbitR
-    );
-    this.floatCam.position.lerp(this._vA, Math.min(1, dt * 1.1));
-    const vatLookX = p.pos.x + Math.sin(elapsed * 0.48) * 8.0;
-    const vatLookZ = p.pos.z + Math.cos(elapsed * 0.48) * 8.0;
-    this.floatCam.lookAt(vatLookX, y - 16, vatLookZ);
-    this.floatLight.position.copy(this.floatCam.position);
-    this.floatLight.target.position.set(vatLookX, y - 16, vatLookZ);
-    this.floatLight.intensity = 18 + Math.sin(elapsed * 19) * 2.5;
-
-    if (s > 8) this.cue('cam', 'yellow_cam');
-    if (s > 14 && this.deckPhase === 'walk') this.cue('crawler', 'yellow_crawler');
-
-    if (this.deckPhase === 'walk') {
-      this.objective = 'KEEP TO THE WALKWAY';
-      this.proximity = THREE.MathUtils.clamp(1 - Math.abs(s - REVEAL_AT) / 48, 0, 0.4);
-      if (s > COLLAPSE_AT) this.startCollapse(s);
-    } else if (this.deckPhase === 'collapsing') {
-      this.objective = 'RUN';
-      if (s > REVEAL_AT) {
-        this.startReveal(s);
-      } else {
-        this.deckFront += dt * COLLAPSE_SPEED;
-        for (const seg of this.segments) {
-          if (seg.s >= this.deckFront || seg.fall > 0) continue;
-          seg.fall = 0.001;
-          if (seg.s < s - 22) continue;
-          void h.audio.playOneShot('sfx_slam', {
-            volume: 0.8,
-            rate: 0.6 + Math.random() * 0.3,
-            position: new THREE.Vector3(seg.x, y, seg.z),
-            refDistance: 6,
-            maxDistance: 60,
-          });
-          h.shake(Math.max(0.012, 0.05 - Math.abs(s - seg.s) * 0.003));
-        }
-        const gap = Math.max(0, s - this.deckFront);
-        this.dread = THREE.MathUtils.lerp(this.dread, 0.84, dt * 2.2);
-        this.proximity = THREE.MathUtils.clamp(1 - gap / 12, 0.15, 1);
-      }
-    }
-
-    if (this.deckPhase === 'reveal') {
-      this.objective = this.exitReady
-        ? 'BEHIND YOU · THE GLASS'
-        : this.copyShot
-          ? 'LOOK AT ITS HAND'
-          : this.revealT > 3.6
-            ? 'SHOOT IT · OR DO NOT'
-            : 'THE GLASS';
-      this.updateReveal(h, dt, elapsed);
-    }
-
-    // Segments already sheared off drop into the vats.
-    for (const seg of this.segments) {
-      if (seg.fall <= 0 || !seg.mesh.visible) continue;
-      seg.fall += dt;
-      seg.mesh.position.y = y - seg.fall * seg.fall * 9;
-      seg.mesh.rotation.set(seg.fall * 0.4, 0, seg.fall * 0.7);
-      if (seg.fall > 3) seg.mesh.visible = false;
-    }
-
-    if (p.pos.y < y - 1.2 && !this.falling) {
-      this.falling = true;
-      h.horror.stinger(1, 1.6);
-    }
-    if (p.pos.y < y - 13 && !this.over) {
-      // Fell into the tanks: a plain retry at the elevator landing, not an "eaten" loop.
-      this.over = true;
-      h.voice.line('yellow_caught', true);
-      h.taken();
-    }
-  }
+  // ------------------------------------------------------------------------------------------------------ somebody coming late
 
   public getSnapshot(tapeTimeSec: number): YellowWorldSnapshot {
     return {
-      floor: this.floor,
-      terminalRead: this.terminalRead,
-      safeOpened: this.safeOpened,
-      gunTaken: this.gunTaken,
-      auditor: this.auditor.getSyncState(),
-      deckPhase: this.deckPhase,
-      exitReady: this.exitReady,
-      tapeTimeSec,
+      ...this.tick(),
+      ride: this.ride && { to: this.ride.to, t: this.ride.t },
+      calls: this.calls, walls: this.maze.encode(), phone: this.phone, combo: this.combo, pilot: this.pilot, dialed: this.dialed,
+      gunBy: this.gunBy, stage: this.stage, stageT: this.stageT, owners: this.owners, tapeTimeSec,
     };
   }
 
-  public applySnapshot(snap: YellowWorldSnapshot): void {
-    const floorChanged = this.floor !== snap.floor;
-    this.floor = snap.floor;
-    this.ride = null;
-    this.terminalRead = this.terminalRead || snap.terminalRead;
-    if (this.terminalRead) this.shutter.position.y = 3.86;
-    this.safeOpened = this.safeOpened || snap.safeOpened;
-    if (this.safeOpened) this.safeOpen = 1;
-    this.gunTaken = this.gunTaken || snap.gunTaken;
-    if (this.gunTaken && this.gunMesh) this.gunMesh.visible = false;
-    this.auditor.applySyncState(snap.auditor);
-    this.deckPhase = snap.deckPhase;
-    this.exitReady = this.exitReady || snap.exitReady;
-    this.exitRift.group.visible = this.exitReady;
-    const y = FLOORS[this.floor];
-    this.cab.position.y = y;
-    if (floorChanged) {
-      this.host.player.pos.set(CAB.x, y, CAB.z);
-      this.setAir();
+  private same(s: YellowWorldSnapshot): boolean {
+    return (
+      s.f === this.floor && s.calls === this.calls && s.dialed === this.dialed && s.gunBy === this.gunBy && s.stage === this.stage &&
+      s.pilot === this.pilot && s.phone === this.phone && (s.ride?.to ?? '') === (this.ride?.to ?? '') && s.combo.join() === this.combo.join() &&
+      (s.f !== 'office' || s.walls === this.maze.encode())
+    );
+  }
+
+  public applySnapshot(s: YellowWorldSnapshot): void {
+    const fresh = this.age < 3;
+    if (this.same(s)) {
+      this.apart = 0;
+      return;
     }
-    this.syncFloorVisibility();
+    const now = performance.now();
+    if (!fresh) {
+      if (!this.apart) this.apart = now;
+      if (now - this.apart < 3500) return;
+    }
+    this.apart = 0;
+    const moved = s.f !== this.floor;
+    this.combo = s.combo;
+    this.calls = s.calls;
+    this.dialed = s.dialed;
+    this.owners = s.owners;
+    if (s.f === 'office' && s.walls !== this.maze.encode()) this.lay(Maze.decode(s.walls));
+    if (s.phone !== this.phone || fresh) {
+      this.setPhone(s.phone);
+      if (!fresh || s.t < TAPE[0] - 4) this.ringT = 0.01;
+    }
+    if (this.set.gun) this.set.gun.visible = !s.gunBy;
+    if (s.gunBy === this.me && this.gunBy !== this.me) this.arm();
+    this.gunBy = s.gunBy;
+    if (this.flying && s.pilot !== this.me) this.stopFlying();
+    this.pilot = s.pilot;
+    this.ride = s.ride && { to: s.ride.to, t: s.ride.t, dur: s.ride.to === 'safe' ? 14 : 9 };
+    if (moved) this.arrive(s.f);
+    else this.setAir();
+    const staged = s.stage !== this.stage;
+    this.stage = s.stage;
+    this.stageT = s.stageT;
+    if (staged && s.f === 'deck') {
+      if (s.stage === 'glass') this.resetGlass();
+      if (s.stage === 'out') {
+        this.eye.shoot();
+        this.set.shatter();
+        this.set.lead(1);
+        this.exitRift.group.visible = true;
+      }
+    }
+    this.owners.forEach((id, i) => this.copies[i] && (this.copies[i].owner = id));
+    const p = this.host.player.pos;
+    if (this.ride) p.set(CAB.x, FLOORS[s.f], CAB.z);
+    else if (moved && this.alive) {
+      this.grace = 5;
+      if (s.f === 'deck' && s.stage !== 'wait') this.toPlatform();
+      else p.set(CAB.x, FLOORS[s.f], CAB.z);
+      this.host.player.yaw = Math.PI;
+    }
+    this.take(s);
   }
 
   public override dispose(): void {
-    this.clearTimers();
-    this.auditor.dispose();
+    this.gone = true;
+    for (const t of this.timers) window.clearTimeout(t);
+    this.voices.dispose();
     super.dispose();
   }
 }

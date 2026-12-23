@@ -130,6 +130,8 @@ export interface NetworkCallbacks {
   onGreenSnapshot: (state: GreenWorldSnapshot) => void;
   onVioletAction: (payload: VioletActionPayload) => void;
   onVioletSnapshot: (state: VioletWorldSnapshot) => void;
+  /** Something small and frequent about the level: where a thing is, where somebody is looking. */
+  onLevelStream?: (from: string, data: unknown) => void;
   onYellowSnapshot?: (state: YellowWorldSnapshot) => void;
   onRedSnapshot: (state: RedWorldSnapshot) => void;
   onGreenMonsterSync?: (state: GreenUncleanSyncState) => void;
@@ -926,6 +928,10 @@ export class NetworkManager {
         break;
       }
 
+      case 'level_stream':
+        this.cb.onLevelStream?.(conn.peer, msg.data);
+        break;
+
       case 'level_action':
         this.handleHostLevelAction({ ...msg.payload, actorId: conn.peer });
         break;
@@ -1086,6 +1092,10 @@ export class NetworkManager {
         }
         this.levelLog = [];
         this.cb.onEnterLevel(msg.area, msg.crossingColor);
+        break;
+
+      case 'level_stream':
+        this.cb.onLevelStream?.('host', msg.data);
         break;
 
       case 'level_action':
@@ -1278,6 +1288,23 @@ export class NetworkManager {
     const payload: LevelActionPayload = { action, actorId: this.myId };
     if (this.isHost()) this.handleHostLevelAction(payload);
     else this.sendToHost({ type: 'level_action', payload });
+  }
+
+  /** From the host to everybody, or from anybody else to the host. Never logged. */
+  public sendLevelStream(data: unknown): void {
+    if (!this.isOnline()) return;
+    if (this.isHost()) this.broadcast({ type: 'level_stream', data });
+    else this.sendToHost({ type: 'level_stream', data });
+  }
+
+  /** Everybody who is dead stands up here. */
+  public hostRaiseDead(pos: [number, number, number]): void {
+    if (!this.isHost() || !this.lobby) return;
+    const puller = this.lobby.players.find((p) => p.alive && !p.extracted);
+    if (!puller) return;
+    for (const p of this.lobby.players) {
+      if (!p.alive) this.handleHostCoop({ kind: 'revive_req', peerId: puller.id, targetId: p.id, pos });
+    }
   }
 
   private handleHostLevelAction(payload: LevelActionPayload): void {

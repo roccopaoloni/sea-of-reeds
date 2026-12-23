@@ -19,7 +19,8 @@ Status: **Implemented** in full (updated 2026-12-15). The Blue walkthrough below
 ### Added in the overhaul
 - **Land camera (hold right mouse, left click to shoot):** the film sees what you cannot. Photographs go up in the Annex (D-056).
 - **Listen for the tone:** the main defence in the game. No blue square, no tone, not Control (D-054).
-- **Hold still:** Green's cellar, Violet's chamber and all of Yellow.
+- **Hold still:** Green's cellar and Violet's chamber.
+- **Look, or look away:** all of Yellow (D-076).
 - **Hold on:** inside an Unclean, brace when it swallows or slide back (D-055).
 - **Turn it over:** every document has a back (D-061).
 

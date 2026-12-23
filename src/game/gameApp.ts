@@ -107,7 +107,7 @@ const HOMECOMING: Record<DiscColor, string> = {
   blue: 'Subject returned. Thirty-seven handprints on the glass. All of them on the far side.',
   green: 'Subject returned. Cable paid out: 53 m. Cable recovered: 61 m.',
   violet: 'Four escorts sent. None returned. Five signed back in.',
-  yellow: 'Subject returned. Camera reel shows sixty-four desks occupied. Same harness at every desk.',
+  yellow: 'Subject returned. The hymn on the tape is in his own voice. We do not have a second subject.',
   red: '',
 };
 
@@ -392,6 +392,7 @@ export class GameApp {
       onGreenSnapshot: (snap) => this.handleNetGreenSnapshot(snap),
       onVioletAction: (payload) => this.handleNetVioletAction(payload),
       onVioletSnapshot: (snap) => this.handleNetVioletSnapshot(snap),
+      onLevelStream: (from, data) => this.level?.onStream(from, data),
       onYellowSnapshot: (snap) => this.handleNetYellowSnapshot(snap),
       onRedSnapshot: (snap) => this.handleNetRedSnapshot(snap),
       onGreenMonsterSync: (sync) => {
@@ -5361,6 +5362,17 @@ export class GameApp {
         }
         return out;
       },
+      raiseDead: (pos) => app.net.hostRaiseDead([pos.x, pos.y, pos.z]),
+      axis: () => {
+        const i = this.input;
+        const on = (a: string, b: string): number => (i.isDown(a) || i.isDown(b) ? 1 : 0);
+        return {
+          x: THREE.MathUtils.clamp(on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft') + i.touchMoveX, -1, 1),
+          y: THREE.MathUtils.clamp(on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown') + i.touchMoveY, -1, 1),
+        };
+      },
+      press: (code) => this.input.consumePress(code),
+      stream: (data) => this.net.sendLevelStream(data),
       isDown: (code) => this.input.isDown(code),
       glitch: (n) => (this.glitchLevel = Math.max(this.glitchLevel, n)),
       flash: (n) => (this.flashLevel = Math.max(this.flashLevel, n)),

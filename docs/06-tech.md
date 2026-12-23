@@ -36,6 +36,7 @@ src/
   game/      gameApp (loop, player, sequences), director (when to scare), photoSystem, firstPersonRig
              hubScene + hubHaunt, blue/green/violet TestWorld
              level.ts (interface) -> yellowTestWorld, redTestWorld, endingWorld, insideWorld
+             yellowMaze, yellowSet, yellowCast (Yellow's walls, scenery and monsters)
              coop (haul, tug, rider, double, knock), violetFinale (the listening walk)
              watchers (instanced crowd), crawler (Unclean), figure (posed humans), reedField
   net/       protocol, networkManager, voiceAudio, voiceEcho

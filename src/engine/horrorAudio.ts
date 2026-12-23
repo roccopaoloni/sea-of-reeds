@@ -573,6 +573,16 @@ export class HorrorAudio {
     }
   }
 
+  private singing: GainNode | null = null;
+
+  /** Somebody stops the tape in the middle of a bar. */
+  public hymnStop(sec = 0.25): void {
+    const ctx = this.audio.getContext();
+    if (!this.singing || !ctx) return;
+    this.singing.gain.setTargetAtTime(0.0001, ctx.currentTime, sec);
+    this.singing = null;
+  }
+
   /** Four bars of a hymn from a world that has only the one. Lean formant-filtered choir (22 nodes vs 180!). */
   public hymn(opts: { pos?: THREE.Vector3; power?: number; slow?: number; detune?: number } = {}): number {
     const slow = opts.slow ?? 1;
@@ -580,6 +590,7 @@ export class HorrorAudio {
     const total = beat * 5;
     const o = this.out(0.32 * (opts.power ?? 1), opts.pos, 0, false, false, total + 1.0);
     if (!o) return 0;
+    this.singing = o;
     const ctx = this.audio.getContext()!;
     const chords = [[0, 7, 12, 16], [-2, 5, 10, 14], [-4, 3, 8, 12], [-5, 2, 7, 11], [0, 7, 12, 15]];
     const vowels = [[700, 1150], [420, 820], [520, 1600], [420, 820], [620, 1050]];

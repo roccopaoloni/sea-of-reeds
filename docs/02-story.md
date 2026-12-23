@@ -52,7 +52,7 @@ The player can watch it while packing. Audio carries into the next room. The han
 | Prologue | Blue: plains, the dug hole, seven doors | Scale, silence, descent, the tone rule |
 | Act 1 | Green: the farmhouse and its bunker | The Holy Union, through one family |
 | Act 2 | Violet: the clinic tower | The Tears, and being counted |
-| Act 3 | Yellow: the office tower | The hymn, the safe, the deck |
+| Act 3 | Yellow: the office tower | The telephones, the safe, the race, the glass |
 | Finale | Red: the dormitory with thirty-eight beds | The night of the fire, done again |
 
 All of it is implemented.
