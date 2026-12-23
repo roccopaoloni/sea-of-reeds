@@ -295,6 +295,11 @@ export class VioletTestWorld {
   // Expanded Outer Blank-City Exploration + Climax FX
   private blankCity: VioletBlankCity;
   public playerSlowFactor = 1.0;
+  private caffeineBoostTimer = 0;
+
+  public grantCaffeineBoost(seconds = 20): void {
+    this.caffeineBoostTimer = Math.max(this.caffeineBoostTimer, seconds);
+  }
   private climaxElapsed = 0;
   private climaxStage = 0;
   private climaxSlamTimer = 0;
@@ -1054,18 +1059,31 @@ export class VioletTestWorld {
     brokenShaftCold.position.set(-3.0, 2.1, -41.4);
     this.lobbyRoot.add(brokenShaftCold);
 
-    // 2. Floor 114 Dusty Abandoned Executive Floor (local Y inside floor114Root which is already at Y = VIOLET_F114_Y!)
-    const f114Fill = new THREE.PointLight(0xd7b98f, 2.2, 26, 1.25);
-    f114Fill.position.set(0, 3.6, -33.5);
+    // 2. Floor 114 Abandoned Billionaire Executive Penthouse (warm chandelier gold + cool twilight panoramic contrast!)
+    const f114Fill = new THREE.PointLight(0xe4c28d, 3.0, 28, 1.25);
+    f114Fill.position.set(0, 3.55, -28.5);
     this.f114FillLight = f114Fill;
     this.floor114Root.add(f114Fill);
 
+    const f114BoardWarm = new THREE.PointLight(0xffcb78, 3.6, 22, 1.3);
+    f114BoardWarm.position.set(0, 3.55, -40.35);
+    this.floor114Root.add(f114BoardWarm);
+
+    const f114WestAmber = new THREE.PointLight(0xf0b565, 2.8, 16, 1.35);
+    f114WestAmber.position.set(-8.8, 2.4, -34.2);
+    this.floor114Root.add(f114WestAmber);
+
+    const f114EastOnyx = new THREE.PointLight(0xe6a552, 2.6, 16, 1.35);
+    f114EastOnyx.position.set(9.4, 2.35, -36.5);
+    this.floor114Root.add(f114EastOnyx);
+
     for (const sx of [-4.5, 1.5, 4.5]) {
-      const sunShaft = this.createFresnelCone(0.45, 1.35, 3.8, 0x8e7cb8, 0.042);
+      const sunShaft = this.createFresnelCone(0.45, 1.35, 3.8, 0x8e7cb8, 0.048);
       sunShaft.mesh.position.set(sx, 1.35, -24.4);
       sunShaft.mesh.rotation.x = -0.68;
       this.floor114Root.add(sunShaft.mesh);
     }
+    this.buildFloor114LuxuryExecutiveSuite();
 
     // 3. Floor 74 Trimmed High-Contrast Lighting (5 PointLights total including cab light — zero lightBudget popping!)
     //    All non-cab Floor 74 lights & volumetric cones live under f74NonCabGroup so Floor 13 hides them cleanly!
@@ -1104,6 +1122,455 @@ export class VioletTestWorld {
       capCone.mesh.position.set(cx, 1.65, cz);
       this.f74NonCabGroup.add(capCone.mesh);
     }
+  }
+
+  /**
+   * Transform Floor 114 into a jaw-dropping abandoned billionaire-tier brutalist-luxury executive penthouse:
+   * - Dark veined marble inlays & gleaming brass floor strips
+   * - Architectural fluted walnut vertical slat feature walls & coffered brass ceiling grid
+   * - Dramatic tilted double-ring brass & warm crystal chandelier above the executive boardroom
+   * - CEO West Corner Suite (banker's lamp, brass armillary globe, gilded dossiers, crooked abstract diptych)
+   * - South Panoramic Salon (woven geometric luxury rug, smoked-glass table, crystal whiskey decanter & tumblers, brass arc floor lamp)
+   * - East Wing Backlit Honey-Onyx Executive Whiskey & Espresso Bar
+   * - Illuminated Architectural Scale Model of Vesper City & X.E.A. Tower under cracked glass vitrine
+   * - Abandoned touches: scattered blueprints, tipped brass wastebasket, dead ornamental reeds, rain puddle
+   */
+  private buildFloor114LuxuryExecutiveSuite(): void {
+    const root = this.floor114Root;
+
+    // Procedural veined Nero Marquina marble canvas texture
+    const marbleCanvas = document.createElement('canvas');
+    marbleCanvas.width = 128;
+    marbleCanvas.height = 128;
+    const mctx = marbleCanvas.getContext('2d')!;
+    mctx.fillStyle = '#15141a';
+    mctx.fillRect(0, 0, 128, 128);
+    mctx.strokeStyle = 'rgba(218, 192, 138, 0.28)';
+    mctx.lineWidth = 1.4;
+    for (let i = 0; i < 9; i++) {
+      mctx.beginPath();
+      mctx.moveTo((i * 19) % 128, 0);
+      mctx.bezierCurveTo((i * 37) % 128, 42, (i * 53 + 20) % 128, 86, (i * 29 + 50) % 128, 128);
+      mctx.stroke();
+    }
+    mctx.strokeStyle = 'rgba(240, 232, 224, 0.14)';
+    mctx.lineWidth = 0.9;
+    for (let i = 0; i < 6; i++) {
+      mctx.beginPath();
+      mctx.moveTo(0, (i * 23) % 128);
+      mctx.lineTo(128, ((i * 23) + 48) % 128);
+      mctx.stroke();
+    }
+    const marbleTex = new THREE.CanvasTexture(marbleCanvas);
+    marbleTex.wrapS = marbleTex.wrapT = THREE.RepeatWrapping;
+    marbleTex.repeat.set(3, 2);
+    marbleTex.magFilter = THREE.NearestFilter;
+    marbleTex.minFilter = THREE.NearestFilter;
+
+    // Procedural woven luxury Persian / Art-Deco salon rug
+    const rugCanvas = document.createElement('canvas');
+    rugCanvas.width = 128;
+    rugCanvas.height = 128;
+    const rctx = rugCanvas.getContext('2d')!;
+    rctx.fillStyle = '#2d151c';
+    rctx.fillRect(0, 0, 128, 128);
+    rctx.strokeStyle = '#b48d48';
+    rctx.lineWidth = 5;
+    rctx.strokeRect(8, 8, 112, 112);
+    rctx.strokeStyle = '#6c4932';
+    rctx.lineWidth = 2;
+    rctx.strokeRect(17, 17, 94, 94);
+    rctx.fillStyle = '#47222b';
+    rctx.beginPath();
+    rctx.moveTo(64, 28);
+    rctx.lineTo(96, 64);
+    rctx.lineTo(64, 100);
+    rctx.lineTo(32, 64);
+    rctx.closePath();
+    rctx.fill();
+    rctx.strokeStyle = '#c8a056';
+    rctx.lineWidth = 2;
+    rctx.stroke();
+    const rugTex = new THREE.CanvasTexture(rugCanvas);
+    rugTex.magFilter = THREE.NearestFilter;
+    rugTex.minFilter = THREE.NearestFilter;
+
+    const marbleMat = new THREE.MeshStandardMaterial({
+      map: marbleTex,
+      roughness: 0.22,
+      metalness: 0.18,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    });
+    const rugMat = new THREE.MeshStandardMaterial({
+      map: rugTex,
+      roughness: 0.92,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -6,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a152, roughness: 0.28, metalness: 0.84 });
+    const darkBrassMat = new THREE.MeshStandardMaterial({ color: 0x6e562a, roughness: 0.40, metalness: 0.72 });
+    const walnutMat = new THREE.MeshStandardMaterial({ color: 0x3b2316, roughness: 0.46, metalness: 0.08 });
+    const onyxGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xd69a4a,
+      emissive: 0xc47e2c,
+      emissiveIntensity: 0.65,
+      roughness: 0.36,
+    });
+    const crystalGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xdce6f0,
+      transparent: true,
+      opacity: 0.28,
+      roughness: 0.08,
+      metalness: 0.24,
+      depthWrite: false,
+    });
+    const bulbWarmMat = new THREE.MeshBasicMaterial({ color: 0xffe2a4 });
+    const paperMat = new THREE.MeshStandardMaterial({
+      color: 0xd8cdb4,
+      roughness: 0.92,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -8,
+    });
+
+    const addBox = (
+      mat: THREE.Material,
+      x: number,
+      y: number,
+      z: number,
+      sx: number,
+      sy: number,
+      sz: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ): THREE.Mesh => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+      mesh.position.set(x, y, z);
+      mesh.rotation.set(rx, ry, rz);
+      root.add(mesh);
+      return mesh;
+    };
+
+    // 1. Dark Nero Marquina Marble Floor Inlays & Brushed Brass Borders (Boardroom North + Salon South)
+    const addFloorInlay = (cx: number, cz: number, w: number, d: number, mat: THREE.Material) => {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
+      p.rotation.x = -Math.PI / 2;
+      p.position.set(cx, 0.015, cz);
+      p.renderOrder = 1;
+      root.add(p);
+      // Gleaming brass framing strips around the marble inlay
+      const bThick = 0.06;
+      addBox(brassMat, cx, 0.014, cz - d / 2, w + bThick, 0.012, bThick);
+      addBox(brassMat, cx, 0.014, cz + d / 2, w + bThick, 0.012, bThick);
+      addBox(brassMat, cx - w / 2, 0.014, cz, bThick, 0.012, d);
+      addBox(brassMat, cx + w / 2, 0.014, cz, bThick, 0.012, d);
+    };
+    addFloorInlay(0, -40.35, 9.6, 4.6, marbleMat);
+    addFloorInlay(-8.8, -34.2, 4.8, 5.4, marbleMat);
+    // Plush woven Art-Deco luxury rug in the South Panoramic Salon
+    const salonRug = new THREE.Mesh(new THREE.PlaneGeometry(11.4, 6.2), rugMat);
+    salonRug.rotation.x = -Math.PI / 2;
+    salonRug.position.set(0.4, 0.022, -28.6);
+    salonRug.renderOrder = 2;
+    root.add(salonRug);
+
+    // 2. Architectural Fluted Walnut Vertical Slat Feature Walls + Brass Dado Rails (West, East & Elevator Core)
+    for (let z = -42.6; z <= -23.4; z += 0.42) {
+      addBox(walnutMat, -11.54, 2.28, z, 0.07, 4.32, 0.14);
+      addBox(walnutMat, 11.54, 2.28, z, 0.07, 4.32, 0.14);
+    }
+    // Horizontal brass crown & base plinth reveals along East/West walls
+    for (const wx of [-11.50, 11.50]) {
+      addBox(brassMat, wx, 0.14, -33.0, 0.09, 0.14, 20.8);
+      addBox(brassMat, wx, 4.38, -33.0, 0.09, 0.10, 20.8);
+    }
+    // Walnut + brass fluted cladding wrapping the central elevator core island
+    for (let x = -5.0; x <= 5.6; x += 0.44) {
+      addBox(walnutMat, x, 2.28, -37.68, 0.14, 4.32, 0.06);
+    }
+    addBox(brassMat, 0.3, 4.38, -37.70, 11.2, 0.10, 0.08);
+    addBox(brassMat, 0.3, 0.14, -37.70, 11.2, 0.14, 0.08);
+
+    // 3. Coffered Architectural Ceiling Grid (dark walnut coffers + brushed brass undersides)
+    for (const bx of [-7.5, 0, 7.5]) {
+      addBox(walnutMat, bx, 4.46, -33.0, 0.36, 0.28, 21.2);
+      addBox(brassMat, bx, 4.315, -33.0, 0.12, 0.02, 21.2);
+    }
+    for (const bz of [-26.2, -32.2, -38.4]) {
+      addBox(walnutMat, 0, 4.46, bz, 23.0, 0.28, 0.36);
+      addBox(brassMat, 0, 4.315, bz, 23.0, 0.02, 0.12);
+    }
+
+    // 4. Dramatic Tilted Double-Ring Brass & Crystal Architectural Chandelier over the Boardroom Table!
+    {
+      const chand = new THREE.Group();
+      chand.position.set(0, 3.35, -40.35);
+      // One suspension cable snapped years ago -> dramatic 8° abandoned tilt!
+      chand.rotation.set(0.06, 0, -0.14);
+      const outerRing = new THREE.Mesh(new THREE.TorusGeometry(2.05, 0.055, 8, 28), brassMat);
+      outerRing.rotation.x = Math.PI / 2;
+      const innerRing = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.045, 8, 22), brassMat);
+      innerRing.rotation.x = Math.PI / 2;
+      innerRing.position.y = -0.34;
+      chand.add(outerRing, innerRing);
+      // Warm architectural crystal diffuser cylinders around both rings
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const lit = i % 4 !== 1; // a few burned out for abandoned authenticity!
+        const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.26, 6), lit ? bulbWarmMat : darkBrassMat);
+        bulb.position.set(Math.cos(a) * 2.05, -0.14, Math.sin(a) * 2.05);
+        chand.add(bulb);
+      }
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.2;
+        const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.22, 6), i % 3 === 0 ? darkBrassMat : bulbWarmMat);
+        bulb.position.set(Math.cos(a) * 1.18, -0.45, Math.sin(a) * 1.18);
+        chand.add(bulb);
+      }
+      // Suspension cables up to ceiling
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.35, 5), darkBrassMat);
+        cable.position.set(Math.cos(a) * 1.85, 0.65, Math.sin(a) * 1.85);
+        chand.add(cable);
+      }
+      root.add(chand);
+    }
+
+    // 5. CEO Corner Executive Suite (West Wall, X = -9.55, Z = -34.2)
+    //    Massive Framed Gold-and-Obsidian Abstract Expressionist Diptych hung slightly crooked!
+    {
+      const artC = document.createElement('canvas');
+      artC.width = 128;
+      artC.height = 96;
+      const actx = artC.getContext('2d')!;
+      actx.fillStyle = '#121018';
+      actx.fillRect(0, 0, 128, 96);
+      actx.fillStyle = '#70202a';
+      actx.fillRect(10, 14, 54, 68);
+      actx.fillStyle = '#c89b44';
+      actx.fillRect(50, 26, 64, 18);
+      actx.fillStyle = '#e8dcc0';
+      actx.beginPath();
+      actx.arc(88, 60, 22, 0, Math.PI * 2);
+      actx.fill();
+      actx.strokeStyle = '#0c0b10';
+      actx.lineWidth = 5;
+      actx.beginPath();
+      actx.moveTo(0, 82);
+      actx.lineTo(128, 12);
+      actx.stroke();
+      const artTex = new THREE.CanvasTexture(artC);
+      artTex.magFilter = THREE.NearestFilter;
+      artTex.minFilter = THREE.NearestFilter;
+      const artG = new THREE.Group();
+      artG.position.set(-11.42, 2.38, -34.2);
+      artG.rotation.set(0.07, Math.PI / 2, 0); // subtly crooked!
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.15, 0.08), brassMat);
+      const canvasMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(2.96, 1.92),
+        new THREE.MeshStandardMaterial({ map: artTex, roughness: 0.68 })
+      );
+      canvasMesh.position.z = 0.048;
+      artG.add(frame, canvasMesh);
+      root.add(artG);
+    }
+    // Executive Brass Banker's Lamp + Armillary Globe + Gilded Dossiers on West Desk (y = 0.81)
+    {
+      // Emerald-shade brass banker's lamp
+      const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.04, 10), brassMat);
+      lampBase.position.set(-9.42, 0.83, -33.25);
+      const lampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.34, 8), brassMat);
+      lampStem.position.set(-9.42, 1.01, -33.25);
+      const lampShade = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.11, 0.16),
+        new THREE.MeshStandardMaterial({ color: 0x1e5c3b, emissive: 0x164a2c, emissiveIntensity: 0.55, roughness: 0.25 })
+      );
+      lampShade.position.set(-9.42, 1.19, -33.25);
+      const lampBulb = new THREE.Mesh(new THREE.SphereGeometry(0.04, 6, 5), bulbWarmMat);
+      lampBulb.position.set(-9.42, 1.14, -33.25);
+      root.add(lampBase, lampStem, lampShade, lampBulb);
+
+      // Gleaming Brass Executive Armillary Globe on a walnut pedestal beside the desk
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.30, 0.88, 12), walnutMat);
+      ped.position.set(-9.55, 0.44, -31.85);
+      const globeAxis = new THREE.Group();
+      globeAxis.position.set(-9.55, 1.18, -31.85);
+      globeAxis.rotation.z = 0.36;
+      const gCore = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), darkBrassMat);
+      const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.014, 6, 20), brassMat);
+      const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.014, 6, 20), brassMat);
+      ring2.rotation.x = Math.PI / 2;
+      const ring3 = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.014, 6, 20), brassMat);
+      ring3.rotation.y = Math.PI / 2;
+      globeAxis.add(gCore, ring1, ring2, ring3);
+      root.add(ped, globeAxis);
+    }
+
+    // 6. South Panoramic Salon Luxury Props: Whiskey Decanter Set on Table + Tall Curved Brass Arc Floor Lamp!
+    {
+      // Cut-crystal whiskey decanter + 2 amber tumblers + brass serving tray on South coffee table (1.2, 0.38, -29.4)
+      const tray = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.30, 0.025, 16), brassMat);
+      tray.position.set(1.15, 0.42, -29.38);
+      const decBody = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.22, 0.12), crystalGlassMat);
+      decBody.position.set(1.12, 0.54, -29.42);
+      const decLiquid = new THREE.Mesh(
+        new THREE.BoxGeometry(0.10, 0.13, 0.10),
+        new THREE.MeshStandardMaterial({ color: 0xb85a12, emissive: 0x3b1a04, roughness: 0.15 })
+      );
+      decLiquid.position.set(1.12, 0.50, -29.42);
+      const decStopper = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), crystalGlassMat);
+      decStopper.position.set(1.12, 0.68, -29.42);
+      root.add(tray, decBody, decLiquid, decStopper);
+      for (const [gx, gz] of [[1.28, -29.30], [1.02, -29.26]] as Array<[number, number]>) {
+        const tGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.038, 0.09, 10), crystalGlassMat);
+        tGlass.position.set(gx, 0.475, gz);
+        const tLiq = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.036, 0.034, 0.045, 10),
+          new THREE.MeshStandardMaterial({ color: 0xb85a12, roughness: 0.18 })
+        );
+        tLiq.position.set(gx, 0.455, gz);
+        root.add(tGlass, tLiq);
+      }
+
+      // Towering Brushed-Brass Designer Arc Floor Lamp arching over the West Lounge Sofa
+      const arcBase = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.36, 12), marbleMat);
+      arcBase.position.set(-8.6, 0.18, -30.2);
+      const arcStem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 2.35, 8), brassMat);
+      arcStem.position.set(-8.6, 1.50, -30.2);
+      const arcBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 1.55, 8), brassMat);
+      arcBoom.rotation.z = -1.15;
+      arcBoom.position.set(-7.95, 2.68, -30.2);
+      const arcDome = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), brassMat);
+      arcDome.position.set(-7.25, 2.74, -30.2);
+      const arcGlow = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), bulbWarmMat);
+      arcGlow.position.set(-7.25, 2.66, -30.2);
+      root.add(arcBase, arcStem, arcBoom, arcDome, arcGlow);
+    }
+
+    // 7. East Wing Backlit Honey-Onyx Executive Liquor & Espresso Bar (X = 11.2, Z = -39.2)
+    {
+      // Warm glowing backlit onyx slab framed in brass behind the credenza
+      addBox(brassMat, 11.45, 2.08, -39.2, 0.06, 2.16, 3.06);
+      addBox(onyxGlowMat, 11.41, 2.08, -39.2, 0.04, 1.98, 2.86);
+      // Floating glass liquor shelves + jewel-toned crystal decanters & bottles
+      const bottleMats = [
+        new THREE.MeshStandardMaterial({ color: 0x1b5e36, roughness: 0.18, metalness: 0.2 }),
+        new THREE.MeshStandardMaterial({ color: 0x9c4812, roughness: 0.18, metalness: 0.2 }),
+        new THREE.MeshStandardMaterial({ color: 0x6e1828, roughness: 0.18, metalness: 0.2 }),
+        new THREE.MeshStandardMaterial({ color: 0xd4a442, roughness: 0.18, metalness: 0.2 }),
+      ];
+      for (const sy of [1.52, 2.12, 2.70]) {
+        addBox(crystalGlassMat, 11.16, sy, -39.2, 0.42, 0.03, 2.74);
+        for (let b = 0; b < 7; b++) {
+          const bz = -40.3 + b * 0.36;
+          const bh = 0.22 + ((b * 7 + Math.round(sy * 10)) % 3) * 0.06;
+          const bMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, bh, 8), bottleMats[(b + Math.round(sy)) % 4]);
+          bMesh.position.set(11.16, sy + 0.02 + bh * 0.5, bz);
+          const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.022, 0.09, 6), brassMat);
+          neck.position.set(11.16, sy + 0.02 + bh + 0.045, bz);
+          root.add(bMesh, neck);
+        }
+      }
+      // Ice bucket & brass cocktail shaker on the credenza top (y = 0.92)
+      const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.20, 10), brassMat);
+      bucket.position.set(11.08, 1.02, -38.45);
+      const shaker = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.045, 0.24, 10), brassMat);
+      shaker.position.set(11.06, 1.04, -38.85);
+      root.add(bucket, shaker);
+    }
+
+    // 8. Illuminated Architectural Scale Model of Vesper City & X.E.A. Tower under Glass Vitrine (X = 8.4, Z = -33.2)
+    {
+      const mx = 8.4, mz = -33.2;
+      // Sleek black-marble museum plinth with brass base kick & collar
+      addBox(marbleMat, mx, 0.44, mz, 1.96, 0.88, 1.96);
+      addBox(brassMat, mx, 0.05, mz, 2.02, 0.10, 2.02);
+      addBox(brassMat, mx, 0.90, mz, 2.04, 0.05, 2.04);
+      // Glowing miniature city baseplate
+      const mapBase = new THREE.Mesh(
+        new THREE.BoxGeometry(1.76, 0.04, 1.76),
+        new THREE.MeshStandardMaterial({ color: 0x241e2e, emissive: 0x322446, emissiveIntensity: 0.45, roughness: 0.6 })
+      );
+      mapBase.position.set(mx, 0.94, mz);
+      root.add(mapBase);
+      // Miniature ivory/brass city blocks + central X.E.A. skyscraper spire + miniature overpass!
+      const ivoryMat = new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.55 });
+      const towerBlocks: Array<[number, number, number, number, number]> = [
+        [0, 0, 0.22, 0.72, 0.22], // X.E.A. Tower hero spire!
+        [-0.45, -0.35, 0.24, 0.34, 0.22],
+        [0.42, -0.32, 0.20, 0.40, 0.24],
+        [-0.48, 0.28, 0.22, 0.28, 0.26],
+        [0.46, 0.30, 0.26, 0.32, 0.22],
+        [-0.18, -0.52, 0.18, 0.26, 0.18],
+        [0.24, 0.54, 0.20, 0.22, 0.18],
+        [-0.64, -0.02, 0.16, 0.20, 0.34],
+        [0.64, -0.04, 0.18, 0.24, 0.30],
+      ];
+      for (const [bx, bz, bw, bh, bd] of towerBlocks) {
+        addBox(bx === 0 && bz === 0 ? brassMat : ivoryMat, mx + bx, 0.96 + bh * 0.5, mz + bz, bw, bh, bd);
+      }
+      // Miniature raised expressway + tiny eerie crouching brass anomaly figure perched on it!
+      addBox(darkBrassMat, mx, 1.09, mz + 0.38, 1.62, 0.035, 0.11);
+      const miniGiant = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), new THREE.MeshStandardMaterial({ color: 0x3b1f14, roughness: 0.4 }));
+      miniGiant.scale.set(1.2, 1.4, 0.9);
+      miniGiant.position.set(mx, 1.15, mz + 0.38);
+      root.add(miniGiant);
+      // Glass display case hood + brass corner posts
+      addBox(crystalGlassMat, mx, 1.38, mz, 1.84, 0.88, 1.84);
+      for (const sx of [-0.92, 0.92]) {
+        for (const sz of [-0.92, 0.92]) {
+          addBox(brassMat, mx + sx, 1.38, mz + sz, 0.035, 0.90, 0.035);
+        }
+      }
+      addBox(brassMat, mx, 1.83, mz, 1.90, 0.03, 1.90);
+    }
+
+    // 9. Abandoned Decay Touches: Scattered Executive Blueprints/Papers, Tipped Wastebasket, Rainwater Puddle!
+    const papers: Array<[number, number, number, number, number]> = [
+      [-1.8, -38.4, 0.32, 0.24, 0.4],
+      [-0.6, -38.7, 0.28, 0.36, -0.8],
+      [1.4, -38.5, 0.44, 0.32, 0.25],
+      [-8.1, -33.2, 0.34, 0.26, 1.1],
+      [-7.6, -35.1, 0.38, 0.28, -0.5],
+      [4.2, -29.2, 0.30, 0.22, 0.7],
+      [6.4, -36.4, 0.42, 0.30, -0.35],
+    ];
+    for (const [px, pz, pw, pd, rot] of papers) {
+      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(pw, pd), paperMat);
+      sheet.rotation.set(-Math.PI / 2, 0, rot);
+      sheet.position.set(px, 0.028, pz);
+      sheet.renderOrder = 3;
+      root.add(sheet);
+    }
+    // Tipped-over brass executive wastebasket near West desk
+    const basket = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.13, 0.34, 10, 1, true), darkBrassMat);
+    basket.position.set(-8.25, 0.16, -35.5);
+    basket.rotation.set(Math.PI / 2, 0, 0.65);
+    root.add(basket);
+    // Dark mirror-slick rainwater puddle seeping in beneath the open South panoramic casement windows
+    const puddle = new THREE.Mesh(
+      new THREE.CircleGeometry(1.45, 16),
+      new THREE.MeshStandardMaterial({
+        color: 0x1e192a,
+        roughness: 0.06,
+        metalness: 0.72,
+        transparent: true,
+        opacity: 0.62,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -8,
+      })
+    );
+    puddle.rotation.x = -Math.PI / 2;
+    puddle.scale.set(1.6, 0.72, 1);
+    puddle.position.set(-1.6, 0.025, -23.5);
+    puddle.renderOrder = 3;
+    root.add(puddle);
   }
 
   /**
@@ -1298,7 +1765,7 @@ export class VioletTestWorld {
         }
       });
 
-      // 3. Floor 114 Observation Lounge
+      // 3. Floor 114 Observation Lounge — upgrade GLB floor/walls/furniture finishes into dark marble, walnut & brass luxury!
       this.floor114Root.add(f114);
       f114.traverse((o) => {
         if (o.name === 'V_F114_Btn74Glow') {
@@ -1312,14 +1779,58 @@ export class VioletTestWorld {
           this.elevatorDoors[114].rightBaseX = o.position.x;
         } else if (o.name === 'V_F114_CabLight' && o instanceof THREE.Mesh) {
           this.elevCabFixtures[114] = o;
+        } else if (o instanceof THREE.Mesh) {
+          const n = o.name;
+          if (n === 'V_F114_Floor') {
+            // Deep polished dark travertine/slate penthouse floor
+            const mat = (o.material as THREE.MeshStandardMaterial).clone();
+            mat.color.setHex(0x28242c);
+            mat.roughness = 0.34;
+            mat.metalness = 0.14;
+            o.material = mat;
+          } else if (n === 'V_F114_BoardTableTop' || n === 'V_F114_ExecDeskTop' || n === 'V_F114_CredenzaTop') {
+            // Polished dark walnut & obsidian lacquer executive surfaces
+            const mat = (o.material as THREE.MeshStandardMaterial).clone();
+            mat.color.setHex(0x2b1911);
+            mat.roughness = 0.24;
+            mat.metalness = 0.12;
+            o.material = mat;
+          } else if (n.startsWith('V_F114_Couch')) {
+            // Rich cognac/oxblood executive leather
+            const mat = (o.material as THREE.MeshStandardMaterial).clone();
+            mat.color.setHex(0x47221c);
+            mat.roughness = 0.44;
+            mat.metalness = 0.08;
+            o.material = mat;
+          }
         }
       });
 
       // 4. Floor 74 Dr. Borisizki Clinic & Containment Chamber
       //    Reparent all non-cab Floor 74 nodes under f74NonCabGroup so Floor 13 hides Waiting Room cleanly!
+      //    Also fix coplanar ExamDrawers / ExamBase Z-fighting (seen as large black diagonal triangles in Exam Rooms!)
       enhanceWetBrown(f74);
       this.floor74Root.add(f74);
       this.floor74Root.updateMatrixWorld(true);
+      f74.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        const n = o.name;
+        if (n === 'V_F74_ExamDrawers_W') {
+          o.position.x += 0.022;
+        } else if (n === 'V_F74_ExamDrawers_E') {
+          o.position.x -= 0.022;
+        } else if (n.startsWith('V_F74_ExamPaper') || n === 'V_F74_ExamSmear') {
+          o.position.y += 0.008;
+        }
+        if (/ExamDrawers|ExamPaper|ExamSmear|Poster|Chart|XrayScreen/i.test(n)) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const mat of mats) {
+            mat.polygonOffset = true;
+            mat.polygonOffsetFactor = -3;
+            mat.polygonOffsetUnits = -6;
+          }
+        }
+      });
       const nonCabChildren: THREE.Object3D[] = [];
       const isF74CabNode = (name: string): boolean =>
         /^V_F74_(Cab|ElevDoor|Rail|Frame|Portal|Marquee)/i.test(name);
@@ -1531,11 +2042,12 @@ export class VioletTestWorld {
     this.f114ElevDoorColliderIdx = this.floor114Colliders.length;
     this.floor114Colliders.push(makeBoxFromCenter(3.5, y114, -33.32, 2.45, 5, 0.26));
     this.floor114Colliders.push(makeBoxFromCenter(1.2, y114, -27.7, 4.7, 4, 0.7));
-    // Top-floor abandoned executive furniture colliders: boardroom table, west desk, east credenza.
+    // Top-floor abandoned executive furniture colliders: boardroom table, west desk, east credenza, architectural model vitrine.
     this.floor114Colliders.push(
       makeBoxFromCenter(0, VIOLET_F114_Y + 0.82, -40.35, 5.35, 1.64, 1.85),
       makeBoxFromCenter(-9.55, VIOLET_F114_Y + 0.9, -34.2, 1.4, 1.8, 2.75),
-      makeBoxFromCenter(11.2, VIOLET_F114_Y + 0.9, -39.2, 1.0, 1.8, 3.0)
+      makeBoxFromCenter(11.2, VIOLET_F114_Y + 0.9, -39.2, 1.0, 1.8, 3.0),
+      makeBoxFromCenter(8.4, VIOLET_F114_Y + 0.95, -33.2, 2.1, 1.9, 2.1)
     );
 
     // --- FLOOR 74 COLLIDERS (Y = 40.0, Waiting -> White Hallway & Exam Rooms -> Capsule Chamber) ---
@@ -1805,6 +2317,28 @@ export class VioletTestWorld {
       2.5,
       [0.65, 1.1, 0.55],
       () => this.cb.onOpenElevatorKeypad(),
+      () => this.currentFloor === 114
+    );
+    add(
+      'v_f114_bar',
+      'E · EXECUTIVE BAR',
+      11.0,
+      VIOLET_F114_Y + 1.25,
+      -39.2,
+      2.8,
+      [1.2, 1.6, 2.6],
+      () => this.cb.onCityEvent?.('f114_bar'),
+      () => this.currentFloor === 114
+    );
+    add(
+      'v_f114_model',
+      'E · ARCHITECTURAL MODEL',
+      8.4,
+      VIOLET_F114_Y + 1.25,
+      -33.2,
+      3.0,
+      [2.1, 1.8, 2.1],
+      () => this.cb.onCityEvent?.('f114_model'),
       () => this.currentFloor === 114
     );
 
@@ -3300,7 +3834,10 @@ export class VioletTestWorld {
     this.updateEscorts(dt, playerPos, zone, allPlayers);
 
     // Update Expanded Outer Blank-City Exploration (pure eerie liminal dread — no out-of-place monsters!)
-    this.playerSlowFactor = 1.0;
+    if (this.caffeineBoostTimer > 0) {
+      this.caffeineBoostTimer = Math.max(0, this.caffeineBoostTimer - dt);
+    }
+    this.playerSlowFactor = this.caffeineBoostTimer > 0 ? 1.24 : 1.0;
     const cityDread = this.blankCity.update(dt, elapsed, playerPos, camera, {
       active: zone === 'street' && isPlaying,
       climaxActive: this.climaxActive,

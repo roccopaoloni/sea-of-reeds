@@ -567,8 +567,126 @@ export class GreenTestWorld {
     const kidsMullH = farmhouse.getObjectByName('G_KidsWin_MullionH');
     if (kidsMullH) kidsMullH.position.y = 5.34;
 
+    // 4. Replace the boxy plank-textured GLB TV (which looked like a crate with crossed sticks!)
+    //    with an unmistakable 1950s mid-century walnut console CRT television facing the living room!
+    for (const tvNodeName of ['G_TVConsole', 'G_TVScreen', 'G_TVAntL', 'G_TVAntR']) {
+      const node = farmhouse.getObjectByName(tvNodeName);
+      if (node) node.visible = false;
+    }
+    this.buildRetroConsoleTV();
+
     this.buildSingleCrawlingUnclean(giantProto);
     batchStatic(this.scene, this);
+  }
+
+  /** Hand-built 1950s walnut console CRT TV facing into the farmhouse living room. */
+  private buildRetroConsoleTV(): void {
+    const g = new THREE.Group();
+    g.position.set(16.25, GREEN_HOUSE1_Y, -18.38);
+    // Aim the front (+Z) cleanly toward the couch & center of the living room
+    g.rotation.y = 0.52;
+
+    const walnutMat = new THREE.MeshStandardMaterial({ color: 0x4b2f1c, roughness: 0.56, metalness: 0.08 });
+    const walnutTrimMat = new THREE.MeshStandardMaterial({ color: 0x321d10, roughness: 0.50, metalness: 0.12 });
+    const bezelCreamMat = new THREE.MeshStandardMaterial({ color: 0x767060, roughness: 0.68, metalness: 0.05 });
+    const crtGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x16221c,
+      emissive: 0x0a140f,
+      emissiveIntensity: 0.32,
+      roughness: 0.16,
+      metalness: 0.42,
+    });
+    const speakerMat = new THREE.MeshStandardMaterial({ color: 0x261f18, roughness: 0.94 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xb89448, roughness: 0.34, metalness: 0.78 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xbec4c8, roughness: 0.22, metalness: 0.86 });
+
+    // Four tapered mid-century console legs (bottom at y = 0, top at y = 0.22)
+    for (const lx of [-0.42, 0.42]) {
+      for (const lz of [-0.22, 0.22]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.018, 0.24, 8), walnutTrimMat);
+        leg.position.set(lx, 0.12, lz);
+        leg.rotation.z = lx > 0 ? 0.10 : -0.10;
+        leg.rotation.x = lz > 0 ? -0.08 : 0.08;
+        g.add(leg);
+        const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.05, 8), brassMat);
+        foot.position.set(lx * 1.03, 0.025, lz * 1.04);
+        g.add(foot);
+      }
+    }
+
+    // Main polished walnut cabinet body (y = 0.22..0.94)
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.72, 0.56), walnutMat);
+    cab.position.set(0, 0.58, 0);
+    g.add(cab);
+
+    // Top overhang lip & dark rear CRT tube housing bulge
+    const topLip = new THREE.Mesh(new THREE.BoxGeometry(1.10, 0.045, 0.60), walnutTrimMat);
+    topLip.position.set(0, 0.955, 0);
+    g.add(topLip);
+    const tubeBack = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 0.18, 12), walnutTrimMat);
+    tubeBack.rotation.x = Math.PI / 2;
+    tubeBack.position.set(-0.08, 0.60, -0.34);
+    g.add(tubeBack);
+
+    // Recessed ivory/putty CRT bezel mask on the left-center of the front (+Z = +0.28)
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.54, 0.036), bezelCreamMat);
+    bezel.position.set(-0.13, 0.60, 0.285);
+    g.add(bezel);
+
+    // Dark recessed 4:3 CRT picture tube frame + gently convex phosphor glass face (unrotated so scale stays 4:3!)
+    const crtBack = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.44, 0.025), crtGlassMat);
+    crtBack.position.set(-0.13, 0.60, 0.302);
+    g.add(crtBack);
+    const crt = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 12), crtGlassMat);
+    crt.scale.set(1.02, 0.76, 0.14);
+    crt.position.set(-0.13, 0.60, 0.295);
+    g.add(crt);
+
+    // Right-hand control strip: VHF & UHF rotary dials + brass tuning knobs + speaker grille
+    const ctrlPlate = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.56, 0.025), walnutTrimMat);
+    ctrlPlate.position.set(0.36, 0.60, 0.285);
+    g.add(ctrlPlate);
+    for (const [ky, r] of [[0.78, 0.045], [0.66, 0.045], [0.55, 0.026]] as Array<[number, number]>) {
+      const dial = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.1, 0.035, 12), brassMat);
+      dial.rotation.x = Math.PI / 2;
+      dial.position.set(0.36, ky, 0.305);
+      g.add(dial);
+      const knobCenter = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.52, r * 0.52, 0.045, 10), walnutTrimMat);
+      knobCenter.rotation.x = Math.PI / 2;
+      knobCenter.position.set(0.36, ky, 0.312);
+      g.add(knobCenter);
+    }
+    // Slatted speaker grille below the dials
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.16, 0.02), speakerMat);
+    grille.position.set(0.36, 0.41, 0.295);
+    g.add(grille);
+    for (let s = 0; s < 5; s++) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.008, 0.012), brassMat);
+      slat.position.set(0.36, 0.355 + s * 0.028, 0.305);
+      g.add(slat);
+    }
+
+    // Proper V-shaped telescoping rabbit-ear antenna on a weighted round tabletop base
+    const antBase = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.105, 0.045, 14), walnutTrimMat);
+    antBase.position.set(0.0, 1.00, -0.04);
+    g.add(antBase);
+    const antHub = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), chromeMat);
+    antHub.position.set(0.0, 1.03, -0.04);
+    g.add(antHub);
+    for (const side of [-1, 1]) {
+      const rodGroup = new THREE.Group();
+      rodGroup.position.set(0, 1.03, -0.04);
+      rodGroup.rotation.z = side * 0.52;
+      rodGroup.rotation.x = -0.14;
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.011, 0.64, 6), chromeMat);
+      rod.position.y = 0.32;
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 6), chromeMat);
+      tip.position.y = 0.64;
+      rodGroup.add(rod, tip);
+      g.add(rodGroup);
+    }
+
+    this.scene.add(g);
   }
 
   private buildGreenSkyDome(): THREE.Mesh {
@@ -1211,7 +1329,7 @@ export class GreenTestWorld {
     });
 
     // Grounded colossal crawling Unclean (1.28x = ~27m prone across the dead field — torso, head & arms stay cleanly framed!)
-    const cfg = { baseX: -36, baseZ: 34, phaseOffset: 0.0, speed: 0.92, scale: 1.28 };
+    const cfg = { baseX: -30, baseZ: 22, phaseOffset: 0.0, speed: 0.92, scale: 1.28 };
     const uRig = instantiateUncleanGiant(proto, this.uncleanMistMat, viscMat, this.surfaceFogColor, {
       facePlusZ: false,
     });
@@ -1420,8 +1538,9 @@ export class GreenTestWorld {
     cue('lunge', this.faceLunge > 0);
     const go = THREE.MathUtils.clamp(this.faceLunge / 0.65, 0, 1);
     const show = Math.max(here, go);
-    c.group.visible = show > 0.01;
-    this.faceLight.intensity = 2.2 * show;
+    // Keep strictly ONE giant visible: when the exterior giant is actively hunting outside, don't show a duplicate face unless lunging!
+    c.group.visible = show > 0.01 && (!this.uncleanHunting || go > 0.01);
+    this.faceLight.intensity = 2.2 * (c.group.visible ? show : 0);
     if (!c.group.visible) return;
     // Sync shelterFace fog color every frame so it never glows brighter than the dark exterior fog!
     (c.material.uniforms.uFogColor.value as THREE.Color).copy(this.fog.color);
@@ -2795,6 +2914,14 @@ export class GreenTestWorld {
         this.uncleanHunting = false;
       }
 
+      // Single unified Unclean Giant choreography:
+      // 1) u = 0.00..0.24: crawls from the west field toward the cellar bulkhead
+      // 2) u = 0.24..0.68: pauses right at the bulkhead — exterior body hides while its face (shelterFace) peers down the stairs!
+      // 3) u = 0.68..1.00: pulls back from the stairs and crawls away eastward into the green fog.
+      // Result: NEVER two giants visible simultaneously!
+      const peeringInCellar = this.shelterFace.group.visible && !this.uncleanHunting;
+      this.uncleanGroup.visible = this.uncleanStealthActive && !peeringInCellar;
+
       for (let i = 0; i < this.torsoRigs.length; i++) {
         const rig = this.torsoRigs[i];
         const isHunter = i === 0 && this.uncleanHunting;
@@ -2831,10 +2958,23 @@ export class GreenTestWorld {
             this.cb.onUncleanKilledPlayer();
           }
         } else {
-          // Steady West-to-East crawl visibly dragging past the torn bulkhead across the dead field!
-          const travel = this.uncleanStealthProgress * 118.0;
-          const targetX = rig.baseX + travel;
-          const targetZ = rig.baseZ - travel * 0.28;
+          // Single-giant path paused cleanly while peering into the cellar stairwell (u = 0.24..0.68)
+          let targetX: number;
+          let targetZ: number;
+          const u = this.uncleanStealthProgress;
+          if (u < 0.24) {
+            const p1 = u / 0.24;
+            targetX = THREE.MathUtils.lerp(rig.baseX, 17.5, p1);
+            targetZ = THREE.MathUtils.lerp(rig.baseZ, 6.5, p1);
+          } else if (u < 0.68) {
+            // Holding right outside the bulkhead while peering down the stairs
+            targetX = 18.0;
+            targetZ = 6.2;
+          } else {
+            const p2 = (u - 0.68) / 0.32;
+            targetX = THREE.MathUtils.lerp(18.0, 82.0, p2);
+            targetZ = THREE.MathUtils.lerp(6.2, -12.0, p2);
+          }
           rig.curX = THREE.MathUtils.lerp(rig.curX, targetX, Math.min(1, dt * 2.8));
           rig.curZ = THREE.MathUtils.lerp(rig.curZ, targetZ, Math.min(1, dt * 2.8));
           const crawlYaw = -Math.PI * 0.42;

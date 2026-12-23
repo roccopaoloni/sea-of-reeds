@@ -155,6 +155,9 @@ export class YellowTestWorld extends LevelWorld {
   private copyShot = false;
   private copyShotT = -1;
   private copySatSfx = false;
+  private copyCrackMesh: THREE.Mesh | null = null;
+  private copyPoundsFired = 0;
+  private exitReadyTime = 0;
   private vaultLockPending = false;
   private vaultLockDelay = 0;
   private cues = new Set<string>();
@@ -349,10 +352,12 @@ export class YellowTestWorld extends LevelWorld {
 
     const shut = slab(
       surface(swatch(32, 64, 5, (c, w, h, r) => {
-        speckle('#6a6250', ['#59523f', '#7b735e'], 0.8)(c, w, h, r);
-        c.fillStyle = '#2b281f';
-        for (let y = 0; y < h; y += 8) c.fillRect(0, y, w, 2);
-      })),
+        speckle('#524835', ['#403828', '#645842'], 0.8)(c, w, h, r);
+        c.fillStyle = '#241f15';
+        for (let y = 0; y < h; y += 6) c.fillRect(0, y, w, 2);
+        c.fillStyle = '#8b7342';
+        c.fillRect(0, h - 5, w, 5);
+      }), { metalness: 0.35, roughness: 0.58 }),
       CAB.x,
       1.28,
       -33.72,
@@ -362,6 +367,9 @@ export class YellowTestWorld extends LevelWorld {
       2.56
     );
     s.add(shut);
+
+    // Art-Deco tarnished-bronze exterior elevator portal frame, floor dial & call button plate (Floor +115)
+    this.buildElevatorPortalFacade(s, CAB.x, 0, -33.68, '115');
 
     const panels: THREE.Vector3[] = [];
     for (let x = -16; x <= 16; x += 8) for (let z = -30; z <= 4; z += 6.8) panels.push(new THREE.Vector3(x, H - 0.01, z));
@@ -454,48 +462,201 @@ export class YellowTestWorld extends LevelWorld {
       .catch(() => {});
   }
 
+  /** Art-Deco brushed-bronze elevator doorway surround, semicircular floor dial & hall call button. */
+  private buildElevatorPortalFacade(parent: THREE.Object3D, cx: number, floorY: number, zFace: number, floorText: string): void {
+    const bronze = new THREE.MeshStandardMaterial({ color: 0x5d4b29, roughness: 0.38, metalness: 0.72 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xb6924a, roughness: 0.30, metalness: 0.82 });
+    const darkMetal = new THREE.MeshStandardMaterial({ color: 0x221d14, roughness: 0.62, metalness: 0.55 });
+    const g = new THREE.Group();
+    g.position.set(cx, floorY, zFace);
+    parent.add(g);
+
+    // Fluted bronze architrave jambs & heavy stepped Art-Deco lintel cornice
+    for (const sx of [-1.72, 1.72]) {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.74, 0.22), bronze);
+      jamb.position.set(sx, 1.37, 0.04);
+      const flute = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.62, 0.25), brass);
+      flute.position.set(sx - Math.sign(sx) * 0.06, 1.37, 0.05);
+      g.add(jamb, flute);
+    }
+    const header = new THREE.Mesh(new THREE.BoxGeometry(3.84, 0.30, 0.28), bronze);
+    header.position.set(0, 2.66, 0.06);
+    const headerTrim = new THREE.Mesh(new THREE.BoxGeometry(3.92, 0.06, 0.32), brass);
+    headerTrim.position.set(0, 2.52, 0.08);
+    g.add(header, headerTrim);
+
+    // Grooved metal floor threshold plate
+    const sill = new THREE.Mesh(
+      new THREE.BoxGeometry(3.48, 0.03, 0.32),
+      new THREE.MeshStandardMaterial({ color: 0x3b3428, roughness: 0.52, metalness: 0.68, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })
+    );
+    sill.position.set(0, 0.015, 0.02);
+    g.add(sill);
+
+    // Illuminated semicircular Art-Deco floor indicator dial above the doors
+    const dialC = document.createElement('canvas');
+    dialC.width = 256;
+    dialC.height = 96;
+    const dctx = dialC.getContext('2d')!;
+    dctx.fillStyle = '#1a140a';
+    dctx.fillRect(0, 0, 256, 96);
+    dctx.strokeStyle = '#c89e4c';
+    dctx.lineWidth = 6;
+    dctx.strokeRect(4, 4, 248, 88);
+    dctx.fillStyle = '#ffd984';
+    dctx.font = 'bold 46px Georgia, serif';
+    dctx.textAlign = 'center';
+    dctx.textBaseline = 'middle';
+    dctx.fillText(`FL  ${floorText}`, 128, 50);
+    const dialTex = new THREE.CanvasTexture(dialC);
+    dialTex.magFilter = THREE.NearestFilter;
+    dialTex.minFilter = THREE.NearestFilter;
+    const dialBox = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.34, 0.08), darkMetal);
+    dialBox.position.set(0, 2.66, 0.19);
+    const dialFace = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.26), new THREE.MeshBasicMaterial({ map: dialTex }));
+    dialFace.position.set(0, 2.66, 0.235);
+    g.add(dialBox, dialFace);
+
+    // Brass hall call-button plate on the right jamb
+    const callPlate = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.035), brass);
+    callPlate.position.set(1.94, 1.24, 0.04);
+    const callBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.04, 10), new THREE.MeshBasicMaterial({ color: 0xffc864 }));
+    callBtn.rotation.x = Math.PI / 2;
+    callBtn.position.set(1.94, 1.24, 0.062);
+    g.add(callPlate, callBtn);
+  }
+
   private buildCab(): void {
-    const steel = surface(
-      swatch(64, 64, 6, (c, w, h, r) => {
-        speckle('#70634a', ['#5c5140', '#85775a'], 0.7)(c, w, h, r);
-        c.fillStyle = '#322c20';
-        for (let y = 8; y < h; y += 16) c.fillRect(0, y, w, 1);
+    // Rich 1950s Art-Deco Corporate Brass & Walnut Elevator Cab (replaces crude flat beige cube!)
+    const floorTex = swatch(64, 64, 61, (c, w, h, r) => {
+      speckle('#252017', ['#1b1710', '#312b1f'], 0.7)(c, w, h, r);
+      c.fillStyle = '#3d3321';
+      c.fillRect(0, 0, w / 2, h / 2);
+      c.fillRect(w / 2, h / 2, w / 2, h / 2);
+      c.strokeStyle = '#14110b';
+      c.lineWidth = 1;
+      c.strokeRect(0.5, 0.5, w / 2, h / 2);
+      c.strokeRect(w / 2 + 0.5, h / 2 + 0.5, w / 2, h / 2);
+    });
+    const cabFloorMat = surface(floorTex, { roughness: 0.52, metalness: 0.15 });
+    const walnutMat = surface(
+      swatch(64, 64, 62, (c, w, h, r) => {
+        speckle('#402818', ['#331e11', '#4d321f', '#2b180d'], 0.8)(c, w, h, r);
+        c.fillStyle = 'rgba(20, 10, 4, 0.42)';
+        for (let x = 0; x < w; x += 16) c.fillRect(x, 0, 2, h);
       }),
-      { metalness: 0.25, roughness: 0.6 }
+      { roughness: 0.48, metalness: 0.10 }
     );
+    const bronzeWallMat = surface(
+      swatch(64, 64, 63, (c, w, h, r) => {
+        speckle('#5e4e33', ['#4f412a', '#6d5b3c'], 0.65)(c, w, h, r);
+        c.fillStyle = '#332918';
+        for (let x = 0; x < w; x += 8) c.fillRect(x, 0, 1, h);
+      }),
+      { metalness: 0.52, roughness: 0.46 }
+    );
+    const doorMat = surface(
+      swatch(64, 64, 64, (c, w, h, r) => {
+        speckle('#6c5a38', ['#5b4b2e', '#7e6a44'], 0.55)(c, w, h, r);
+        c.strokeStyle = '#2d2415';
+        c.lineWidth = 3;
+        c.strokeRect(5, 5, w - 10, h - 10);
+        c.strokeStyle = '#997f4c';
+        c.lineWidth = 1;
+        c.strokeRect(9, 9, w - 18, h - 18);
+      }),
+      { metalness: 0.62, roughness: 0.36 }
+    );
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xb89348, roughness: 0.30, metalness: 0.82 });
+    const darkBronzeMat = new THREE.MeshStandardMaterial({ color: 0x2c2417, roughness: 0.52, metalness: 0.62 });
+    const rubberMat = new THREE.MeshStandardMaterial({ color: 0x161410, roughness: 0.94 });
+
     const k = CAB.half;
+    // Floor, Coffered Ceiling & Outer Shell Walls
     this.cab.add(
-      slab(steel, 0, -0.06, 0, k * 2, 0.12, k * 2, 1.7),
-      slab(steel, 0, 2.58, 0, k * 2, 0.12, k * 2, 1.7),
-      slab(steel, -k, 1.26, 0, 0.1, 2.6, k * 2, 1.7),
-      slab(steel, k, 1.26, 0, 0.1, 2.6, k * 2, 1.7),
-      slab(steel, 0, 1.26, -k, k * 2, 2.6, 0.1, 1.7)
+      slab(cabFloorMat, 0, -0.06, 0, k * 2, 0.12, k * 2, 0.85),
+      slab(darkBronzeMat, 0, 2.58, 0, k * 2, 0.12, k * 2, 1.7),
+      slab(bronzeWallMat, -k, 1.26, 0, 0.1, 2.6, k * 2, 1.4),
+      slab(bronzeWallMat, k, 1.26, 0, 0.1, 2.6, k * 2, 1.4),
+      slab(bronzeWallMat, 0, 1.26, -k, k * 2, 2.6, 0.1, 1.4)
     );
+    // Lower Mahogany/Walnut Wainscot Panels + Brass Kickplates + Brass Chair Rail + Wrap-Around Handrails!
+    const wIn = k - 0.062;
+    this.cab.add(
+      // Walnut wainscot panels (y = 0.08..1.08)
+      slab(walnutMat, -wIn, 0.58, 0, 0.03, 1.0, k * 1.94, 1.2),
+      slab(walnutMat, wIn, 0.58, 0, 0.03, 1.0, k * 1.94, 1.2),
+      slab(walnutMat, 0, 0.58, -wIn, k * 1.94, 1.0, 0.03, 1.2),
+      // Tarnished brass floor kickplates
+      slab(brassMat, -wIn + 0.015, 0.06, 0, 0.02, 0.12, k * 1.94, 1),
+      slab(brassMat, wIn - 0.015, 0.06, 0, 0.02, 0.12, k * 1.94, 1),
+      slab(brassMat, 0, 0.06, -wIn + 0.015, k * 1.94, 0.12, 0.02, 1),
+      // Brass chair rail molding at wainscot top (y = 1.09)
+      slab(brassMat, -wIn + 0.02, 1.09, 0, 0.04, 0.055, k * 1.94, 1),
+      slab(brassMat, wIn - 0.02, 1.09, 0, 0.04, 0.055, k * 1.94, 1),
+      slab(brassMat, 0, 1.09, -wIn + 0.02, k * 1.94, 0.055, 0.04, 1),
+      // Crown molding at ceiling perimeter (y = 2.48)
+      slab(brassMat, -wIn + 0.02, 2.48, 0, 0.05, 0.07, k * 1.94, 1),
+      slab(brassMat, wIn - 0.02, 2.48, 0, 0.05, 0.07, k * 1.94, 1),
+      slab(brassMat, 0, 2.48, -wIn + 0.02, k * 1.94, 0.07, 0.05, 1)
+    );
+    // Cylindrical brushed-brass handrails along back & side walls (y = 0.94)
+    const railBack = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, k * 1.72, 8), brassMat);
+    railBack.rotation.z = Math.PI / 2;
+    railBack.position.set(0, 0.94, -k + 0.14);
+    this.cab.add(railBack);
+    for (const sx of [-1, 1]) {
+      const railSide = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, k * 1.56, 8), brassMat);
+      railSide.rotation.x = Math.PI / 2;
+      railSide.position.set(sx * (k - 0.14), 0.94, -0.06);
+      this.cab.add(railSide);
+    }
+
+    // Paneled brushed-brass sliding elevator doors with vertical rubber safety edges & recessed trim
     for (const sgn of [-1, 1]) {
-      const d = slab(steel, sgn * (k / 2), 1.26, k, k, 2.6, 0.06, 1.7);
+      const d = slab(doorMat, sgn * (k / 2), 1.26, k, k, 2.54, 0.07, 1.7);
+      const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.035, 2.54, 0.085), rubberMat);
+      bumper.position.set(-sgn * (k / 2 - 0.018), 0, 0);
+      d.add(bumper);
       this.cabDoors.push(d);
       this.cab.add(d);
     }
-    this.cabLight.position.set(0, 2.2, 0);
-    const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.03, 0.7), new THREE.MeshBasicMaterial({ color: 0xffe9a8 }));
-    bulb.position.y = 2.5;
-    // Interior elevator keypad panel (inside the cab, right-hand wall near the doors)
-    const padFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(0.32, 0.62, 0.05),
-      new THREE.MeshStandardMaterial({ color: 0x3a3224, emissive: 0x120e06, roughness: 0.6 })
-    );
-    padFrame.position.set(k - 0.08, 1.32, 0.25);
-    const padGlow = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22, 0.16, 0.06),
-      new THREE.MeshBasicMaterial({ color: 0xffd98a })
-    );
-    padGlow.position.set(k - 0.09, 1.5, 0.25);
-    const padBtn = new THREE.Mesh(
-      new THREE.BoxGeometry(0.07, 0.07, 0.07),
-      new THREE.MeshBasicMaterial({ color: 0xf2b24e })
-    );
-    padBtn.position.set(k - 0.1, 1.24, 0.25);
-    this.cab.add(this.cabLight, bulb, padFrame, padGlow, padBtn);
+
+    // Recessed Art-Deco ceiling frosted-glass luminaire framed by bronze lattice bars
+    this.cabLight.position.set(0, 2.22, 0);
+    const lampFrame = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.08, 1.32), darkBronzeMat);
+    lampFrame.position.y = 2.51;
+    const bulb = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.03, 1.14), new THREE.MeshBasicMaterial({ color: 0xffe4a0 }));
+    bulb.position.y = 2.485;
+    const barX = new THREE.Mesh(new THREE.BoxGeometry(1.20, 0.04, 0.04), brassMat);
+    barX.position.y = 2.47;
+    const barZ = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 1.20), brassMat);
+    barZ.position.y = 2.47;
+    this.cab.add(this.cabLight, lampFrame, bulb, barX, barZ);
+
+    // Detailed recessed brass elevator control console (right wall near doors)
+    const padFrame = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.78, 0.34), darkBronzeMat);
+    padFrame.position.set(k - 0.08, 1.32, 0.62);
+    const padPlate = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.70, 0.28), brassMat);
+    padPlate.position.set(k - 0.105, 1.32, 0.62);
+    const padGlow = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.22), new THREE.MeshBasicMaterial({ color: 0xffd27a }));
+    padGlow.position.set(k - 0.115, 1.56, 0.62);
+    this.cab.add(padFrame, padPlate, padGlow);
+    // 3x2 tactile brass floor buttons + glowing active floor button + red emergency stop knob
+    const btnOffMat = new THREE.MeshStandardMaterial({ color: 0x453924, roughness: 0.4, metalness: 0.7 });
+    const btnLitMat = new THREE.MeshBasicMaterial({ color: 0xffbe4a });
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 2; c++) {
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.03, 10), r === 1 && c === 0 ? btnLitMat : btnOffMat);
+        b.rotation.z = Math.PI / 2;
+        b.position.set(k - 0.12, 1.38 - r * 0.10, 0.56 + c * 0.12);
+        this.cab.add(b);
+      }
+    }
+    const eStop = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.045, 10), new THREE.MeshStandardMaterial({ color: 0x9e1f1c, roughness: 0.38 }));
+    eStop.rotation.z = Math.PI / 2;
+    eStop.position.set(k - 0.125, 1.04, 0.62);
+    this.cab.add(eStop);
     this.cab.position.set(CAB.x, 0, CAB.z);
     this.scene.add(this.cab);
 
@@ -546,12 +707,19 @@ export class YellowTestWorld extends LevelWorld {
         }
         c.putImageData(px, 0, 0);
       });
-      return new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+      return new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -6,
+      });
     };
     const mats = [stain(true, 31), stain(true, 32), stain(true, 33)];
     const geo = new THREE.PlaneGeometry(0.78, 1.82);
     const put = (m: THREE.Material, side: number, u: number, y = 0.93): THREE.Mesh => {
-      const e = k - 0.06;
+      const e = k - 0.095;
       const q = new THREE.Mesh(geo, m);
       q.position.set(side === 0 ? u : side === 1 ? -e : e, y, side === 0 ? -e : u);
       q.rotation.y = side === 0 ? 0 : side === 1 ? Math.PI / 2 : -Math.PI / 2;
@@ -583,6 +751,7 @@ export class YellowTestWorld extends LevelWorld {
     const z0 = CAB.z + CAB.half;
     const len = 18;
     // Wider Vault Wing (5.2m wide) with 2 concrete support columns so you can dodge/shoot HollowMilitia!
+    this.buildElevatorPortalFacade(s, CAB.x, y, z0 + 0.05, '-54');
     s.add(slab(tiles, CAB.x, y - 0.1, z0 + len / 2, 5.4, 0.2, len, 0.8));
     s.add(slab(wall, CAB.x, y + 2.66, z0 + len / 2, 5.4, 0.2, len, 2.5));
     for (const g of [-2.7, 2.7]) {
@@ -664,10 +833,11 @@ export class YellowTestWorld extends LevelWorld {
       this.deckRoot.add(cg);
       this.segments.push({ x: cx, z: cz, along: 'z', halfLen: (WALK_W + 0.25) * 0.5, s: cs, mesh: cg, fall: 0 });
     }
-    // The way home only opens after the glass has shown you what it wants to.
-    this.exitRift.group.position.set(PATH[3][0], y, PATH[3][1] - 0.8);
+    // The way home opens cleanly a couple steps back along the final gantry pad so you ALWAYS see it and deliberately step through!
+    this.exitRift.group.position.set(PATH[3][0], y, PATH[3][1] - 2.6);
     this.exitRift.group.visible = false;
     this.deckRoot.add(this.exitRift.group);
+    this.buildElevatorPortalFacade(this.deckRoot, CAB.x, y, CAB.z + CAB.half + 0.04, '-110');
     this.buildCopyStage();
     this.floatCam.position.set(2, y + 3.2, -20);
     this.floatLight.target.position.set(CAB.x, y - 14, -20);
@@ -708,6 +878,54 @@ export class YellowTestWorld extends LevelWorld {
     const glass = new THREE.Mesh(new THREE.PlaneGeometry(9.7, 5.2), this.copyWindowMat);
     glass.position.set(wx, y + 3.15, zGlass + 0.03);
     this.copyStage.add(glass);
+
+    // Spiderweb fracture overlay on the glass (snaps visible on gunshot OR cracks progressively if your double pounds on it!)
+    {
+      const crackC = document.createElement('canvas');
+      crackC.width = 256;
+      crackC.height = 256;
+      const cctx = crackC.getContext('2d')!;
+      cctx.clearRect(0, 0, 256, 256);
+      cctx.strokeStyle = 'rgba(245, 240, 224, 0.92)';
+      const cx = 128, cy = 128;
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2 + (i % 3) * 0.09;
+        const len = 48 + ((i * 37) % 74);
+        cctx.lineWidth = i % 3 === 0 ? 2.2 : 1.2;
+        cctx.beginPath();
+        cctx.moveTo(cx, cy);
+        const mx = cx + Math.cos(a + 0.08) * (len * 0.55);
+        const my = cy + Math.sin(a + 0.08) * (len * 0.55);
+        cctx.lineTo(mx, my);
+        cctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
+        cctx.stroke();
+      }
+      for (const rad of [18, 38, 66]) {
+        cctx.lineWidth = 1.2;
+        cctx.beginPath();
+        cctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        cctx.stroke();
+      }
+      cctx.fillStyle = 'rgba(255, 250, 232, 0.95)';
+      cctx.beginPath();
+      cctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      cctx.fill();
+      const crackTex = new THREE.CanvasTexture(crackC);
+      const crackMat = new THREE.MeshBasicMaterial({
+        map: crackTex,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+      });
+      const crackMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 3.1), crackMat);
+      crackMesh.position.set(wx, y + 1.95, zGlass - 0.06);
+      crackMesh.renderOrder = 4;
+      crackMesh.visible = false;
+      this.copyCrackMesh = crackMesh;
+      this.copyStage.add(crackMesh);
+    }
 
     // Copy office interior hidden until startReveal() so it NEVER floats as a bright tan billboard 60m away!
     this.copyInterior.visible = false;
@@ -1310,6 +1528,10 @@ export class YellowTestWorld extends LevelWorld {
         this.copyShot = true;
         this.copyShotT = this.revealT;
         this.copyGun.visible = true;
+        if (this.copyCrackMesh) {
+          this.copyCrackMesh.visible = true;
+          (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.92;
+        }
         h.horror.glassStress(this._vA.set(wx, FLOORS.deck + 2.2, Z_GLASS), 0.95);
         h.flash(0.36);
         h.shake(0.038);
@@ -1885,11 +2107,20 @@ export class YellowTestWorld extends LevelWorld {
     this.copyShot = false;
     this.copyShotT = -1;
     this.copySatSfx = false;
+    this.copyPoundsFired = 0;
+    this.exitReadyTime = 0;
     this.copyGun.visible = false;
+    if (this.copyCrackMesh) {
+      this.copyCrackMesh.visible = false;
+      (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.0;
+    }
     this.copyRows.forEach((r, i) => {
       r.visible = false;
       this.copyLampMats[i]?.color.setHex(0x181308);
-      for (const st of this.copyStanders[i] ?? []) st.position.y = st.userData.baseY as number;
+      for (const st of this.copyStanders[i] ?? []) {
+        st.position.y = st.userData.baseY as number;
+        if (typeof st.userData.baseZ === 'number') st.position.z = st.userData.baseZ as number;
+      }
     });
     this.copyInterior.visible = true;
     if (this.copyDarkBacking) this.copyDarkBacking.visible = false;
@@ -1921,10 +2152,13 @@ export class YellowTestWorld extends LevelWorld {
     this.revealT += dt;
     const t = this.revealT;
     const past = (at: number): boolean => t0 < at && t >= at;
-    // Extended pacing (base 11.5s; copyShotT + 6.0s when fired) so subtitles never pile up!
-    const endAt = this.copyShot ? Math.max(11.5, this.copyShotT + 6.0) : 11.5;
+    // Two distinct dramatic paths:
+    // - Path A (player shoots): copies drop back to chairs, double raises its own revolver -> muzzle flash blackout at copyShotT + 6.0s!
+    // - Path B (player holds fire): copies advance toward the glass while double POUNDS on the pane 3 times cracking it -> blackout at 12.6s!
+    const endAt = this.copyShot ? Math.max(12.2, this.copyShotT + 6.0) : 12.6;
     const sitT = this.copyShot ? THREE.MathUtils.smoothstep(t, this.copyShotT + 0.12, this.copyShotT + 0.85) : 0;
     const armT = this.copyShot ? THREE.MathUtils.smoothstep(t, this.copyShotT + 0.65, this.copyShotT + 1.85) : 0;
+    const advanceT = !this.copyShot ? THREE.MathUtils.smoothstep(t, 6.4, 11.4) : 0;
 
     // Attach copyGun directly onto copySelf.foreR once player.glb finishes loading so it raises WITH the reflection's arm!
     if (!this.copyGunAttached && this.copySelf.foreR) {
@@ -1961,16 +2195,40 @@ export class YellowTestWorld extends LevelWorld {
         });
         h.glitch(0.1);
       }
-      // Every copy rises from its chair a row at a time and stands facing the glass.
+      // Every copy rises from its chair a row at a time — and if you refuse to shoot, they march closer to the glass!
       const rise = THREE.MathUtils.smoothstep(t, 1.8 + r * 0.3, 2.7 + r * 0.3) * (1 - sitT);
-      for (const st of this.copyStanders[r] ?? []) st.position.y = (st.userData.baseY as number) + rise * 0.44;
+      for (const st of this.copyStanders[r] ?? []) {
+        if (typeof st.userData.baseZ !== 'number') st.userData.baseZ = st.position.z;
+        st.position.y = (st.userData.baseY as number) + rise * 0.44;
+        st.position.z = (st.userData.baseZ as number) - advanceT * 2.1;
+      }
     }
 
     if (past(0.9)) this.cue('final_reveal', 'yellow_final_reveal', true);
     if (past(3.8) && !this.copyShot) this.cue('final_turn', 'yellow_final_turn', false);
+    // Path B (Player holds fire): double pounds heavily on the glass 3 times, cracking it progressively!
+    if (!this.copyShot && !this.exitReady) {
+      const poundTimes = [7.2, 8.9, 10.6];
+      for (let pi = 0; pi < poundTimes.length; pi++) {
+        if (this.copyPoundsFired === pi && t >= poundTimes[pi]) {
+          this.copyPoundsFired = pi + 1;
+          h.horror.occludedKnock(this._vA.set(PATH[3][0], y + 1.8, zGlass), 1, true);
+          h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.8, zGlass), 0.75 + pi * 0.12);
+          h.shake(0.028 + pi * 0.012);
+          h.glitch(0.24 + pi * 0.12);
+          if (this.copyCrackMesh) {
+            this.copyCrackMesh.visible = true;
+            (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.28 + pi * 0.26;
+          }
+          if (pi === 0) {
+            h.ui.showToast('IT IS POUNDING ON THE GLASS. FIRE — OR HOLD YOUR NERVE.', 3.0);
+          }
+        }
+      }
+    }
     if (this.copyShot) {
-      // Cut yellow_final_remind interruption so yellow_final_reflect lands cleanly with zero subtitle pileup!
-      if (t > this.copyShotT + 1.6) this.cue('final_reflect', 'yellow_final_reflect', false);
+      if (t > this.copyShotT + 0.55) this.cue('final_remind', 'yellow_final_remind', true);
+      if (t > this.copyShotT + 2.8) this.cue('final_reflect', 'yellow_final_reflect', false);
       if (!this.copySatSfx && sitT > 0.4) {
         this.copySatSfx = true;
         void h.audio.playOneShot('sfx_slam', {
@@ -2008,12 +2266,16 @@ export class YellowTestWorld extends LevelWorld {
         this.copySelf.play('Idle', 1);
         h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.6, zGlass), 0.75);
       }
+      // Step right up against the glass if the player holds fire
+      const pressZ = !this.copyShot ? THREE.MathUtils.lerp(zGlass + 0.70, zGlass + 0.36, advanceT) : zGlass + 0.70;
+      this.copySelf.group.position.z = pressZ;
       this.copySelf.headTurn.y = this.copyShot ? Math.sin(elapsed * 0.5) * 0.025 : Math.sin(elapsed * 0.8) * 0.09;
       this.copySelf.headTurn.z = this.copyShot
         ? armT * 0.05
-        : THREE.MathUtils.smoothstep(t, 2.2, 3.0) * 0.16;
+        : THREE.MathUtils.smoothstep(t, 2.2, 3.0) * 0.16 + advanceT * 0.24;
+      const poundPulse = !this.copyShot && this.copyPoundsFired > 0 ? Math.abs(Math.sin(elapsed * 5.2)) * 0.35 : 0;
       const reachAtGlass = THREE.MathUtils.smoothstep(t, 3.4, 4.5);
-      this.copySelf.reach = this.copyShot ? Math.max(reachAtGlass, armT) : reachAtGlass;
+      this.copySelf.reach = this.copyShot ? Math.max(reachAtGlass, armT) : Math.min(1.0, reachAtGlass + poundPulse);
       if (this.copyShot) {
         this.copyGun.visible = true;
         if (!this.copyGunAttached) {
@@ -2031,12 +2293,14 @@ export class YellowTestWorld extends LevelWorld {
     this.dread = THREE.MathUtils.lerp(this.dread, t < endAt ? 0.9 : 0.5, dt * 2);
     this.proximity = THREE.MathUtils.lerp(this.proximity, t < endAt ? 0.85 : 0, dt * 2);
 
-    // The lamps die all at once, the glass goes black, and the way home opens on this side.
+    // The lamps die all at once, the glass goes black, and the way home opens BEHIND you on the gantry pad.
     if (past(endAt)) {
       this.copyRows.forEach((r) => (r.visible = false));
       this.copySelf.group.visible = false;
       this.copyGun.visible = false;
+      if (this.copyCrackMesh) this.copyCrackMesh.visible = false;
       this.exitReady = true;
+      this.exitReadyTime = 0;
       this.exitRift.group.visible = true;
       h.blackout(0.6);
       h.glitch(0.35);
@@ -2046,15 +2310,24 @@ export class YellowTestWorld extends LevelWorld {
         h.flash(0.5);
         h.glitch(0.55);
         h.shake(0.045);
+      } else {
+        h.audio.playSubDrop(0.95, 2.2);
+        h.ui.showToast('YOU HELD YOUR FIRE. THE GLASS GOES DARK. TURN AROUND — THE MIRROR IS OPEN.', 4.0);
       }
       h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.6, zGlass), 1.0);
       void h.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.6 });
       h.voice.line('yellow_final_open', true);
     }
 
-    if (this.exitReady && !this.over && Math.hypot(p.pos.x - PATH[3][0], p.pos.z - PATH[3][1]) < 1.5) {
-      this.over = true;
-      h.leave();
+    // Require 1.5s grace & stepping deliberately into the exit mirror (never auto-exit the instant exitReady flips!)
+    if (this.exitReady && !this.over) {
+      this.exitReadyTime += dt;
+      const rx = this.exitRift.group.position.x;
+      const rz = this.exitRift.group.position.z;
+      if (this.exitReadyTime > 1.5 && Math.hypot(p.pos.x - rx, p.pos.z - rz) < 1.35) {
+        this.over = true;
+        h.leave();
+      }
     }
   }
 
@@ -2076,7 +2349,13 @@ export class YellowTestWorld extends LevelWorld {
     this.copyShot = false;
     this.copyShotT = -1;
     this.copySatSfx = false;
+    this.copyPoundsFired = 0;
+    this.exitReadyTime = 0;
     this.copyGun.visible = false;
+    if (this.copyCrackMesh) {
+      this.copyCrackMesh.visible = false;
+      (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.0;
+    }
     if (!this.copyGunAttached) {
       this.copyGun.position.set(-0.3, 0.84, 0.14);
       this.copyGun.rotation.set(0.35, 0, 0);
@@ -2155,7 +2434,13 @@ export class YellowTestWorld extends LevelWorld {
     }
 
     if (this.deckPhase === 'reveal') {
-      this.objective = this.exitReady ? 'THE MIRROR' : 'THE GLASS';
+      this.objective = this.exitReady
+        ? 'TURN AROUND · STEP THROUGH THE MIRROR'
+        : this.copyShot
+          ? 'LOOK AT ITS HAND'
+          : this.revealT > 3.6
+            ? 'LMB · FIRE REVOLVER  (OR HOLD FIRE)'
+            : 'THE GLASS';
       this.updateReveal(h, dt, elapsed);
     }
 

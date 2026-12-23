@@ -64,7 +64,7 @@ export class PS1Pipeline {
     this.renderer.shadowMap.enabled = settings.flashlightShadows && !settings.potatoMode;
     setLightBudgetPotato(settings.potatoMode);
     setLightBudgetShadows(this.renderer.shadowMap.enabled);
-    ps1RuntimeConfig.snapEnabled = settings.ps1Enabled;
+    ps1RuntimeConfig.snapEnabled = false;
     ps1RuntimeConfig.potatoMode = settings.potatoMode;
     container.appendChild(this.renderer.domElement);
 
@@ -385,7 +385,7 @@ export class PS1Pipeline {
     this.renderer.shadowMap.enabled = settings.flashlightShadows && !settings.potatoMode;
     setLightBudgetPotato(settings.potatoMode);
     setLightBudgetShadows(this.renderer.shadowMap.enabled);
-    ps1RuntimeConfig.snapEnabled = settings.ps1Enabled;
+    ps1RuntimeConfig.snapEnabled = false;
     ps1RuntimeConfig.potatoMode = settings.potatoMode;
     this.postMat.uniforms.uDither.value = settings.ps1Enabled ? 1.0 : 0.0;
     this.postMat.uniforms.uScanlines.value = settings.scanlines ? 1.0 : 0.0;

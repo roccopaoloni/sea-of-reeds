@@ -2,68 +2,35 @@ import * as THREE from 'three';
 
 /**
  * PS1 geometry & shading helpers applied to built-in Three.js materials:
- * - gentle distance-faded integer vertex snapping (guarded against near-plane pops & shadow-map depth passes!)
- * - perspective-correct UVs (no affine UV swimming/warping that causes floor/wall dizziness)
+ * - perspective-correct UVs & rock-solid vertex projection (no coarse NDC vertex snapping that makes
+ *   low-poly wall/floor textures swim, shear, or slide whenever the camera or player moves)
+ * - authentic PS1 aesthetic is carried cleanly by low-res render target, Bayer 4x4 dithering, scanlines,
+ *   nearest-neighbor pixel textures, and flat shading
  * - shared ultra-cheap PS1 contact-shadow decals so monsters, Watchers, and props never float
  *
  * This edits THREE.ShaderChunk, so it must be imported before any material compiles
  * (main.ts imports it first).
  */
 
-/** Half-resolution of the virtual PS1 GTE vertex grid for authentic wobble without near-plane tearing. */
-const SNAP_GRID = 'vec2(160.0, 120.0)';
-
-/** Global runtime PS1 parameters (allows toggling PS1 snapping live in Settings). */
+/** Global runtime PS1 parameters (vertex snapping kept off by default so wall/floor textures stay rock-steady). */
 export const ps1RuntimeConfig = {
-  snapEnabled: true,
+  snapEnabled: false,
   potatoMode: false,
 };
 
-/** Append to a hand-written vertex shader after gl_Position is assigned. */
-export const PS1_SNAP_GLSL = `
-  if (gl_Position.w > 0.35) {
-    vec2 ps1Ndc = gl_Position.xy / gl_Position.w;
-    vec2 ps1Snapped = floor(ps1Ndc * ${SNAP_GRID} + 0.5) / ${SNAP_GRID};
-    float ps1Fade = smoothstep(0.35, 1.3, gl_Position.w);
-    gl_Position.xy = mix(ps1Ndc, ps1Snapped, ps1Fade) * gl_Position.w;
-  }
-`;
+/** Kept as a no-op so custom shaders never suffer coarse wall/floor vertex swimming. */
+export const PS1_SNAP_GLSL = ``;
 
 let installed = false;
 
 export function installPs1Shading(): void {
   if (installed) return;
   installed = true;
-  const chunk = THREE.ShaderChunk as unknown as Record<string, string>;
-
-  // Guard DEPTH_PACKING so shadow-map depth passes never PS1-snap and swim!
-  chunk.project_vertex += `
-#if !defined( PS1_NO_SNAP ) && !defined( DEPTH_PACKING )
-${PS1_SNAP_GLSL}
-#endif
-`;
 }
 
-/** Toggle PS1 vertex snap defines on a live scene when Settings change. */
-export function applyPs1ModeToScene(scene: THREE.Scene, enabled: boolean): void {
-  ps1RuntimeConfig.snapEnabled = enabled;
-  scene.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const m of mats) {
-      if (!m || (m as THREE.ShaderMaterial).isShaderMaterial) continue;
-      if (m.userData?.alwaysNoSnap) continue;
-      if (!m.defines) m.defines = {};
-      const wantNoSnap = !enabled;
-      const hasNoSnap = 'PS1_NO_SNAP' in m.defines;
-      if (wantNoSnap !== hasNoSnap) {
-        if (wantNoSnap) m.defines.PS1_NO_SNAP = '';
-        else delete m.defines.PS1_NO_SNAP;
-        m.needsUpdate = true;
-      }
-    }
-  });
+/** Keep runtime flag in sync when Settings change (dithering/pixelation remain controlled by ps1Pipeline). */
+export function applyPs1ModeToScene(_scene: THREE.Scene, _enabled: boolean): void {
+  ps1RuntimeConfig.snapEnabled = false;
 }
 
 /** Convert quantised/interleaved GLB attributes into plain Float32Arrays for safe static batching. */

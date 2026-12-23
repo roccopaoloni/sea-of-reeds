@@ -66,6 +66,43 @@ export class VioletOuterCity {
     targetHeadYaw: number;
     worldPos: THREE.Vector3;
   }> = [];
+  private menacingSprites: THREE.Mesh[] = [];
+  private menacingBoost = 0;
+
+  // Interactive town toys & rewards (stored on instance so batchStatic preserves them!)
+  private kickableCone: {
+    group: THREE.Group;
+    vel: THREE.Vector3;
+    angVel: THREE.Vector3;
+    grounded: boolean;
+  } | null = null;
+  private homeTvScreen: THREE.Mesh | null = null;
+  private homeTvMode = 0;
+  private homeToastSlices: THREE.Mesh[] = [];
+  private homeToastTimer = 0;
+  private gnomeGroup: THREE.Group[] = [];
+  private duckGroup: THREE.Group | null = null;
+  private duckSquash = 0;
+  private spinnerBoost = 0;
+  private coffeeState: 'idle' | 'brewing' | 'ready' = 'idle';
+  private coffeeTimer = 0;
+  private coffeeCupsDrunk = 0;
+  private coffeeCarafeFill: THREE.Mesh | null = null;
+  private coffeeLedMat: THREE.MeshBasicMaterial | null = null;
+  private coffeeMugGroup: THREE.Group | null = null;
+  private coffeeSteamPuffs: THREE.Mesh[] = [];
+  private coffeeInteractable: Interactable | null = null;
+  private jukeboxArchMat: THREE.MeshBasicMaterial | null = null;
+  private jukeboxPlaying = 0;
+  private registerDrawer: THREE.Group | null = null;
+  private registerOpen = false;
+  private popcornKernels: THREE.Mesh[] = [];
+  private popcornActive = 0;
+  private tvWallChannel = 0;
+  private washerDrum: THREE.Group | null = null;
+  private washerSpin = 0;
+  private hotelBellBtn: THREE.Mesh | null = null;
+  private hotelBellBounce = 0;
   private roofGeom: THREE.BufferGeometry | null = null;
   private treeCanopyGeo: THREE.BufferGeometry | null = null;
   private treeTrunkGeo: THREE.BufferGeometry | null = null;
@@ -405,21 +442,27 @@ export class VioletOuterCity {
     position: THREE.Vector3,
     size: [number, number, number],
     radius: number,
-    eventId: string
-  ): void {
+    eventId: string,
+    opts?: { repeatable?: boolean; onUse?: (item: Interactable) => void; target?: THREE.Object3D }
+  ): Interactable {
     let used = false;
-    this.interactables.push({
+    const item: Interactable = {
       id,
       label,
       position,
       size,
       radius,
-      enabled: () => !used,
+      target: opts?.target,
+      enabled: () => (opts?.repeatable ? true : !used),
       onInteract: () => {
-        used = true;
-        this.fire(eventId, position.clone());
+        if (!opts?.repeatable) used = true;
+        opts?.onUse?.(item);
+        const firePos = opts?.target ? opts.target.getWorldPosition(new THREE.Vector3()) : position.clone();
+        this.fire(eventId, firePos);
       },
-    });
+    };
+    this.interactables.push(item);
+    return item;
   }
 
   private addEnterable(minX: number, maxX: number, minZ: number, maxZ: number, autoEventId?: string): void {
@@ -894,23 +937,27 @@ export class VioletOuterCity {
     this.cornerCands.push({ x, z, nx: lnx * c + lnz * s, nz: -lnx * s + lnz * c, h });
   }
 
-  /** Window on one face of a building group. (px,py,pz) lies on the wall surface. */
+  /** Window on one face of a building group. (px,py,pz) lies on the wall surface — strictly layered to avoid Z-fighting! */
   private addWin(g: THREE.Group, px: number, py: number, pz: number, face: 'x+' | 'x-' | 'z+' | 'z-', pane: THREE.Material, ww = 0.95, wh = 1.42): void {
     const m = this.mats;
     if (face === 'z+' || face === 'z-') {
       const s = face === 'z+' ? 1 : -1;
-      this.box(g, m.trim, px, py, pz, ww + 0.24, wh + 0.24, 0.1, 1);
-      this.box(g, pane, px, py, pz + s * 0.055, ww, wh, 0.04, 1);
-      this.box(g, m.trim, px, py - wh / 2 - 0.14, pz + s * 0.06, ww + 0.38, 0.09, 0.24, 1);
-      this.box(g, m.trim, px, py, pz + s * 0.085, 0.065, wh, 0.03, 1);
-      this.box(g, m.trim, px, py, pz + s * 0.085, ww, 0.065, 0.03, 1);
+      // Outer casing frame sits cleanly on the exterior face (pz + 0.00..0.06)
+      this.box(g, m.trim, px, py, pz + s * 0.03, ww + 0.24, wh + 0.24, 0.06, 1);
+      // Glass pane sits strictly outside frame front (pz + 0.065..0.085)
+      this.box(g, pane, px, py, pz + s * 0.075, ww, wh, 0.02, 1);
+      // Sill protrudes beneath the casing
+      this.box(g, m.trim, px, py - wh / 2 - 0.14, pz + s * 0.07, ww + 0.38, 0.09, 0.18, 1);
+      // Vertical & horizontal mullions staggered cleanly in front of the pane (zero coplanar intersection!)
+      this.box(g, m.trim, px, py, pz + s * 0.098, 0.06, wh, 0.02, 1);
+      this.box(g, m.trim, px, py, pz + s * 0.114, ww, 0.06, 0.016, 1);
     } else {
       const s = face === 'x+' ? 1 : -1;
-      this.box(g, m.trim, px, py, pz, 0.1, wh + 0.24, ww + 0.24, 1);
-      this.box(g, pane, px + s * 0.055, py, pz, 0.04, wh, ww, 1);
-      this.box(g, m.trim, px + s * 0.06, py - wh / 2 - 0.14, pz, 0.24, 0.09, ww + 0.38, 1);
-      this.box(g, m.trim, px + s * 0.085, py, pz, 0.03, wh, 0.065, 1);
-      this.box(g, m.trim, px + s * 0.085, py, pz, 0.03, 0.065, ww, 1);
+      this.box(g, m.trim, px + s * 0.03, py, pz, 0.06, wh + 0.24, ww + 0.24, 1);
+      this.box(g, pane, px + s * 0.075, py, pz, 0.02, wh, ww, 1);
+      this.box(g, m.trim, px + s * 0.07, py - wh / 2 - 0.14, pz, 0.18, 0.09, ww + 0.38, 1);
+      this.box(g, m.trim, px + s * 0.098, py, pz, 0.02, wh, 0.06, 1);
+      this.box(g, m.trim, px + s * 0.114, py, pz, 0.016, 0.06, ww, 1);
     }
   }
 
@@ -1350,10 +1397,21 @@ export class VioletOuterCity {
     this.box(g, wallMat, -2.725, wallY, hd - t / 2, 3.95, wallH, t, 2.4);
     this.box(g, wallMat, 2.725, wallY, hd - t / 2, 3.95, wallH, t, 2.4);
     this.box(g, wallMat, 0, 4.345, hd - t / 2, 1.5, 3.99, t, 2.4);
-    // Trim bands + water table
-    this.box(g, m.trim, 0, 0.44, 0, w + 0.14, 0.2, d + 0.14, 1.5);
-    this.box(g, m.trim, 0, 3.29, 0, w + 0.14, 0.14, d + 0.14, 1.5);
-    this.box(g, m.intWhite, 0, 0.48, 0, w + 0.26, 0.06, d + 0.26, 1.6);
+    // Exterior-only trim bands & water table (NEVER solid boxes cutting through the open doorway & living room!)
+    for (const sx of [-1, 1]) {
+      this.box(g, m.trim, sx * (hw + 0.035), 0.44, 0, 0.07, 0.20, d + 0.14, 1.5);
+      this.box(g, m.intWhite, sx * (hw + 0.055), 0.48, 0, 0.07, 0.06, d + 0.22, 1.6);
+      this.box(g, m.trim, sx * (hw + 0.035), 3.29, 0, 0.07, 0.14, d + 0.14, 1.5);
+    }
+    this.box(g, m.trim, 0, 0.44, -(hd + 0.035), w + 0.14, 0.20, 0.07, 1.5);
+    this.box(g, m.intWhite, 0, 0.48, -(hd + 0.055), w + 0.22, 0.06, 0.07, 1.6);
+    this.box(g, m.trim, 0, 3.29, -(hd + 0.035), w + 0.14, 0.14, 0.07, 1.5);
+    // Front wall trim stops cleanly at the open doorway jambs (|x| > 0.92)
+    for (const sx of [-1, 1]) {
+      this.box(g, m.trim, sx * 3.08, 0.44, hd + 0.035, 4.32, 0.20, 0.07, 1.5);
+      this.box(g, m.intWhite, sx * 3.08, 0.48, hd + 0.055, 4.38, 0.06, 0.07, 1.6);
+    }
+    this.box(g, m.trim, 0, 3.29, hd + 0.035, w + 0.14, 0.14, 0.07, 1.5);
 
     // Hip roof + chimney
     this.box(g, m.roofMoss, 0, top + 0.08, 0, w + 0.95, 0.17, d + 0.95, 2);
@@ -1410,18 +1468,18 @@ export class VioletOuterCity {
     this.box(g, m.wood, hw - t - 0.06, 0.18, 0, 0.06, 0.16, d - 2 * t, 1);
     this.box(g, m.wood, 0, 0.18, -(hd - t - 0.06), w - 2 * t, 0.16, 0.06, 1);
 
-    // Checkerboard kitchen floor (covers back part, up to z = 0.15)
+    // Checkerboard kitchen floor (sits cleanly 1.2cm above interior wood floor at 0.10, zero overlap!)
     for (let ix = 0; ix < 10; ix++) {
       for (let iz = 0; iz < 7; iz++) {
         const tx = -4.7 + 0.34 + ix * 0.68;
         const tz = -4.3 + 0.34 + iz * 0.68;
         if (tz > 0.2) continue;
-        this.box(g, (ix + iz) % 2 === 0 ? m.intTileLight : m.intTileDark, tx, 0.13, tz, 0.68, 0.006, 0.68, 1);
+        this.box(g, (ix + iz) % 2 === 0 ? m.intTileLight : m.intTileDark, tx, 0.112, tz, 0.675, 0.014, 0.675, 1);
       }
     }
 
     // --- Living room (front half) ---
-    this.box(g, m.intCarpet, 0.1, 0.142, 2.2, 5.2, 0.016, 3.1, 1.5); // rug
+    this.box(g, m.intCarpet, 0.1, 0.122, 2.2, 5.2, 0.016, 3.1, 1.5); // rug
     // Sofa facing +X
     this.box(g, m.intCarpet, -3.55, 0.34, 2.2, 0.94, 0.36, 2.6, 1.5);
     this.box(g, m.intCarpet, -3.95, 0.76, 2.2, 0.24, 0.66, 2.72, 1.5);
@@ -1436,13 +1494,22 @@ export class VioletOuterCity {
     this.colLocal(g, 0.15, 2.2, 1.0, 1.75, 0.06, 0.56);
     // A single blank mug on the table
     this.cyl(g, m.intWhite, 0.3, 0.61, 1.85, 0.075, 0.065, 0.15, 8);
-    // TV console + dead television
+    // TV console + interactive television (smack it to jolt static channels back to life!)
     this.box(g, m.wood, 4.28, 0.37, 2.2, 0.6, 0.54, 2.05, 1.3);
     this.box(g, m.intShadow, 4.3, 0.96, 2.2, 0.5, 0.64, 1.08, 1);
-    this.box(g, m.windowDark, 4.03, 0.97, 2.2, 0.04, 0.46, 0.84, 1);
-    this.box(g, m.brass, 4.04, 1.13, 1.72, 0.05, 0.07, 0.07, 1);
-    this.box(g, m.brass, 4.04, 0.99, 1.72, 0.05, 0.07, 0.07, 1);
+    const tvScrMat = new THREE.MeshBasicMaterial({ color: 0x10131a });
+    const tvScr = this.box(g, tvScrMat, 4.02, 0.97, 2.2, 0.03, 0.46, 0.84, 1);
+    tvScr.frustumCulled = false;
+    this.homeTvScreen = tvScr;
+    this.box(g, m.brass, 4.02, 1.13, 1.72, 0.05, 0.07, 0.07, 1);
+    this.box(g, m.brass, 4.02, 0.99, 1.72, 0.05, 0.07, 0.07, 1);
     this.colLocal(g, 4.28, 2.2, 0.64, 2.1, 0.06, 1.3);
+    this.addInteractable('home_tv', 'E · SMACK TV', this.local(g, 4.2, 1.0, 2.2), [0.8, 0.9, 1.2], 2.6, 'home_tv', {
+      repeatable: true,
+      onUse: () => {
+        this.homeTvMode = (this.homeTvMode + 1) % 4;
+      },
+    });
     // Floor lamp
     this.box(g, m.iron, -4.2, 0.14, 4.0, 0.36, 0.06, 0.36, 1);
     this.box(g, m.iron, -4.2, 0.92, 4.0, 0.06, 1.56, 0.06, 1);
@@ -1466,11 +1533,26 @@ export class VioletOuterCity {
     this.box(g, m.intShadow, -2.0, 0.95, -3.98, 2.68, 0.06, 0.68, 1);
     this.box(g, m.intProp, 1.125, 0.51, -3.98, 1.55, 0.82, 0.62, 1.2);
     this.box(g, m.intShadow, 1.125, 0.95, -3.98, 1.63, 0.06, 0.68, 1);
-    // Cabinet doors + handles
+    // Cabinet doors + handles (offset cleanly forward of counter face so zero Z-fighting!)
     for (const dx of [-2.95, -2.17, -1.4, -0.93, 0.65, 1.55]) {
-      this.box(g, m.intWallCream, dx, 0.51, -3.66, 0.68, 0.7, 0.03, 1);
-      this.box(g, m.brass, dx + 0.24, 0.62, -3.635, 0.05, 0.05, 0.04, 1);
+      this.box(g, m.intWallCream, dx, 0.51, -3.65, 0.68, 0.7, 0.03, 1);
+      this.box(g, m.brass, dx + 0.24, 0.62, -3.62, 0.05, 0.05, 0.04, 1);
     }
+    // Retro Chrome 2-Slice Toaster on the counter (press E to pop charred toast straight up!)
+    this.box(g, m.chrome, -2.45, 1.09, -3.92, 0.34, 0.22, 0.20, 1);
+    this.box(g, m.trim, -2.45, 1.205, -3.92, 0.26, 0.015, 0.10, 1);
+    for (const oz of [-0.032, 0.032]) {
+      const toast = this.box(g, m.woodDoor, -2.45, 1.14, -3.92 + oz, 0.20, 0.14, 0.022, 1);
+      toast.frustumCulled = false;
+      toast.userData.baseY = 1.14;
+      this.homeToastSlices.push(toast);
+    }
+    this.addInteractable('home_toaster', 'E · POP TOAST', this.local(g, -2.45, 1.15, -3.92), [0.5, 0.45, 0.45], 2.4, 'home_toaster', {
+      repeatable: true,
+      onUse: () => {
+        this.homeToastTimer = 1.6;
+      },
+    });
     // Stove
     this.box(g, m.intWhite, -0.2, 0.53, -3.98, 0.62, 0.86, 0.64, 1);
     this.box(g, m.intShadow, -0.2, 0.975, -3.98, 0.64, 0.03, 0.66, 1);
@@ -1506,23 +1588,71 @@ export class VioletOuterCity {
     this.cyl(g, m.intWhite, -0.82, 1.03, -1.82, 0.07, 0.085, 0.27, 8);
     this.cyl(g, m.water, -0.82, 1.15, -1.82, 0.06, 0.06, 0.03, 8);
 
-    // --- Staircase to nowhere (east side, rising into the ceiling) ---
+    // --- Staircase to nowhere (east side, rising cleanly into the ceiling!) ---
     const sx0 = 2.32, sxc = 3.5, sw = 2.34;
     for (let i = 0; i < 10; i++) {
       const yt = 0.1 + (i + 1) * 0.268;
       this.box(g, m.wood, sxc, (0.1 + yt) / 2, 0.55 - i * 0.4 - 0.2, sw, yt - 0.1, 0.4, 1.2);
     }
-    this.box(g, m.wood, sx0 + 0.06, 0.66, 0.66, 0.14, 1.1, 0.14, 1);
-    this.box(g, m.brass, sx0 + 0.06, 1.24, 0.66, 0.18, 0.08, 0.18, 1);
-    const rail = slab(m.wood, sx0 + 0.06, 2.42, -1.45, 0.1, 0.1, 4.86, 1);
-    rail.rotation.x = -0.59;
+    // Bottom newel post
+    this.box(g, m.wood, sx0 + 0.06, 0.66, 0.66, 0.14, 1.12, 0.14, 1);
+    this.box(g, m.brass, sx0 + 0.06, 1.25, 0.66, 0.18, 0.08, 0.18, 1);
+    // Correctly pitched handrail (+rotation.x rises as z decreases!) from newel top (z=0.66, y=1.24) to ceiling (z=-1.64, y=2.78)
+    const rZ0 = 0.66, rY0 = 1.24;
+    const rZ1 = -1.64, rY1 = 2.78;
+    const rDz = rZ0 - rZ1;
+    const rDy = rY1 - rY0;
+    const railLen = Math.hypot(rDz, rDy);
+    const rail = slab(m.wood, sx0 + 0.06, (rY0 + rY1) * 0.5, (rZ0 + rZ1) * 0.5, 0.09, 0.08, railLen, 1);
+    rail.rotation.x = Math.atan2(rDy, rDz); // positive X rotation lifts -Z end UP!
     g.add(rail);
-    for (let i = 1; i < 9; i++) {
+    for (let i = 0; i < 6; i++) {
       const z = 0.55 - i * 0.4 - 0.2;
-      const yt = 0.1 + i * 0.268;
-      this.box(g, m.trim, sx0 + 0.06, yt + 0.44, z, 0.05, 0.9, 0.05, 1);
+      const stepTop = 0.1 + (i + 1) * 0.268;
+      const railY = rY0 + ((rZ0 - z) / rDz) * rDy;
+      const bH = Math.max(0.1, railY - stepTop);
+      this.box(g, m.trim, sx0 + 0.06, stepTop + bH * 0.5, z, 0.05, bH, 0.05, 1);
     }
     this.colLocal(g, 3.52, -1.5, 2.38, 4.3, 0.06, 2.8);
+
+    // --- Suspicious Front-Lawn Garden Gnome Conspiracy (3 gnomes staring intensely at a coffee mug!) ---
+    const gnomeHatMat = new THREE.MeshStandardMaterial({ color: 0x9e2a2b, roughness: 0.72 });
+    const gnomeCoatMat = new THREE.MeshStandardMaterial({ color: 0x2a5470, roughness: 0.78 });
+    const gnomeBeardMat = new THREE.MeshStandardMaterial({ color: 0xdcd6c8, roughness: 0.90 });
+    const gnomeCenter = this.local(g, -3.4, 0.06, hd + 1.45);
+    this.cyl(this.root, m.intWhite, gnomeCenter.x, 0.135, gnomeCenter.z, 0.06, 0.055, 0.13, 8);
+    for (let k = 0; k < 3; k++) {
+      const ang = (k / 3) * Math.PI * 2 + 0.4;
+      const gx = gnomeCenter.x + Math.cos(ang) * 0.52;
+      const gz = gnomeCenter.z + Math.sin(ang) * 0.52;
+      const gn = new THREE.Group();
+      gn.position.set(gx, 0.06, gz);
+      gn.rotation.y = Math.atan2(gnomeCenter.x - gx, gnomeCenter.z - gz);
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 0.34, 8), gnomeCoatMat);
+      body.position.y = 0.17;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 6), m.intProp);
+      head.position.y = 0.40;
+      const beard = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.22, 7), gnomeBeardMat);
+      beard.rotation.x = Math.PI;
+      beard.position.set(0, 0.28, 0.06);
+      const hat = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.28, 8), gnomeHatMat);
+      hat.position.y = 0.58;
+      gn.add(body, head, beard, hat);
+      gn.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) c.frustumCulled = false;
+      });
+      this.root.add(gn);
+      this.gnomeGroup.push(gn);
+    }
+    this.addInteractable('garden_gnomes', 'E · GARDEN GNOMES', new THREE.Vector3(gnomeCenter.x, 0.42, gnomeCenter.z), [1.3, 0.9, 1.3], 2.8, 'garden_gnomes', {
+      repeatable: true,
+      onUse: () => {
+        // Every time you inspect them, all 3 gnomes snap to stare straight at the road!
+        for (const gn of this.gnomeGroup) {
+          gn.rotation.y += Math.PI * 0.65;
+        }
+      },
+    });
 
     // (Room lit purely by the living room floor lamp + kitchen pendant to keep PointLights tight)
 
@@ -1584,13 +1714,42 @@ export class VioletOuterCity {
     this.addSignBoard('icecream_roof', 'COLD DELIVERY', -5.8, 2.72, 260.82, Math.PI, 2.2, 0.52, { bg: '#202226', fg: '#a8a396', accent: '#4e4c46' });
     this.light(g, 2.3, 2.5, 0.55, 0xb89668, 1.6, 8, 1.7);
     this.colLocal(g, 0, 0, 2.55, 5.4, 0.0, 3.0);
-    // Grounded weathered matte orange-rust traffic cones (resting flush at y = 0.0)
-    for (const [cx, cz] of [[-3.85, 259.2], [-3.95, 265.3]]) {
-      this.box(this.root, m.trafficCone, cx, 0.03, cz, 0.42, 0.06, 0.42, 1);
-      const c = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.62, 8), m.trafficCone);
-      c.position.set(cx, 0.34, cz);
-      this.root.add(c);
+    // Grounded traffic cones — the front cone is physically KICKABLE down Vesper Avenue!
+    {
+      const coneG = new THREE.Group();
+      coneG.position.set(-3.85, 0.0, 259.2);
+      const base = this.box(coneG, m.trafficCone, 0, 0.03, 0, 0.42, 0.06, 0.42, 1);
+      base.frustumCulled = false;
+      const body = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.62, 8), m.trafficCone);
+      body.position.set(0, 0.34, 0);
+      body.frustumCulled = false;
+      const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.12, 0.12, 8), m.intWhite);
+      stripe.position.set(0, 0.42, 0);
+      stripe.frustumCulled = false;
+      coneG.add(body, stripe);
+      this.root.add(coneG);
+      this.kickableCone = {
+        group: coneG,
+        vel: new THREE.Vector3(),
+        angVel: new THREE.Vector3(),
+        grounded: true,
+      };
+      this.addInteractable('kick_cone', 'E · KICK CONE', new THREE.Vector3(-3.85, 0.35, 259.2), [0.55, 0.72, 0.55], 2.7, 'kick_cone', {
+        repeatable: true,
+        target: coneG,
+        onUse: () => {
+          if (!this.kickableCone) return;
+          // Punt forward down the street with tumble spin!
+          this.kickableCone.vel.set((Math.random() - 0.5) * 4.5, 4.2 + Math.random() * 1.4, -7.2 - Math.random() * 2.5);
+          this.kickableCone.angVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 14);
+          this.kickableCone.grounded = false;
+        },
+      });
     }
+    this.box(this.root, m.trafficCone, -3.95, 0.03, 265.3, 0.42, 0.06, 0.42, 1);
+    const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.62, 8), m.trafficCone);
+    c2.position.set(-3.95, 0.34, 265.3);
+    this.root.add(c2);
     this.addInteractable('icecream_truck', 'E · LOOK INSIDE', new THREE.Vector3(-4.55, 1.7, 262.75), [1.2, 1.5, 2.4], 2.9, 'icecream_truck');
   }
 
@@ -1719,6 +1878,49 @@ export class VioletOuterCity {
     }
     this.spinner = sp;
     this.col(-95.2, 232.5, 3.15, 3.15, 0.06, 0.42);
+    this.addInteractable('park_spinner', 'E · SPIN FASTER', new THREE.Vector3(-95.2, 0.72, 232.5), [3.0, 1.2, 3.0], 3.2, 'park_spinner', {
+      repeatable: true,
+      onUse: () => {
+        this.spinnerBoost = Math.min(11.0, this.spinnerBoost + 4.8);
+      },
+    });
+
+    // Inexplicable Oversized Glossy Yellow Rubber Duck sitting dead-center in Vesper Heights Park!
+    {
+      const dg = new THREE.Group();
+      dg.position.set(cx, 0.212, cz);
+      const duckYellow = new THREE.MeshStandardMaterial({ color: 0xe8c426, roughness: 0.32, metalness: 0.05 });
+      const duckOrange = new THREE.MeshStandardMaterial({ color: 0xd96b1c, roughness: 0.42 });
+      const duckEye = new THREE.MeshBasicMaterial({ color: 0x111114 });
+      const dBody = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), duckYellow);
+      dBody.scale.set(1.0, 0.78, 1.28);
+      dBody.position.set(0, 0.21, 0);
+      const dHead = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 10), duckYellow);
+      dHead.position.set(0, 0.46, 0.19);
+      const dBeak = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.16, 8), duckOrange);
+      dBeak.rotation.x = Math.PI / 2;
+      dBeak.scale.set(1.3, 1.0, 0.55);
+      dBeak.position.set(0, 0.44, 0.37);
+      const dTail = new THREE.Mesh(new THREE.ConeGeometry(0.10, 0.18, 7), duckYellow);
+      dTail.rotation.x = -1.1;
+      dTail.position.set(0, 0.30, -0.32);
+      const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), duckEye);
+      eyeL.position.set(-0.085, 0.50, 0.32);
+      const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), duckEye);
+      eyeR.position.set(0.085, 0.50, 0.32);
+      dg.add(dBody, dHead, dBeak, dTail, eyeL, eyeR);
+      dg.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) c.frustumCulled = false;
+      });
+      this.root.add(dg);
+      this.duckGroup = dg;
+      this.addInteractable('park_duck', 'E · SQUEAK DUCK', new THREE.Vector3(cx, 0.52, cz), [0.8, 0.8, 0.9], 2.8, 'park_duck', {
+        repeatable: true,
+        onUse: () => {
+          this.duckSquash = 1.0;
+        },
+      });
+    }
 
     // Sandbox
     const sb = this.grp(-87.9, 232.1, 0.18);
@@ -2053,7 +2255,13 @@ export class VioletOuterCity {
           if (rowHouse) {
             this.addTree(bx0 + 1.55, bz0 + 0.42, 0.85, undefined, true);
           } else {
-            for (let i = 0; i < 2; i++) this.addTree(bx0 + 5.5 + r() * (bw - 11), bz0 + 0.45, 0.82 + r() * 0.25, r() < 0.3 ? m.leafRust : undefined, true);
+            for (let i = 0; i < 2; i++) {
+              const tx = bx0 + 5.5 + r() * (bw - 11);
+              const tz = bz0 + 0.45;
+              // Never plant a tree inside or clipping through the enterable Family Home (X: 14.8..24.4, Z: 255.3..265.7)!
+              if (tx > 12.8 && tx < 26.8 && tz > 253.2 && tz < 267.8) continue;
+              this.addTree(tx, tz, 0.82 + r() * 0.25, r() < 0.3 ? m.leafRust : undefined, true);
+            }
           }
         }
         if (south) {
@@ -2076,7 +2284,7 @@ export class VioletOuterCity {
       this.addStreetLamp(sx * 11.65, 270.6, sx < 0 ? 0 : Math.PI, { real: false });
       this.addStreetLamp(sx * 11.65, 232.0, sx < 0 ? 0 : Math.PI, { real: sx < 0, color: 0xd9a468, intensity: 6.2 });
       this.addStreetLamp(sx * 11.65, 198.0, sx < 0 ? 0 : Math.PI, { real: sx > 0, color: 0xd9a468, intensity: 6.2 });
-      this.addTree(sx * 11.35, 255.6, 0.92, sx < 0 ? m.leafRust : undefined, true);
+      this.addTree(sx * 10.65, sx > 0 ? 253.8 : 255.6, 0.90, sx < 0 ? m.leafRust : undefined, true);
     }
     // Abandoned 1950s sedan slewed diagonally across Vesper Ave near B1 + weathered Park signpost at Orchard St
     this.addCar(-2.6, 232.4, 0.46, m.carTeal, true);
@@ -2426,9 +2634,113 @@ export class VioletOuterCity {
       this.cyl(g, m.awningCream, 4.42, 1.3, cz - 0.22, 0.04, 0.05, 0.2, 8);
     }
     { const plates: Array<[number, THREE.Material]> = [[-4.3, m.intWhite], [-1.4, m.intWhite], [1.0, m.intProp]]; for (const [pz, pm] of plates) this.cyl(g, pm, 4.15, 1.17, pz, 0.16, 0.12, 0.04, 10); }
+    // --- Interactive 1950s Diner Coffee Brewer (on the counter at x=4.22, z=-2.95) ---
+    {
+      const cxC = 4.24, czC = -2.95, baseY = 1.15;
+      // Chrome housing + upper brew head + warmer hotplate
+      this.box(g, m.chrome, cxC + 0.18, baseY + 0.24, czC, 0.24, 0.48, 0.34, 1);
+      this.box(g, m.chrome, cxC + 0.04, baseY + 0.44, czC, 0.36, 0.10, 0.34, 1);
+      this.cyl(g, m.trim, cxC - 0.02, baseY + 0.02, czC, 0.12, 0.13, 0.04, 10);
+      // Brew indicator LED
+      this.coffeeLedMat = new THREE.MeshBasicMaterial({ color: 0x3b2614 });
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.045, 0.045), this.coffeeLedMat);
+      led.position.set(cxC + 0.06, baseY + 0.44, czC + 0.175);
+      led.frustumCulled = false;
+      g.add(led);
+      // Glass coffee carafe + rising dark roast liquid inside
+      const carafeGlass = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.075, 0.11, 0.24, 12),
+        new THREE.MeshStandardMaterial({ color: 0xd0dce6, transparent: true, opacity: 0.34, roughness: 0.12, depthWrite: false })
+      );
+      carafeGlass.position.set(cxC - 0.02, baseY + 0.16, czC);
+      carafeGlass.frustumCulled = false;
+      g.add(carafeGlass);
+      const coffeeFillMat = new THREE.MeshStandardMaterial({ color: 0x261208, roughness: 0.22 });
+      const coffeeFill = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.098, 0.18, 12), coffeeFillMat);
+      coffeeFill.position.set(cxC - 0.02, baseY + 0.06, czC);
+      coffeeFill.scale.set(1, 0.08, 1);
+      coffeeFill.frustumCulled = false;
+      g.add(coffeeFill);
+      this.coffeeCarafeFill = coffeeFill;
+      // Ceramic coffee mug ready beside the brewer (appears full & steaming when brewed!)
+      const mugG = new THREE.Group();
+      mugG.position.set(cxC - 0.18, baseY, czC + 0.36);
+      const mugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.056, 0.13, 10), m.intWhite);
+      mugBody.position.y = 0.065;
+      const mugHandle = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.01, 6, 10), m.intWhite);
+      mugHandle.position.set(0.06, 0.068, 0);
+      const mugLiquid = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.015, 10), coffeeFillMat);
+      mugLiquid.position.y = 0.122;
+      mugG.add(mugBody, mugHandle, mugLiquid);
+      mugG.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) c.frustumCulled = false;
+      });
+      mugG.visible = false;
+      g.add(mugG);
+      this.coffeeMugGroup = mugG;
+      // Rising steam puffs above the brewer/mug
+      const steamMat = new THREE.MeshBasicMaterial({ color: 0xe6e0d8, transparent: true, opacity: 0.36, depthWrite: false });
+      for (let i = 0; i < 4; i++) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(0.032 + i * 0.008, 6, 5), steamMat.clone());
+        puff.position.set(cxC - 0.16, baseY + 0.18 + i * 0.09, czC + 0.36);
+        puff.visible = false;
+        puff.frustumCulled = false;
+        puff.userData.phase = i * 1.55;
+        puff.userData.baseX = cxC - 0.16;
+        puff.userData.baseY = baseY + 0.16;
+        puff.userData.baseZ = czC + 0.36;
+        g.add(puff);
+        this.coffeeSteamPuffs.push(puff);
+      }
+      this.coffeeInteractable = this.addInteractable(
+        'diner_coffee',
+        'E · BREW COFFEE',
+        this.local(g, cxC - 0.05, baseY + 0.25, czC + 0.12),
+        [0.85, 0.72, 0.95],
+        2.7,
+        'diner_coffee_brew',
+        {
+          repeatable: true,
+          onUse: (item) => {
+            if (this.coffeeState === 'idle') {
+              this.coffeeState = 'brewing';
+              this.coffeeTimer = 0;
+              item.label = 'BREWING COFFEE...';
+            } else if (this.coffeeState === 'ready') {
+              this.coffeeState = 'idle';
+              this.coffeeTimer = 0;
+              this.coffeeCupsDrunk++;
+              if (this.coffeeMugGroup) this.coffeeMugGroup.visible = false;
+              if (this.coffeeCarafeFill) this.coffeeCarafeFill.scale.y = 0.08;
+              if (this.coffeeLedMat) this.coffeeLedMat.color.setHex(0x3b2614);
+              for (const p of this.coffeeSteamPuffs) p.visible = false;
+              item.label = 'E · BREW ANOTHER CUP';
+              this.fire(`diner_coffee_drink_${Math.min(5, this.coffeeCupsDrunk)}`, this.local(g, cxC, baseY + 0.3, czC));
+            }
+          },
+        }
+      );
+    }
+    // Interactive Cash Register (press E to pop drawer with KA-CHING!)
     this.box(g, m.chrome, 4.15, 1.35, 1.7, 0.46, 0.38, 0.42, 1);
     this.box(g, m.brass, 4.15, 1.58, 1.55, 0.4, 0.12, 0.24, 1);
     for (let k = 0; k < 4; k++) this.box(g, m.trim, 4.02 + (k % 2) * 0.2, 1.3, 1.86, 0.08, 0.04, 0.06, 1);
+    {
+      const drawer = new THREE.Group();
+      drawer.position.set(4.15, 1.20, 1.7);
+      const tray = this.box(drawer, m.brass, 0, 0, 0, 0.42, 0.08, 0.38, 1);
+      const bills = this.box(drawer, m.intWallCream, 0, 0.045, 0, 0.26, 0.025, 0.18, 1);
+      tray.frustumCulled = false;
+      bills.frustumCulled = false;
+      g.add(drawer);
+      this.registerDrawer = drawer;
+      this.addInteractable('diner_register', 'E · CASH REGISTER', this.local(g, 4.15, 1.38, 1.7), [0.65, 0.65, 0.65], 2.6, 'diner_register', {
+        repeatable: true,
+        onUse: () => {
+          this.registerOpen = !this.registerOpen;
+        },
+      });
+    }
     // Stools
     for (let i = 0; i < 6; i++) {
       const sz = -4.15 + i * 1.1;
@@ -2458,14 +2770,22 @@ export class VioletOuterCity {
       this.colLocal(g, -4.55, bz, 2.0, 2.2, 0.06, 1.35);
     }
 
-    // Jukebox near the front-right corner
+    // Interactive Jukebox near the front-right corner (lights up & cycles warped 1954 diner tunes!)
     this.box(g, m.wood, 5.65, 0.72, 4.1, 0.72, 1.36, 0.95, 1.3);
     const jukeTop = this.cyl(g, m.wood, 5.65, 1.4, 4.1, 0.36, 0.36, 0.72, 12);
     jukeTop.rotation.z = Math.PI / 2;
-    this.box(g, m.neonPink, 5.275, 1.08, 4.1, 0.03, 0.5, 0.6, 1);
+    this.jukeboxArchMat = new THREE.MeshBasicMaterial({ color: 0x6a3c58 });
+    const jukeArch = this.box(g, this.jukeboxArchMat, 5.275, 1.08, 4.1, 0.03, 0.5, 0.6, 1);
+    jukeArch.frustumCulled = false;
     this.box(g, m.windowAmber, 5.26, 1.16, 4.1, 0.02, 0.26, 0.44, 1);
     this.box(g, m.intShadow, 5.275, 0.5, 4.1, 0.03, 0.42, 0.66, 1);
     for (const by of [0.38, 0.62]) this.box(g, m.chrome, 5.26, by, 4.1, 0.025, 0.035, 0.7, 1);
+    this.addInteractable('diner_jukebox', 'E · JUKEBOX', this.local(g, 5.55, 1.15, 4.1), [0.95, 1.55, 1.15], 2.8, 'diner_jukebox', {
+      repeatable: true,
+      onUse: () => {
+        this.jukeboxPlaying = 12.0;
+      },
+    });
 
     // Kitchen door, menu boards, wall clock
     this.box(g, m.woodDoor, 1.4, 1.2, -5.245, 1.12, 2.2, 0.07, 1.2);
@@ -2518,9 +2838,13 @@ export class VioletOuterCity {
     const g = this.grp(19.65, 159.8, -Math.PI / 2);
     const w = 10.0, d = 13.5, hw = w / 2, hd = d / 2, h = 11.5, t = 0.4;
 
-    // Foundation slab (top 0.08)
+    // Foundation slab (top 0.08) + exterior-only perimeter plinth strips (NEVER cutting through the enterable lobby!)
     this.box(g, m.concrete, 0, -0.02, 0, w + 0.2, 0.2, d + 0.2, 2.5);
-    this.box(g, m.stoneDark, 0, 0.4, 0, w + 0.14, 0.8, d + 0.14, 2.2);
+    this.box(g, m.stoneDark, 0, 0.4, -2.075, w + 0.14, 0.8, 9.45, 2.2); // rear auditorium plinth only
+    for (const sx of [-1, 1]) {
+      this.box(g, m.stoneDark, sx * (hw + 0.04), 0.4, 4.675, 0.12, 0.8, 4.2, 2.2);
+      this.box(g, m.stoneDark, sx * 3.12, 0.4, hd + 0.04, 3.85, 0.8, 0.12, 2.2);
+    }
 
     // Main auditorium block (behind the lobby) + upper front facade block
     this.box(g, m.brickDark, 0, 5.79, -2.075, w, 11.42, 9.35, 2.8);
@@ -2623,6 +2947,27 @@ export class VioletOuterCity {
     this.box(g, m.chrome, 3.8, 1.56, 5.15, 0.56, 0.5, 0.56, 1);
     this.box(g, m.glass, 3.8, 1.66, 5.15, 0.42, 0.32, 0.42, 1);
     this.box(g, m.windowAmber, 3.8, 1.6, 5.15, 0.46, 0.2, 0.44, 1);
+    // Bouncing popcorn kernels inside the lobby popcorn kettle!
+    {
+      const kernMat = new THREE.MeshStandardMaterial({ color: 0xf4e8c0, roughness: 0.78 });
+      for (let k = 0; k < 10; k++) {
+        const km = new THREE.Mesh(new THREE.SphereGeometry(0.028, 5, 4), kernMat);
+        const kx = 3.8 + ((k % 3) - 1) * 0.09;
+        const kz = 5.15 + (Math.floor(k / 3) - 1.5) * 0.07;
+        km.position.set(kx, 1.56, kz);
+        km.userData.baseY = 1.56;
+        km.userData.phase = k * 1.17;
+        km.frustumCulled = false;
+        g.add(km);
+        this.popcornKernels.push(km);
+      }
+      this.addInteractable('cinema_popcorn', 'E · POPCORN MACHINE', this.local(g, 3.8, 1.55, 5.15), [0.85, 0.9, 0.85], 2.7, 'cinema_popcorn', {
+        repeatable: true,
+        onUse: () => {
+          this.popcornActive = 6.0;
+        },
+      });
+    }
     // Waiting bench (left wall)
     this.box(g, m.wood, -3.92, 0.5, 4.5, 0.62, 0.1, 2.6, 1.2);
     this.box(g, m.wood, -4.28, 0.86, 4.5, 0.08, 0.62, 2.6, 1.2);
@@ -2801,7 +3146,12 @@ export class VioletOuterCity {
     this.colLocal(g, 0, 0, w + 0.14, d + 0.14, 0.06, h + 0.6);
     this.colLocal(g, 0, 5.88, 3.56, 1.06, 0.06, 3.25);
     this.registerCorners(g, w, d, h + 0.9);
-    this.addInteractable('tv_wall', 'E · TELEVISIONS', this.local(g, 0, 2.1, 6.6), [3.5, 2.2, 0.7], 3.4, 'tv_wall');
+    this.addInteractable('tv_wall', 'E · CYCLE CHANNELS', this.local(g, 0, 2.1, 6.6), [3.5, 2.2, 0.7], 3.4, 'tv_wall', {
+      repeatable: true,
+      onUse: () => {
+        this.tvWallChannel = (this.tvWallChannel + 1) % 4;
+      },
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -2814,9 +3164,13 @@ export class VioletOuterCity {
     const w = 12.0, d = 9.8, hw = w / 2, hd = d / 2, h = 16.5;
     const wallMat = m.brickRed, pr = this.rnd(4412);
 
-    // Foundation & plinth
+    // Foundation & exterior-only perimeter plinth strips (NEVER solid block cutting through the enterable laundromat!)
     this.box(g, m.concrete, 0, -0.02, 0, w + 0.2, 0.2, d + 0.2, 2.5);
-    this.box(g, m.stoneDark, 0, 0.4, 0, w + 0.14, 0.8, d + 0.14, 2.2);
+    for (const sx of [-1, 1]) {
+      this.box(g, m.stoneDark, sx * (hw + 0.04), 0.4, 0, 0.12, 0.8, d + 0.14, 2.2);
+      this.box(g, m.stoneDark, sx * 3.48, 0.4, hd + 0.04, 5.15, 0.8, 0.12, 2.2);
+    }
+    this.box(g, m.stoneDark, 0, 0.4, -(hd + 0.04), w + 0.14, 0.8, 0.12, 2.2);
 
     // Upper storeys (single block above the shop front)
     this.box(g, wallMat, 0, (3.9 + h) / 2, 0, w, h - 3.9, d, 2.8);
@@ -2901,6 +3255,27 @@ export class VioletOuterCity {
         this.box(g, lamp, wx - sx * 0.455, 1.24, wz, 0.04, 0.07, 0.1, 1);
         washerDoor(wx - sx * 0.435, 0.74, wz, side);
         this.box(g, m.trim, wx - sx * 0.47, 0.56, wz, 0.04, 0.07, 0.3, 1);
+        // Make washer #3 on the left row interactive with a spinning drum & tumbling mystery boot inside!
+        if (sx < 0 && i === 3) {
+          const drum = new THREE.Group();
+          drum.position.set(wx + 0.48, 0.74, wz);
+          const boot = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.18), m.rubber);
+          boot.position.set(0.01, 0.09, 0.02);
+          const sock = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.09, 0.12), m.neonPink);
+          sock.position.set(0.01, -0.09, -0.04);
+          drum.add(boot, sock);
+          drum.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) c.frustumCulled = false;
+          });
+          g.add(drum);
+          this.washerDrum = drum;
+          this.addInteractable('laundromat_washer', 'E · START WASHER', this.local(g, wx + 0.55, 0.86, wz), [0.9, 1.2, 0.9], 2.7, 'laundromat_washer', {
+            repeatable: true,
+            onUse: () => {
+              this.washerSpin = 10.0;
+            },
+          });
+        }
       }
     }
 
@@ -3134,8 +3509,26 @@ export class VioletOuterCity {
   // Paved square, dry fountain with a pale statue, sealed subway stairwell.
   // =========================================================================
 
-  /** Pale porcelain shop-window mannequin (pose 0 arms down, 1 reaching forward, 2 arm out). */
-  private addMannequin(parent: THREE.Object3D, lx: number, lz: number, floorY: number, s: number, ry: number, tilt = 0, pose = 0, headless = false): { group: THREE.Group; head: THREE.Object3D | null } {
+  /**
+   * Articulated porcelain shop-window mannequin striking iconic JoJo's Bizarre Adventure poses!
+   * pose 0: Jotaro Kujo (dramatic forward finger-point + cap-brim hand + cool lean back)
+   * pose 1: DIO "WRYYY" (extreme back-arch + hips forward + both clawed hands flung wide!)
+   * pose 2: Giorno Giovanna (cocked hip + hand tugging chest/collar + opposite hand on hip!)
+   * pose 3: Jonathan Joestar (hand splayed dramatically across face/eyes + opposite arm sweeping wide!)
+   * pose 4: Polnareff / Killer Queen (impossible 22° sideways lean + flamboyant angled arms!)
+   * pose 5: Headless Pillar Man (bodybuilder flex presenting its own detached porcelain head!)
+   */
+  private addMannequin(
+    parent: THREE.Object3D,
+    lx: number,
+    lz: number,
+    floorY: number,
+    s: number,
+    ry: number,
+    tilt = 0,
+    pose = 0,
+    headless = false
+  ): { group: THREE.Group; head: THREE.Object3D | null } {
     const m = this.mats;
     const g = new THREE.Group();
     g.position.set(lx, floorY, lz);
@@ -3143,72 +3536,195 @@ export class VioletOuterCity {
     g.scale.setScalar(s);
     parent.add(g);
     const P = m.porcelain;
-    // brass base, feet, legs
-    this.cyl(g, m.brass, 0, 0.04, 0, 0.3, 0.3, 0.08, 12);
-    for (const sx of [-0.1, 0.1]) {
-      this.box(g, P, sx, 0.14, 0.05, 0.13, 0.1, 0.3, 1);
-      this.cyl(g, P, sx, 0.67, 0, 0.088, 0.062, 0.96, 8);
-    }
-    // hips + torso + shoulders
-    this.cyl(g, P, 0, 1.18, 0, 0.17, 0.2, 0.24, 10);
-    this.cyl(g, P, 0, 1.59, 0, 0.215, 0.15, 0.62, 10);
-    this.box(g, P, 0, 1.9, 0, 0.46, 0.11, 0.22, 1);
-    // Left arm hanging down
-    const ua = this.cyl(g, P, -0.28, 1.65, 0, 0.06, 0.05, 0.42, 7);
-    ua.rotation.z = -0.08;
-    const fa = this.cyl(g, P, -0.3, 1.25, 0.03, 0.05, 0.042, 0.4, 7);
-    fa.rotation.x = -0.12;
-    const lh = new THREE.Mesh(new THREE.SphereGeometry(0.06, 7, 5), P);
-    lh.position.set(-0.3, 1.02, 0.06);
-    g.add(lh);
-    // Right arm according to pose
-    if (pose === 1) {
-      const u = this.cyl(g, P, 0.28, 1.83, 0.2, 0.06, 0.05, 0.42, 7);
-      u.rotation.x = -1.18;
-      const f = this.cyl(g, P, 0.28, 1.85, 0.62, 0.05, 0.042, 0.42, 7);
-      f.rotation.x = -1.35;
-      const h = new THREE.Mesh(new THREE.SphereGeometry(0.06, 7, 5), P);
-      h.position.set(0.28, 1.9, 0.86);
-      g.add(h);
-    } else if (pose === 2) {
-      const u = this.cyl(g, P, 0.5, 1.8, 0, 0.06, 0.05, 0.44, 7);
-      u.rotation.z = -1.2;
-      const f = this.cyl(g, P, 0.88, 1.7, 0.05, 0.05, 0.042, 0.42, 7);
-      f.rotation.z = -1.42;
-      f.rotation.x = -0.22;
-      const h = new THREE.Mesh(new THREE.SphereGeometry(0.06, 7, 5), P);
-      h.position.set(1.13, 1.65, 0.13);
-      g.add(h);
-    } else {
-      const u = this.cyl(g, P, 0.28, 1.65, 0, 0.06, 0.05, 0.42, 7);
-      u.rotation.z = 0.08;
-      const f = this.cyl(g, P, 0.3, 1.25, -0.02, 0.05, 0.042, 0.4, 7);
-      f.rotation.x = 0.1;
-      const h = new THREE.Mesh(new THREE.SphereGeometry(0.06, 7, 5), P);
-      h.position.set(0.3, 1.02, -0.04);
-      g.add(h);
-    }
+
+    // Brass pedestal base
+    this.cyl(g, m.brass, 0, 0.04, 0, 0.32, 0.34, 0.08, 12);
+
+    // Helper: articulated limb chain from shoulder/hip pivot
+    const makeLimb = (
+      host: THREE.Object3D,
+      px: number,
+      py: number,
+      pz: number,
+      upperLen: number,
+      lowerLen: number,
+      rTop: number,
+      rMid: number,
+      rEnd: number,
+      uRot: [number, number, number],
+      lRot: [number, number, number],
+      handRadius = 0.06
+    ) => {
+      const sh = new THREE.Group();
+      sh.position.set(px, py, pz);
+      sh.rotation.set(uRot[0], uRot[1], uRot[2]);
+      host.add(sh);
+      const uMesh = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rMid, upperLen, 8), P);
+      uMesh.position.y = -upperLen * 0.5;
+      sh.add(uMesh);
+      const joint = new THREE.Mesh(new THREE.SphereGeometry(rMid * 1.08, 7, 5), P);
+      joint.position.y = -upperLen;
+      sh.add(joint);
+      const el = new THREE.Group();
+      el.position.set(0, -upperLen, 0);
+      el.rotation.set(lRot[0], lRot[1], lRot[2]);
+      sh.add(el);
+      const lMesh = new THREE.Mesh(new THREE.CylinderGeometry(rMid, rEnd, lowerLen, 8), P);
+      lMesh.position.y = -lowerLen * 0.5;
+      el.add(lMesh);
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(handRadius, 7, 5), P);
+      hand.position.y = -lowerLen;
+      el.add(hand);
+      return { sh, el, hand };
+    };
+
+    // Pose presets: [hipShiftX, hipShiftZ, hipRoll, torsoPitch, torsoRoll, torsoYaw, LLegU, LLegL, RLegU, RLegL, LArmU, LArmL, RArmU, RArmL, headPitch, headYaw, headRoll]
+    type V3 = [number, number, number];
+    const presets: Array<{
+      bodyLeanZ: number;
+      bodyLeanX: number;
+      hipShiftX: number;
+      torsoPitch: number;
+      torsoRoll: number;
+      torsoYaw: number;
+      legL: [V3, V3];
+      legR: [V3, V3];
+      armL: [V3, V3];
+      armR: [V3, V3];
+      head: V3;
+    }> = [
+      // 0: JOTARO KUJO — dramatic lean back, right arm pointing dead ahead, left hand tipping brim!
+      {
+        bodyLeanZ: -0.08,
+        bodyLeanX: -0.14,
+        hipShiftX: -0.05,
+        torsoPitch: -0.18,
+        torsoRoll: -0.10,
+        torsoYaw: -0.22,
+        legL: [[-0.18, 0, -0.12], [0.22, 0, 0]],
+        legR: [[0.14, 0, 0.14], [0.06, 0, 0]],
+        armL: [[-2.05, 0.35, -0.45], [-1.35, 0, 0.35]],
+        armR: [[-1.52, -0.18, 0.10], [-0.08, 0, 0]],
+        head: [0.22, 0.25, -0.12],
+      },
+      // 1: DIO "WRYYY!" — extreme back arch, hips thrust forward, both arms flung high and wide!
+      {
+        bodyLeanZ: 0.0,
+        bodyLeanX: -0.34,
+        hipShiftX: 0.0,
+        torsoPitch: -0.42,
+        torsoRoll: 0.04,
+        torsoYaw: 0.06,
+        legL: [[-0.24, 0, -0.16], [0.46, 0, 0]],
+        legR: [[-0.24, 0, 0.16], [0.46, 0, 0]],
+        armL: [[-2.25, 0, -0.95], [0.75, 0, 0.55]],
+        armR: [[-2.25, 0, 0.95], [0.75, 0, -0.55]],
+        head: [-0.42, 0.0, 0.18],
+      },
+      // 2: GIORNO GIOVANNA — cocked hip, left hand pulling open collar, right hand perched on hip!
+      {
+        bodyLeanZ: 0.14,
+        bodyLeanX: -0.06,
+        hipShiftX: 0.08,
+        torsoPitch: -0.10,
+        torsoRoll: -0.24,
+        torsoYaw: 0.28,
+        legL: [[0.06, 0, -0.06], [0.05, 0, 0]],
+        legR: [[-0.22, 0, 0.22], [0.34, 0, 0]],
+        armL: [[-0.92, 0.45, -0.68], [-1.75, 0, 0.65]],
+        armR: [[0.12, 0, 0.72], [-0.25, 0, -1.25]],
+        head: [0.10, -0.32, 0.22],
+      },
+      // 3: JONATHAN JOESTAR — splayed hand dramatically across face, opposite arm sweeping out!
+      {
+        bodyLeanZ: -0.10,
+        bodyLeanX: -0.08,
+        hipShiftX: -0.06,
+        torsoPitch: -0.12,
+        torsoRoll: 0.18,
+        torsoYaw: -0.24,
+        legL: [[-0.16, 0, -0.14], [0.24, 0, 0]],
+        legR: [[0.10, 0, 0.16], [0.08, 0, 0]],
+        armL: [[-1.78, 0.55, -0.42], [-1.62, 0, 0.55]],
+        armR: [[-1.35, -0.45, 0.92], [-0.35, 0, -0.25]],
+        head: [0.08, 0.34, -0.18],
+      },
+      // 4: POLNAREFF / KILLER QUEEN — impossible flamboyant sideways lean + dramatic crossed-angle arms!
+      {
+        bodyLeanZ: 0.32,
+        bodyLeanX: 0.06,
+        hipShiftX: 0.12,
+        torsoPitch: 0.05,
+        torsoRoll: -0.12,
+        torsoYaw: 0.35,
+        legL: [[-0.12, 0, -0.24], [0.22, 0, 0]],
+        legR: [[0.08, 0, 0.06], [0.10, 0, 0]],
+        armL: [[-1.65, 0.65, -0.78], [-1.15, 0, 0.85]],
+        armR: [[-2.45, -0.2, 0.48], [-0.62, 0, -0.45]],
+        head: [-0.08, -0.38, -0.28],
+      },
+      // 5: HEADLESS PILLAR MAN — flexing heroically while cradling its own detached head in its right hand!
+      {
+        bodyLeanZ: -0.12,
+        bodyLeanX: -0.15,
+        hipShiftX: -0.05,
+        torsoPitch: -0.22,
+        torsoRoll: 0.15,
+        torsoYaw: 0.16,
+        legL: [[-0.22, 0, -0.20], [0.35, 0, 0]],
+        legR: [[-0.10, 0, 0.22], [0.24, 0, 0]],
+        armL: [[-0.45, 0, -1.25], [-1.75, 0, 0.35]],
+        armR: [[-1.25, -0.25, 0.35], [-0.85, 0, 0.12]],
+        head: [0, 0, 0],
+      },
+    ];
+    const p = presets[headless ? 5 : Math.abs(pose) % 5];
+
+    // Pelvis root
+    const pelvis = new THREE.Group();
+    pelvis.position.set(p.hipShiftX, 1.06, 0);
+    pelvis.rotation.set(p.bodyLeanX, 0, p.bodyLeanZ);
+    g.add(pelvis);
+
+    // Legs down from pelvis
+    makeLimb(pelvis, -0.12, 0.0, 0, 0.48, 0.48, 0.095, 0.072, 0.056, p.legL[0], p.legL[1], 0.075);
+    makeLimb(pelvis, 0.12, 0.0, 0, 0.48, 0.48, 0.095, 0.072, 0.056, p.legR[0], p.legR[1], 0.075);
+
+    // Hips cylinder
+    this.cyl(pelvis, P, 0, 0.08, 0, 0.16, 0.19, 0.24, 10);
+
+    // Articulated upper torso
+    const torso = new THREE.Group();
+    torso.position.set(0, 0.18, 0);
+    torso.rotation.set(p.torsoPitch, p.torsoYaw, p.torsoRoll);
+    pelvis.add(torso);
+    this.cyl(torso, P, 0, 0.30, 0, 0.22, 0.14, 0.58, 10);
+    this.box(torso, P, 0, 0.58, 0, 0.48, 0.11, 0.22, 1);
+
+    // Left & Right articulated JoJo arms
+    makeLimb(torso, -0.26, 0.56, 0, 0.36, 0.36, 0.062, 0.050, 0.042, p.armL[0], p.armL[1], 0.058);
+    const rightArm = makeLimb(torso, 0.26, 0.56, 0, 0.36, 0.36, 0.062, 0.050, 0.042, p.armR[0], p.armR[1], 0.058);
+
     // Neck + head
-    this.cyl(g, P, 0, 2.04, 0, 0.062, 0.07, 0.16, 8);
+    this.cyl(torso, P, 0, 0.70, 0, 0.062, 0.07, 0.16, 8);
     let headGroup: THREE.Object3D | null = null;
     if (headless) {
       const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.02, 10), this.voidBlackMat);
-      hole.position.set(0, 2.115, 0);
-      g.add(hole);
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), P);
-      head.position.set(0.45, 0.2, 0.32);
-      head.scale.set(0.86, 1.14, 0.94);
-      head.rotation.set(0.4, 0.5, 1.35);
-      g.add(head);
+      hole.position.set(0, 0.78, 0);
+      torso.add(hole);
+      // Holding its own porcelain head dramatically in its outstretched hand!
+      const heldHead = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), P);
+      heldHead.scale.set(0.84, 1.14, 0.94);
+      heldHead.position.set(0, -0.44, 0.04);
+      rightArm.el.add(heldHead);
     } else {
       const hg = new THREE.Group();
-      hg.position.set(0, 2.22, 0);
-      hg.rotation.set(0.08, 0, tilt);
-      g.add(hg);
+      hg.position.set(0, 0.88, 0);
+      hg.rotation.set(p.head[0], p.head[1], p.head[2] + tilt * 0.5);
+      torso.add(hg);
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), P);
       head.scale.set(0.84, 1.14, 0.94);
       hg.add(head);
-      // tiny nose ridge
       const nose = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.07, 5), P);
       nose.rotation.x = Math.PI / 2;
       nose.position.set(0, -0.005, 0.145);
@@ -3455,14 +3971,59 @@ export class VioletOuterCity {
         });
       }
     };
-    // Bay 1 (left)
-    regMann(-4.3 - 1.5, 11.45, 0.9, 0.22, 0.18, 1, false);
-    regMann(-4.3 + 0.0, 11.5, 0.94, -0.1, 0.0, 0, false);
-    regMann(-4.3 + 1.45, 11.42, 0.88, -0.5, -0.26, 2, false);
-    // Bay 2 (right): one headless, its head on the display floor
-    regMann(4.3 - 1.5, 11.45, 0.92, 0.25, 0.24, 0, false);
-    regMann(4.3 - 0.05, 11.5, 0.9, 0.05, 0.0, 1, false);
-    regMann(4.3 + 1.4, 11.42, 0.9, -0.35, 0.0, 0, true);
+    // Bay 1 (left): Jotaro point, DIO WRYYY back-arch, Giorno collar-tug!
+    regMann(-4.3 - 1.5, 11.45, 0.90, 0.18, 0.06, 0, false);
+    regMann(-4.3 + 0.0, 11.46, 0.94, 0.0, 0.0, 1, false);
+    regMann(-4.3 + 1.45, 11.44, 0.90, -0.28, -0.08, 2, false);
+    // Bay 2 (right): Jonathan face-hand, Polnareff impossible lean, Headless Pillar Man holding its own head!
+    regMann(4.3 - 1.5, 11.45, 0.92, 0.20, 0.06, 3, false);
+    regMann(4.3 - 0.05, 11.46, 0.90, -0.06, 0.0, 4, false);
+    regMann(4.3 + 1.4, 11.44, 0.92, -0.22, 0.0, 5, true);
+
+    // Subtle floating violet katakana "ゴ" (menacing!) glyphs shimmering behind the JoJo display bays!
+    {
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext('2d')!;
+      ctx.clearRect(0, 0, 128, 128);
+      ctx.font = 'bold 94px "MS Gothic", "Yu Gothic", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = '#140c1f';
+      ctx.strokeText('ゴ', 64, 68);
+      ctx.fillStyle = '#c88cff';
+      ctx.fillText('ゴ', 64, 68);
+      const goTex = new THREE.CanvasTexture(c);
+      goTex.magFilter = THREE.NearestFilter;
+      goTex.minFilter = THREE.NearestFilter;
+      const spots: Array<[number, number, number, number]> = [
+        [-5.9, 3.25, 11.2, 0.44],
+        [-3.2, 3.55, 11.2, 0.36],
+        [-2.4, 2.35, 11.2, 0.32],
+        [2.7, 3.45, 11.2, 0.42],
+        [4.9, 3.20, 11.2, 0.38],
+        [6.1, 2.50, 11.2, 0.34],
+      ];
+      spots.forEach(([mx, my, mz, ms], idx) => {
+        const sm = new THREE.MeshBasicMaterial({
+          map: goTex,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        const sp = new THREE.Mesh(new THREE.PlaneGeometry(ms, ms), sm);
+        sp.position.set(mx, my, mz);
+        sp.rotation.z = (idx % 2 === 0 ? 1 : -1) * 0.14;
+        sp.userData.baseY = my;
+        sp.userData.phase = idx * 1.1;
+        sp.frustumCulled = false;
+        g.add(sp);
+        this.menacingSprites.push(sp);
+      });
+    }
 
     // ---- Dark central double doors ----
     for (const sx of [-1, 1]) {
@@ -3543,7 +4104,12 @@ export class VioletOuterCity {
     // Colliders + corners + interaction
     this.colLocal(g, 0, 0, w + 0.2, d + 0.2, 0.06, h + 0.9);
     this.registerCorners(g, w, d, h + 1);
-    this.addInteractable('mannequins', 'E · MANNEQUINS', this.local(g, 0, 2.5, 12.7), [9.8, 3.3, 1.0], 4.2, 'mannequins');
+    this.addInteractable('mannequins', 'E · MANNEQUINS', this.local(g, 0, 2.5, 12.7), [9.8, 3.3, 1.0], 4.2, 'mannequins', {
+      repeatable: true,
+      onUse: () => {
+        this.menacingBoost = 5.5;
+      },
+    });
   }
 
   /** Ticker tower beside Halvorsen's (E0 / B4 east half) with live UV-scrolling news bands. */
@@ -4008,7 +4574,9 @@ export class VioletOuterCity {
       g.add(dome);
       const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.09, 8), m.chrome);
       btn.position.set(1.5, 1.43, 0.96);
+      btn.frustumCulled = false;
       g.add(btn);
+      this.hotelBellBtn = btn;
     }
     this.box(g, m.woodDoor, -1.1, 1.212, 1.0, 0.72, 0.024, 0.52, 1);
     this.box(g, m.intWhite, -1.1, 1.23, 1.0, 0.62, 0.03, 0.44, 1);
@@ -4017,7 +4585,12 @@ export class VioletOuterCity {
     this.cyl(g, m.brass, -2.15, 1.46, 0.95, 0.022, 0.022, 0.44, 6);
     this.box(g, m.awningGreen, -2.15, 1.7, 1.06, 0.36, 0.16, 0.3, 1);
     this.box(g, m.lampGlow, -2.15, 1.61, 1.06, 0.26, 0.03, 0.2, 1);
-    this.addInteractable('hotel_bell', 'E · DESK BELL', this.local(g, 1.5, 1.32, 0.98), [0.7, 0.6, 0.7], 2.4, 'hotel_bell');
+    this.addInteractable('hotel_bell', 'E · DESK BELL', this.local(g, 1.5, 1.32, 0.98), [0.7, 0.6, 0.7], 2.4, 'hotel_bell', {
+      repeatable: true,
+      onUse: () => {
+        this.hotelBellBounce = 1.0;
+      },
+    });
 
     // ---- Key rack on the rear wall (local z = -3.86) ----
     this.box(g, m.woodDoor, 0, 2.62, -3.92, 5.9, 2.42, 0.1, 1.8);
@@ -4621,7 +5194,125 @@ export class VioletOuterCity {
       const rest = sw.userData.rest as number;
       sw.rotation.x = rest + (amp > 0 ? Math.sin(elapsed * speed + phase) * amp : 0);
     }
-    if (this.spinner) this.spinner.rotation.y += step * 0.55;
+    if (this.spinner) {
+      this.spinnerBoost = Math.max(0, this.spinnerBoost - step * 1.4);
+      this.spinner.rotation.y += step * (0.55 + this.spinnerBoost);
+    }
+    // --- Interactive Town Toys Animations ---
+    if (this.kickableCone && !this.kickableCone.grounded) {
+      const kc = this.kickableCone;
+      kc.vel.y -= 13.5 * step;
+      kc.group.position.addScaledVector(kc.vel, step);
+      kc.group.rotation.x += kc.angVel.x * step;
+      kc.group.rotation.y += kc.angVel.y * step;
+      kc.group.rotation.z += kc.angVel.z * step;
+      // Keep within Vesper road corridor
+      kc.group.position.x = THREE.MathUtils.clamp(kc.group.position.x, -7.8, 7.8);
+      kc.group.position.z = THREE.MathUtils.clamp(kc.group.position.z, 86, 272);
+      if (kc.group.position.y <= 0.0) {
+        kc.group.position.y = 0.0;
+        if (Math.abs(kc.vel.y) > 0.8) {
+          kc.vel.y = -kc.vel.y * 0.42;
+          kc.vel.x *= 0.68;
+          kc.vel.z *= 0.68;
+          kc.angVel.multiplyScalar(0.62);
+        } else {
+          kc.vel.set(0, 0, 0);
+          kc.angVel.set(0, 0, 0);
+          kc.group.rotation.set(0, kc.group.rotation.y, 0);
+          kc.grounded = true;
+        }
+      }
+    }
+    if (this.homeTvScreen) {
+      const mat = this.homeTvScreen.material as THREE.MeshBasicMaterial;
+      if (this.homeTvMode === 0) {
+        mat.color.setHex(0x10131a);
+      } else {
+        const fl = 0.75 + 0.25 * Math.sin(elapsed * 37.0);
+        if (this.homeTvMode === 1) mat.color.setRGB(0.65 * fl, 0.72 * fl, 0.80 * fl);
+        else if (this.homeTvMode === 2) mat.color.setRGB(0.28 * fl, 0.78 * fl, 0.42 * fl);
+        else mat.color.setRGB(0.84 * fl, 0.56 * fl, 0.24 * fl);
+      }
+    }
+    if (this.homeToastTimer > 0) {
+      this.homeToastTimer = Math.max(0, this.homeToastTimer - step);
+      const lift = Math.sin(THREE.MathUtils.clamp(this.homeToastTimer / 1.6, 0, 1) * Math.PI) * 0.34;
+      for (const t of this.homeToastSlices) {
+        t.position.y = (t.userData.baseY as number) + lift;
+      }
+    }
+    if (this.duckGroup && this.duckSquash > 0) {
+      this.duckSquash = Math.max(0, this.duckSquash - step * 3.8);
+      const sq = Math.sin(this.duckSquash * Math.PI);
+      this.duckGroup.scale.set(1 + sq * 0.26, 1 - sq * 0.32, 1 + sq * 0.26);
+    }
+    if (this.coffeeState === 'brewing') {
+      this.coffeeTimer += step;
+      const p = THREE.MathUtils.clamp(this.coffeeTimer / 2.2, 0, 1);
+      if (this.coffeeLedMat) this.coffeeLedMat.color.setHex(Math.sin(elapsed * 14) > 0 ? 0xffa832 : 0x8a4814);
+      if (this.coffeeCarafeFill) {
+        this.coffeeCarafeFill.scale.y = 0.08 + p * 0.92;
+        this.coffeeCarafeFill.position.y = 1.15 + 0.05 + p * 0.085;
+      }
+      if (p >= 1.0) {
+        this.coffeeState = 'ready';
+        if (this.coffeeLedMat) this.coffeeLedMat.color.setHex(0x64e87a);
+        if (this.coffeeMugGroup) this.coffeeMugGroup.visible = true;
+        if (this.coffeeInteractable) this.coffeeInteractable.label = 'E · DRINK COFFEE';
+      }
+    }
+    if (this.coffeeState === 'brewing' || this.coffeeState === 'ready') {
+      for (const puff of this.coffeeSteamPuffs) {
+        puff.visible = true;
+        const ph = ((elapsed * 1.45 + (puff.userData.phase as number)) % 2.0) / 2.0;
+        puff.position.set(
+          (puff.userData.baseX as number) + Math.sin(elapsed * 2.2 + (puff.userData.phase as number)) * 0.025,
+          (puff.userData.baseY as number) + ph * 0.34,
+          (puff.userData.baseZ as number) + Math.cos(elapsed * 1.9 + (puff.userData.phase as number)) * 0.025
+        );
+        puff.scale.setScalar(0.6 + ph * 1.15);
+        (puff.material as THREE.MeshBasicMaterial).opacity = Math.sin(ph * Math.PI) * 0.38;
+      }
+    }
+    if (this.jukeboxArchMat) {
+      if (this.jukeboxPlaying > 0) {
+        this.jukeboxPlaying = Math.max(0, this.jukeboxPlaying - step);
+        const hue = (elapsed * 0.32) % 1.0;
+        this.jukeboxArchMat.color.setHSL(hue, 0.72, 0.62);
+      } else {
+        this.jukeboxArchMat.color.setHex(0x6a3c58);
+      }
+    }
+    if (this.registerDrawer) {
+      const targetZ = this.registerOpen ? 1.94 : 1.70;
+      this.registerDrawer.position.z = THREE.MathUtils.lerp(this.registerDrawer.position.z, targetZ, Math.min(1, step * 12));
+    }
+    if (this.popcornActive > 0) {
+      this.popcornActive = Math.max(0, this.popcornActive - step);
+      for (const km of this.popcornKernels) {
+        const ph = (elapsed * 7.5 + (km.userData.phase as number)) % 1.0;
+        km.position.y = (km.userData.baseY as number) + Math.sin(ph * Math.PI) * 0.22;
+      }
+    }
+    if (this.washerDrum && this.washerSpin > 0) {
+      this.washerSpin = Math.max(0, this.washerSpin - step);
+      this.washerDrum.rotation.x += step * (5.0 + this.washerSpin * 0.9);
+    }
+    if (this.hotelBellBtn && this.hotelBellBounce > 0) {
+      this.hotelBellBounce = Math.max(0, this.hotelBellBounce - step * 6.5);
+      this.hotelBellBtn.position.y = 1.43 - Math.sin(this.hotelBellBounce * Math.PI) * 0.045;
+    }
+    if (this.menacingSprites.length > 0) {
+      this.menacingBoost = Math.max(0, this.menacingBoost - step);
+      const boost = this.menacingBoost > 0 ? 1.0 : 0.0;
+      for (const sp of this.menacingSprites) {
+        const ph = sp.userData.phase as number;
+        sp.position.y = (sp.userData.baseY as number) + Math.sin(elapsed * (1.8 + boost * 2.5) + ph) * (0.06 + boost * 0.08);
+        const sm = sp.material as THREE.MeshBasicMaterial;
+        sm.opacity = 0.28 + boost * 0.56 + Math.sin(elapsed * 3.1 + ph) * 0.08;
+      }
+    }
     for (const scr of this.flickerPanes) {
       const sd = scr.userData.flickerSeed as number;
       const mat = scr.material as THREE.MeshBasicMaterial;
@@ -4631,7 +5322,10 @@ export class VioletOuterCity {
       else if (slow > -0.55) k = 0.45 + 0.15 * Math.sin(elapsed * 7.1 + sd);
       else k = 0.16 + 0.08 * Math.sin(elapsed * 31 + sd);
       const f = 0.18 + 0.95 * k;
-      mat.color.setRGB(0.583 * f, 0.54 * f, 0.687 * f);
+      if (this.tvWallChannel === 1) mat.color.setRGB(0.22 * f, 0.76 * f, 0.44 * f);
+      else if (this.tvWallChannel === 2) mat.color.setRGB(0.84 * f, 0.56 * f, 0.20 * f);
+      else if (this.tvWallChannel === 3) mat.color.setRGB(0.76 * f, 0.32 * f, 0.88 * f);
+      else mat.color.setRGB(0.583 * f, 0.54 * f, 0.687 * f);
     }
 
     // --- Scrolling news ticker UV animation ---

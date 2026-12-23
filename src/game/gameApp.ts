@@ -2929,6 +2929,36 @@ export class GameApp {
 
   private createVioletWorld(): VioletTestWorld {
     const citySeen = new Set<string>();
+    const repeatableCityIds = new Set([
+      'kick_cone',
+      'home_tv',
+      'home_toaster',
+      'garden_gnomes',
+      'park_duck',
+      'park_spinner',
+      'diner_coffee_brew',
+      'diner_coffee_drink_1',
+      'diner_coffee_drink_2',
+      'diner_coffee_drink_3',
+      'diner_coffee_drink_4',
+      'diner_coffee_drink_5',
+      'diner_register',
+      'diner_jukebox',
+      'cinema_popcorn',
+      'tv_wall',
+      'laundromat_washer',
+      'mannequins',
+      'hotel_bell',
+      'f114_bar',
+      'f114_model',
+    ]);
+    let homeTvCount = 0;
+    let gnomeCount = 0;
+    let bellCount = 0;
+    let mannequinCount = 0;
+    let jukeCount = 0;
+    let tvWallCount = 0;
+    let coneKicks = 0;
     const onCityEvent = (id: string, pos?: THREE.Vector3): void => {
       if (this.activeArea !== 'violet' || this.spectating) return;
       if (id === 'peeker') {
@@ -2937,8 +2967,11 @@ export class GameApp {
         this.glitchLevel = Math.max(this.glitchLevel, 0.12);
         return;
       }
-      if (citySeen.has(id)) return;
-      citySeen.add(id);
+      const isRepeatable = repeatableCityIds.has(id);
+      if (!isRepeatable) {
+        if (citySeen.has(id)) return;
+        citySeen.add(id);
+      }
       switch (id) {
         case 'peeker_first':
           // Pure visual & low sub-bass dread — never narrate a corner peeker or ruin the doubt!
@@ -2960,6 +2993,102 @@ export class GameApp {
           this.horror.holdBreath(3.1);
           this.glitchLevel = Math.max(this.glitchLevel, 0.18);
           break;
+        case 'kick_cone': {
+          coneKicks++;
+          this.audio.playOneShot('sfx_step_thud', { volume: 0.55, rate: 1.45, lowpassHz: 1400 });
+          const lines = [
+            'PLASTIC CLATTER ECHOING SIX BLOCKS DOWN VESPER.',
+            'SOLID KICK. NOBODY COMES OUT TO YELL AT YOU.',
+            'GOAL. VESPER CITY MUNICIPAL LEAGUE, 1954.',
+          ];
+          this.ui.showToast(lines[(coneKicks - 1) % lines.length], 2.4);
+          break;
+        }
+        case 'home_tv': {
+          homeTvCount++;
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.42, lowpassHz: 2200, maxDuration: 0.35 });
+          this.audio.playOneShot('sfx_clasp', { volume: 0.35, rate: 0.9 });
+          const chLines = [
+            'CH. 03 — SNOW AND A WEATHERMAN READING ZEROES.',
+            'CH. 07 — GREEN PHOSPHOR TEST CARD: "PLEASE STAND BY FOR THE LORD."',
+            'CH. 11 — AMBER STATIC. IT SOUNDS LIKE APPLAUSE.',
+            'THE TUBE CLICKS DEAD AGAIN.',
+          ];
+          this.ui.showToast(chLines[(homeTvCount - 1) % chLines.length], 2.8);
+          break;
+        }
+        case 'home_toaster':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 1.85, maxDuration: 0.35 });
+          this.ui.showToast('DING! TWO SLICES OF 1954 CHARCOAL-BLACK TOAST.', 2.6);
+          break;
+        case 'garden_gnomes': {
+          gnomeCount++;
+          this.audio.playOneShot('sfx_step_thud', { volume: 0.28, rate: 1.65 });
+          const gLines = [
+            'THREE CERAMIC GNOMES IN A VERY SERIOUS MEETING OVER A COFFEE MUG.',
+            'WAIT. DID ALL THREE OF THEM JUST TURN TOWARD THE STREET?',
+            'THEY REFUSE TO INCLUDE YOU IN THE CONSPIRACY.',
+          ];
+          this.ui.showToast(gLines[(gnomeCount - 1) % gLines.length], 3.0);
+          break;
+        }
+        case 'park_duck':
+          this.audio.playOneShot('sfx_wire_twang', { volume: 0.48, rate: 2.35, maxDuration: 0.28 });
+          this.ui.showToast('SQUEAK! AN INEXPLICABLY CLEAN RUBBER DUCK IN A DEAD CITY.', 2.8);
+          break;
+        case 'park_spinner':
+          this.audio.playOneShot('sfx_creak', { volume: 0.48, rate: 1.55, maxDuration: 0.7 });
+          this.ui.showToast('MAXIMUM VELOCITY. RUST SCREAMING INTO THE VIOLET SKY.', 2.6);
+          break;
+        case 'diner_coffee_brew':
+          this.audio.playOneShot('sfx_switch', { volume: 0.38, rate: 1.15 });
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.22, lowpassHz: 1100, maxDuration: 0.65 });
+          this.ui.showToast('BREWING A FRESH POT OF VESPER DINER DARK ROAST...', 2.4);
+          break;
+        case 'diner_coffee_drink_1':
+        case 'diner_coffee_drink_2':
+        case 'diner_coffee_drink_3':
+        case 'diner_coffee_drink_4':
+        case 'diner_coffee_drink_5': {
+          const cupNum = Number(id.slice(-1)) || 1;
+          this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 1.3 });
+          this._violetWorld?.grantCaffeineBoost(22);
+          const cupLines = [
+            'HOT, BITTER, IMPOSSIBLY FRESH. (+SPEED — SOMEONE JUST GROUND THESE BEANS.)',
+            'CUP #2. YOUR HANDS STOP SHAKING. MOSTLY. (+SPEED)',
+            'CUP #3. YOU CAN HEAR THE STREETLIGHTS HUMMING IN B-FLAT. (+SPEED)',
+            'CUP #4. TIME ITSELF FEELS SLIGHTLY CAFFEINATED. (+SPEED)',
+            'CUP #5. EVEN THE UNCLEAN WOULD TELL YOU TO SWITCH TO DECAF. (+SPEED)',
+          ];
+          this.ui.showToast(cupLines[Math.min(cupLines.length - 1, cupNum - 1)], 3.4);
+          break;
+        }
+        case 'diner_register':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.56, rate: 1.92, maxDuration: 0.42 });
+          this.ui.showToast('KA-CHING! STACKS OF BLANK 1954 HOLY UNION SCRIP.', 2.8);
+          break;
+        case 'diner_jukebox': {
+          jukeCount++;
+          this.audio.playOneShot('sfx_switch', { volume: 0.42, rate: 0.95 });
+          this.horror.hymn({ power: 0.85, slow: 1.12, detune: -240 + (jukeCount % 3) * 180 });
+          const jLines = [
+            'TRACK B-04: "VESPER TWILIGHT WALTZ" (SLIGHTLY WARPED).',
+            'TRACK A-11: "ALL IS WELL ON 11TH STREET" (NO VOCALS).',
+            'TRACK C-07: JUST THE SOUND OF SOMEONE HUMMING IN AN EMPTY ROOM.',
+          ];
+          this.ui.showToast(jLines[(jukeCount - 1) % jLines.length], 3.2);
+          break;
+        }
+        case 'cinema_popcorn':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.44, rate: 1.75 });
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.24, lowpassHz: 1500, maxDuration: 0.45 });
+          this.ui.showToast('POP! POP! STILL SALTY. BUTTERED IN 1954.', 2.8);
+          break;
+        case 'laundromat_washer':
+          this.audio.playOneShot('sfx_switch', { volume: 0.42, rate: 0.85 });
+          this.audio.playOneShot('sfx_step_thud', { volume: 0.36, rate: 0.72 });
+          this.ui.showToast('SPIN CYCLE ENGAGED. IS THAT... ONE SINGLE FOUNDATION BOOT IN THERE?', 3.2);
+          break;
         case 'icecream_truck':
           this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 1.65, maxDuration: 0.35 });
           this.audio.playSubDrop(0.28, 1.1);
@@ -2980,7 +3109,7 @@ export class GameApp {
           break;
         case 'diner_menu':
           this.audio.playOneShot('sfx_switch', { volume: 0.24, rate: 1.4 });
-          this.ui.showToast('THE MENU BOARD IS COMPLETELY BLANK.', 3.0);
+          this.ui.showToast('TODAY\'S SPECIAL: [REDACTED]. COFFEE MACHINE STILL WORKS THOUGH.', 3.2);
           break;
         case 'marquee':
           this.audio.playOneShot('sfx_static_burst', { volume: 0.22, lowpassHz: 1700, maxDuration: 0.24 });
@@ -2990,12 +3119,21 @@ export class GameApp {
           this.audio.playOneShot('sfx_creak', { volume: 0.34, rate: 0.9, maxDuration: 0.8 });
           this.audio.playSubDrop(0.26, 1.0);
           break;
-        case 'tv_wall':
+        case 'tv_wall': {
+          tvWallCount++;
           this.audio.playOneShot('sfx_static_burst', { volume: 0.4, lowpassHz: 2000, maxDuration: 0.38 });
-          this.audio.playSubDrop(0.38, 1.2);
-          this.glitchLevel = Math.max(this.glitchLevel, 0.28);
-          if (!this.voice.busy) this.voice.line('violet_city_tvwall', false);
+          this.audio.playSubDrop(0.34, 1.1);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.24);
+          if (tvWallCount === 1 && !this.voice.busy) this.voice.line('violet_city_tvwall', false);
+          const chNames = [
+            'ALL 10 SETS SNAP TO EMERALD PHOSPHOR.',
+            'ALL 10 SETS SNAP TO AMBER BROADCAST.',
+            'ALL 10 SETS SNAP TO DEEP VIOLET STATIC.',
+            'ALL 10 SETS RETURN TO DEAD SNOW.',
+          ];
+          this.ui.showToast(chNames[(tvWallCount - 1) % chNames.length], 2.6);
           break;
+        }
         case 'laundromat':
           this.audio.playOneShot('sfx_clasp', { volume: 0.38, rate: 1.2, maxDuration: 0.4 });
           this.audio.playSubDrop(0.28, 1.0);
@@ -3015,12 +3153,20 @@ export class GameApp {
           this.audio.playSubDrop(0.34, 1.2);
           this.ui.showToast('STAIRWELL SEALED SOLID BEHIND IRON GATES.', 3.0);
           break;
-        case 'mannequins':
+        case 'mannequins': {
+          mannequinCount++;
           this.audio.playSubDrop(0.52, 1.5);
           this.audio.playOneShot('sfx_whisper', { volume: 0.38, rate: 0.85, maxDuration: 0.8 });
-          this.glitchLevel = Math.max(this.glitchLevel, 0.3);
-          if (!this.voice.busy) this.voice.line('violet_city_mannequins', false);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.26);
+          if (mannequinCount === 1 && !this.voice.busy) this.voice.line('violet_city_mannequins', false);
+          const mLines = [
+            'ゴゴゴ ...THEY ARE STRIKING IMPOSSIBLY DRAMATIC POSES.',
+            'WHY IS THAT ONE POINTING STRAIGHT AT YOU? MENACING.',
+            'THE HEADLESS ONE IS FLEXING WITH ITS OWN HEAD. ABSOLUTE CINEMA.',
+          ];
+          this.ui.showToast(mLines[(mannequinCount - 1) % mLines.length], 3.2);
           break;
+        }
         case 'ticker':
           this.audio.playOneShot('sfx_static_burst', { volume: 0.24, lowpassHz: 1600, maxDuration: 0.25 });
           this.ui.showToast('THE SAME DATE REPEATING ON AN ENDLESS LOOP.', 3.0);
@@ -3035,11 +3181,29 @@ export class GameApp {
           this.audio.playOneShot('sfx_switch', { volume: 0.28, rate: 0.82 });
           this.glitchLevel = Math.max(this.glitchLevel, 0.18);
           break;
-        case 'hotel_bell':
+        case 'hotel_bell': {
+          bellCount++;
           this.audio.playOneShot('sfx_clasp', { volume: 0.5, rate: 1.65, maxDuration: 0.45 });
           this.audio.playOneShot('sfx_clasp', { volume: 0.32, rate: 1.9, maxDuration: 0.45 });
-          this.audio.playSubDrop(0.3, 1.1);
-          if (!this.voice.busy) this.voice.line('violet_city_hotelbell', false);
+          this.audio.playSubDrop(0.24, 0.9);
+          if (bellCount === 1 && !this.voice.busy) this.voice.line('violet_city_hotelbell', false);
+          const bLines = [
+            'DING. THE LOBBY ECHOES FOR FIVE FULL SECONDS.',
+            'DING. STILL NO BELLHOP.',
+            'DING DING. YOU HEAR AN ELEVATOR DING BACK ON FLOOR 44.',
+            'A TINY PAPER NOTE SLIDES UNDER THE REGISTER: "PLEASE STOP."',
+          ];
+          this.ui.showToast(bLines[Math.min(bLines.length - 1, bellCount - 1)], 3.0);
+          break;
+        }
+        case 'f114_bar':
+          this.audio.playOneShot('sfx_clasp', { volume: 0.42, rate: 1.5 });
+          this.ui.showToast('1948 SINGLE MALT. SEAL BROKEN. HALF A GLASS LEFT OUT FOR SOMEONE WHO NEVER CAME BACK.', 3.4);
+          break;
+        case 'f114_model':
+          this.audio.playSubDrop(0.45, 1.3);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.22);
+          this.ui.showToast('A BRASS SCALE MODEL OF VESPER CITY. EVEN THE THING ON THE EXPRESSWAY IS CARVED INTO IT.', 3.6);
           break;
       }
     };
