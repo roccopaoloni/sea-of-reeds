@@ -94,9 +94,11 @@ export class WatcherCrowd {
         };
         const dist = Math.max(1.2, Math.hypot(target.x - f.x, target.z - f.z));
         const pitch = THREE.MathUtils.clamp(Math.atan2(target.y - (f.y + s.off.head.y * f.scale), dist), -0.5, 0.75);
-        // When headLead > 1 (e.g. Hub Stage 4 owl-neck turn), allow full 180deg head twist!
-        const maxTwist = this.headLead > 1.0 ? Math.PI : 0.9;
-        const lead = THREE.MathUtils.clamp(diff * (this.headLead > 1.0 ? 1.0 : 0.75) * Math.min(1.0, this.headLead), -maxTwist, maxTwist);
+        // Smoothly widen maxTwist from 0.9 rad -> PI as headLead rises (zero 129-degree single-frame snap in Hub Stage 4!)
+        const owlMix = THREE.MathUtils.clamp((this.headLead - 0.6) / 0.65, 0, 1);
+        const maxTwist = THREE.MathUtils.lerp(0.9, Math.PI, owlMix);
+        const leadScale = THREE.MathUtils.lerp(0.75, 1.0, owlMix);
+        const lead = THREE.MathUtils.clamp(diff * leadScale * Math.min(1.0, this.headLead), -maxTwist, maxTwist);
         const breathSway = Math.sin(elapsed * 0.9 + i * 1.7) * 0.025;
         place('body', breathSway * 0.4, 0, 0);
         place('armL', breathSway, 0, -0.02 - breathSway * 0.5);

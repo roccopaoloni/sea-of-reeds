@@ -24,8 +24,8 @@ import { animateGiantWatcherStalk } from './giantAnimator';
 
 export const BLUE_HOLE_Z = -74.0;
 export const BLUE_SHAFT_BOTTOM_Y = -48.0;
-export const BLUE_CORRIDOR_START_Z = -132.0;
-export const BLUE_CORRIDOR_END_Z = -168.0;
+export const BLUE_CORRIDOR_START_Z = -90.0;
+export const BLUE_CORRIDOR_END_Z = -126.0;
 
 /**
  * Gentle, vast lowland plain heightfield with a barren dip at (0, BLUE_HOLE_Z).
@@ -371,10 +371,10 @@ export class BlueTestWorld {
   public getGiantHeadWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
     if (this.giantRig?.head) {
       this.giantRig.head.getWorldPosition(out);
-      out.y += 2.6;
+      out.y += 5.2;
       return out;
     }
-    return out.copy(this.giantGroup.position).add(new THREE.Vector3(0, 24.5, 0));
+    return out.copy(this.giantGroup.position).add(new THREE.Vector3(0, 22.0, 0));
   }
 
   public isGiantActive(): boolean {
@@ -522,7 +522,7 @@ export class BlueTestWorld {
       const mark = new THREE.Mesh(new THREE.SphereGeometry(0.46, 10, 10), markMat);
       const angle = (this.giantShotsHit - 1) * 1.38;
       if (this.giantRig?.head) {
-        mark.position.set(Math.cos(angle) * 0.9, 2.0 + Math.sin(angle) * 1.1, -2.25);
+        mark.position.set(Math.cos(angle) * 0.9, 3.6 + Math.sin(angle) * 1.1, -2.85);
         this.giantRig.woundMarks.add(mark);
       } else {
         mark.position.set(Math.cos(angle) * 1.15, 3.3 + Math.sin(angle) * 1.35, 3.65);
@@ -768,7 +768,7 @@ export class BlueTestWorld {
         z = BLUE_CORRIDOR_START_Z - rnd() * 35.0;
       } else {
         x = -1.8 - rnd() * 3.8;
-        z = (i % 2 === 0 ? -142 : -162) + (rnd() - 0.5) * 4.2;
+        z = (i % 2 === 0 ? BLUE_CORRIDOR_START_Z - 10 : BLUE_CORRIDOR_START_Z - 30) + (rnd() - 0.5) * 4.2;
       }
       pos[i * 3] = x;
       pos[i * 3 + 1] = BLUE_SHAFT_BOTTOM_Y + 0.35 + rnd() * 2.4;
@@ -806,7 +806,7 @@ export class BlueTestWorld {
       const vz = pos.getZ(i);
       const vy = blueCanonTerrainHeight(vx, vz);
       const dHole = Math.hypot(vx, vz - BLUE_HOLE_Z);
-      pos.setY(i, dHole < 1.9 ? -8.0 : vy);
+      pos.setY(i, vy);
 
       const barrenT = THREE.MathUtils.clamp((dHole - 3.5) / 18.0, 0, 1);
       // Slight worn earth hint right along the straight tether cable corridor (x ≈ 0, z ∈ -105..2)
@@ -819,6 +819,19 @@ export class BlueTestWorld {
       colors[i * 3 + 2] = Math.max(0.2, b);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    // Cut out terrain triangles overlapping the vertical shaft mouth (r < 2.2m) so zero ground polygons slice inside the shaft!
+    if (geo.index) {
+      const srcIdx = geo.index.array;
+      const kept: number[] = [];
+      for (let i = 0; i < srcIdx.length; i += 3) {
+        const a = srcIdx[i], b = srcIdx[i + 1], c = srcIdx[i + 2];
+        const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+        const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+        if (Math.hypot(cx, cz - BLUE_HOLE_Z) < 2.35) continue;
+        kept.push(a, b, c);
+      }
+      geo.setIndex(kept);
+    }
     geo.computeVertexNormals();
 
     const groundMat = new THREE.MeshStandardMaterial({
@@ -998,6 +1011,47 @@ export class BlueTestWorld {
     collar.position.set(0, 0, BLUE_HOLE_Z);
     this.scene.add(collar);
 
+    // Weathered timber pulley tripod, rim shoring & dangling shaft work-lamp (matching 04b-blue-prologue-world-sketch.md!)
+    const holeY = blueCanonTerrainHeight(0, BLUE_HOLE_Z);
+    const holeWoodMat = new THREE.MeshStandardMaterial({ map: this.tex.woodCrate, color: 0x5c4a38, roughness: 0.96, flatShading: true });
+    const holeIronMat = new THREE.MeshStandardMaterial({ color: 0x26282a, roughness: 0.72, metalness: 0.45, flatShading: true });
+    const tripodApex = new THREE.Vector3(0, holeY + 2.45, BLUE_HOLE_Z);
+    const legAngles = [0.35, 2.45, 4.55];
+    for (const ang of legAngles) {
+      const foot = new THREE.Vector3(Math.cos(ang) * 2.25, holeY - 0.15, BLUE_HOLE_Z + Math.sin(ang) * 2.25);
+      const dir = tripodApex.clone().sub(foot);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.08, dir.length(), 6), holeWoodMat);
+      leg.position.copy(foot).addScaledVector(dir, 0.5);
+      leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      this.scene.add(leg);
+    }
+    const pulleyWheel = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.045, 6, 12), holeIronMat);
+    pulleyWheel.position.set(0, holeY + 2.22, BLUE_HOLE_Z);
+    pulleyWheel.rotation.y = Math.PI * 0.5;
+    this.scene.add(pulleyWheel);
+    // Splintered timber rim planks & jabbed trench shovel around the collar
+    for (let k = 0; k < 5; k++) {
+      const ang = k * 1.26 + 0.5;
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.07, 0.24), holeWoodMat);
+      plank.position.set(Math.cos(ang) * 2.15, holeY + 0.08, BLUE_HOLE_Z + Math.sin(ang) * 2.15);
+      plank.rotation.set((k % 2 ? 0.08 : -0.06), ang + Math.PI * 0.5, 0.04);
+      this.scene.add(plank);
+    }
+    const shovelHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 1.15, 5), holeWoodMat);
+    shovelHandle.position.set(1.95, holeY + 0.58, BLUE_HOLE_Z + 1.45);
+    shovelHandle.rotation.set(0.18, 0.2, -0.22);
+    this.scene.add(shovelHandle);
+    // Solitary warm tungsten caged work-lamp hanging inside the earthen shaft mouth for unmistakable depth & horror!
+    const shaftBulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffd088 })
+    );
+    shaftBulb.position.set(0.65, holeY - 2.35, BLUE_HOLE_Z - 0.55);
+    this.scene.add(shaftBulb);
+    const shaftMouthLamp = new THREE.PointLight(0xffb45c, 5.5, 13.5, 1.55);
+    shaftMouthLamp.position.set(0.45, holeY - 1.95, BLUE_HOLE_Z - 0.35);
+    this.scene.add(shaftMouthLamp);
+
     this.surfaceColliders.push(makeBoxFromCenter(0, 0, BLUE_HOLE_Z, 3.8, 8.0, 3.8));
   }
 
@@ -1034,11 +1088,16 @@ export class BlueTestWorld {
     body.position.y = 3.8;
     barn.add(body);
 
-    const roofGeo = new THREE.ConeGeometry(12.2, 6.4, 4);
-    roofGeo.rotateY(Math.PI * 0.25);
+    // Proper 1950s pitched gable barn roof (replaces primitive 4-sided pyramid!)
+    const gableShape = new THREE.Shape();
+    gableShape.moveTo(-7.6, 0);
+    gableShape.lineTo(0, 5.4);
+    gableShape.lineTo(7.6, 0);
+    gableShape.closePath();
+    const roofGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 20.8, bevelEnabled: false });
+    roofGeo.translate(0, 0, -10.4);
     const roof = new THREE.Mesh(roofGeo, barnRoofMat);
-    roof.scale.set(0.95, 1.0, 1.32);
-    roof.position.y = 10.6;
+    roof.position.y = 7.55;
     barn.add(roof);
 
     const doorVoid = new THREE.Mesh(new THREE.BoxGeometry(0.4, 4.6, 4.2), voidMat);
@@ -1145,15 +1204,7 @@ export class BlueTestWorld {
     );
     this.angledCableGroup.add(this.angledEastCable);
 
-    const retPts: THREE.Vector3[] = [new THREE.Vector3(0, bendY, bendZ)];
-    for (let z = bendZ + 4.0; z <= 2.0; z += 4.0) {
-      retPts.push(new THREE.Vector3(0, blueCanonTerrainHeight(0, z) + 0.14, z));
-    }
-    retPts.push(new THREE.Vector3(0, riftY - 0.15, 2.6));
-    this.angledCableGroup.add(
-      new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(retPts), 60, 0.028, 6, false), cableMat)
-    );
-
+    // Pure canon 90-degree bend (no awkward 3-way T-junction; the glowing Entry Rift ahead at z=+2.6 guides your sprint home!)
     const shaftCablePts = [
       new THREE.Vector3(0, 0.2, BLUE_HOLE_Z + 0.15),
       new THREE.Vector3(0, BLUE_SHAFT_BOTTOM_Y + 0.3, BLUE_HOLE_Z + 0.15),
@@ -1273,9 +1324,9 @@ export class BlueTestWorld {
     tunR.position.set(1.38, y0 + 1.5, tunMidZ);
     this.scene.add(tunR);
 
-    // Timber mine-shoring frames every 9m along the hand-dug dirt passage for claustrophobic depth & speed cues
+    // Timber mine-shoring frames every 4.2m along the compact 14.5m hand-dug dirt passage
     const timberMat = new THREE.MeshStandardMaterial({ color: 0x2f251b, roughness: 0.96, flatShading: true });
-    for (let pz = tunStartZ - 6.5; pz > BLUE_CORRIDOR_START_Z + 3.5; pz -= 9.0) {
+    for (let pz = tunStartZ - 3.2; pz > BLUE_CORRIDOR_START_Z + 1.8; pz -= 4.2) {
       const postL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.8, 0.18), timberMat);
       postL.position.set(-1.16, y0 + 1.4, pz);
       const postR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.8, 0.18), timberMat);
@@ -1295,9 +1346,12 @@ export class BlueTestWorld {
     this.scene.add(tunCable);
 
     const yMid = y0 + 1.5;
+    // Close the 2.05m uncollided void gap around the shaft base (z = BLUE_HOLE_Z+2.0 -> BLUE_CORRIDOR_START_Z)
+    const wallSpan = Math.abs(BLUE_CORRIDOR_START_Z - (BLUE_HOLE_Z + 2.0));
+    const wallCenterZ = (BLUE_CORRIDOR_START_Z + (BLUE_HOLE_Z + 2.0)) * 0.5;
     this.bunkerColliders.push(makeBoxFromCenter(0, yMid, BLUE_HOLE_Z + 1.8, 4.0, 3.2, 0.5));
-    this.bunkerColliders.push(makeBoxFromCenter(-1.42, yMid, tunMidZ, 0.4, 3.2, tunLen + 2.0));
-    this.bunkerColliders.push(makeBoxFromCenter(1.42, yMid, tunMidZ, 0.4, 3.2, tunLen + 2.0));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.42, yMid, wallCenterZ, 0.4, 3.2, wallSpan));
+    this.bunkerColliders.push(makeBoxFromCenter(1.42, yMid, wallCenterZ, 0.4, 3.2, wallSpan));
   }
 
   private buildConcreteBunker(): void {
@@ -1326,7 +1380,7 @@ export class BlueTestWorld {
       roughness: 0.18,
       metalness: 0.08,
     });
-    const voidMat = new THREE.MeshBasicMaterial({ color: 0x010202 });
+    const voidMat = new THREE.MeshBasicMaterial({ color: 0x010202, side: THREE.BackSide });
 
     const floor = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.2, len + 0.6), floorMat);
     floor.position.set(0, y0 - 0.1, zMid);
@@ -1343,7 +1397,7 @@ export class BlueTestWorld {
       this.scene.add(pipe);
     }
 
-    const doorZs = [-142, -152, -162];
+    const doorZs = [-100, -110, -120];
     const addWallSeg = (x: number, zA: number, zB: number) => {
       const segLen = Math.abs(zB - zA);
       const m = new THREE.Mesh(new THREE.BoxGeometry(0.24, h, segLen), wallMat);
@@ -1352,10 +1406,10 @@ export class BlueTestWorld {
     };
 
     const segs: Array<[number, number]> = [
-      [zStart, -141.35],
-      [-142.65, -151.35],
-      [-152.65, -161.35],
-      [-162.65, zEnd],
+      [zStart, -99.35],
+      [-100.65, -109.35],
+      [-110.65, -119.35],
+      [-120.65, zEnd],
     ];
     for (const wx of [-1.62, 1.62]) {
       for (const [za, zb] of segs) addWallSeg(wx, za, zb);
@@ -1366,11 +1420,12 @@ export class BlueTestWorld {
       }
     }
 
-    // Ceiling fluorescent fixtures with seamless Fresnel volumetric light cones
-    const lampZs = [-136, -141.5, -146.5, -152, -156.5, -162, -166.2];
-    const brokenIdx = new Set([2, 4]);
+    // Ceiling fluorescent fixtures: 3 moody lit pools (stays within 4-light Potato budget & preserves suffocating darkness!)
+    const lampZs = [-94, -99.5, -104.5, -110, -114.5, -120, -124.2];
+    const brokenIdx = new Set([1, 2, 4, 5]);
     const unstableIdx = new Set([3, 6]);
-    const coneGeo = new THREE.ConeGeometry(1.85, 2.75, 16, 1, true);
+    // Narrower 1.22m cone stays strictly inside the 3.24m corridor (never clips into L-1 / R-2 / L-3!)
+    const coneGeo = new THREE.ConeGeometry(1.22, 2.75, 16, 1, true);
 
     lampZs.forEach((lz, i) => {
       const housing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 1.25), ironMat);
@@ -1384,8 +1439,8 @@ export class BlueTestWorld {
       this.scene.add(tube);
 
       if (!isBroken) {
-        const baseIntensity = i === 6 ? 4.4 : 5.2;
-        const pt = new THREE.PointLight(0xcbe4dc, baseIntensity, 11.0, 1.7);
+        const baseIntensity = i === 6 ? 2.8 : 3.2;
+        const pt = new THREE.PointLight(0xcbe4dc, baseIntensity, 8.8, 1.8);
         pt.position.set(0, y0 + h - 0.25, lz);
         this.scene.add(pt);
 
@@ -1515,27 +1570,18 @@ export class BlueTestWorld {
       this.doors[id] = { pivot, currentAngle: 0, targetAngle: 0, speed: 2.2 };
     };
 
-    addSideDoor('R1', 'R-1', 1, -142);
-    addSideDoor('R2', 'R-2', 1, -152, { smear: true });
-    addSideDoor('R3', 'R-3', 1, -162);
-    addSideDoor('L1', 'L-1', -1, -142, { brokenKey: true });
-    addSideDoor('L2', 'L-2', -1, -152, { noHandle: true });
-    addSideDoor('L3', 'L-3', -1, -162);
+    addSideDoor('R1', 'R-1', 1, -100);
+    addSideDoor('R2', 'R-2', 1, -110, { smear: true });
+    addSideDoor('R3', 'R-3', 1, -120);
+    addSideDoor('L1', 'L-1', -1, -100, { brokenKey: true });
+    addSideDoor('L2', 'L-2', -1, -110, { noHandle: true });
+    addSideDoor('L3', 'L-3', -1, -120);
 
-    // --- ROOM L1 (Survivor Shelter) ---
-    this.buildRoomShell(-3.8, -142, 4.4, 4.6, y0, h, wallMat, floorMat, brownSludgeMat);
-    for (let i = 0; i < 8; i++) {
-      const tendril = new THREE.Mesh(
-        new THREE.ConeGeometry(0.08 + (i % 3) * 0.04, 0.35 + (i % 4) * 0.14, 8),
-        brownSludgeMat
-      );
-      tendril.rotation.x = Math.PI;
-      tendril.position.set(-2.6 - (i % 4) * 0.85, y0 + h - 0.18, -140.6 - Math.floor(i / 4) * 2.5);
-      this.scene.add(tendril);
-    }
+    // --- ROOM L1 (Survivor Shelter — warm fragile tungsten pool per 04b spec, matte damp ceiling, book on crate!) ---
+    this.buildRoomShell(-3.8, -100, 4.4, 4.6, y0, h, wallMat, floorMat, ceilMat);
 
-    this.l1Light = new THREE.PointLight(0xd9e2d2, 4.5, 9.0, 1.7);
-    this.l1Light.position.set(-3.6, y0 + h - 0.3, -142);
+    this.l1Light = new THREE.PointLight(0xffb868, 2.5, 7.2, 1.85);
+    this.l1Light.position.set(-4.15, y0 + 1.45, -98.7);
     this.scene.add(this.l1Light);
 
     const crateMat = new THREE.MeshStandardMaterial({ map: this.tex.woodCrate, roughness: 0.9 });
@@ -1549,39 +1595,39 @@ export class BlueTestWorld {
     });
 
     const cot = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.24, 2.04), blankMat);
-    cot.position.set(-5.15, y0 + 0.12, -142.8);
+    cot.position.set(-5.15, y0 + 0.12, -100.8);
     this.scene.add(cot);
     const pillow = new THREE.Mesh(
       new THREE.BoxGeometry(0.65, 0.15, 0.42),
       new THREE.MeshStandardMaterial({ color: 0x857f70, roughness: 0.95 })
     );
-    pillow.position.set(-5.15, y0 + 0.28, -143.55);
+    pillow.position.set(-5.15, y0 + 0.28, -101.55);
     this.scene.add(pillow);
 
-    const book = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.068, 0.36),
-      new THREE.MeshStandardMaterial({ color: 0x24160e, roughness: 0.78 })
-    );
-    book.position.set(-4.18, y0 + 0.036, -142.65);
-    book.rotation.y = 0.28;
-    this.scene.add(book);
-
     const crate1 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.52, 0.65), crateMat);
-    crate1.position.set(-3.2, y0 + 0.26, -140.4);
+    crate1.position.set(-3.2, y0 + 0.26, -98.4);
     this.scene.add(crate1);
     for (let i = 0; i < 2; i++) {
       const cb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.3, 0.08), cerealMat);
-      cb.position.set(-3.32 + i * 0.24, y0 + 0.66, -140.42 + i * 0.08);
+      cb.position.set(-3.32 + i * 0.24, y0 + 0.66, -98.42 + i * 0.08);
       cb.rotation.y = i === 0 ? 0.3 : -0.4;
       this.scene.add(cb);
     }
 
     const crate2 = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.46, 0.6), crateMat);
-    crate2.position.set(-4.35, y0 + 0.23, -140.45);
+    crate2.position.set(-4.35, y0 + 0.23, -98.45);
     this.scene.add(crate2);
-    for (let i = 0; i < 4; i++) {
+    // Bound unmarked book sits visibly atop crate2 in the warm desk pool (never lost on the floor!)
+    const book = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.068, 0.36),
+      new THREE.MeshStandardMaterial({ color: 0x382012, roughness: 0.78 })
+    );
+    book.position.set(-4.26, y0 + 0.495, -98.45);
+    book.rotation.y = 0.28;
+    this.scene.add(book);
+    for (let i = 0; i < 3; i++) {
       const bt = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.22, 8), bottleMat);
-      bt.position.set(-4.52 + i * 0.11, y0 + 0.56, -140.45 + (i % 2) * 0.1);
+      bt.position.set(-4.56 + i * 0.10, y0 + 0.56, -98.62 + (i % 2) * 0.12);
       this.scene.add(bt);
     }
 
@@ -1594,7 +1640,7 @@ export class BlueTestWorld {
     ];
     clipCoords.forEach(([cx, cy], idx) => {
       const p = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.38), paperMat);
-      p.position.set(cx, cy, -144.16);
+      p.position.set(cx, cy, -102.16);
       p.rotation.z = (idx - 1.5) * 0.08;
       this.scene.add(p);
       this.clippingMeshes.push(p);
@@ -1679,11 +1725,14 @@ export class BlueTestWorld {
           float lampHit = uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * min(1.8, 7.2 / (2.2 + ld * ld * 0.22));
           light += vec3(1.0, 0.88, 0.68) * lampHit;
 
-          float wet = pow(clamp(dot(nv, normalize(vec3(0.25, 0.85, 0.45) + vd)), 0.0, 1.0), 32.0);
-          float lampSpec = pow(clamp(dot(n, normalize(ldir + vd)), 0.0, 1.0), 28.0) * lampHit;
+          // World-space view direction so specular never swims across faces when turning the camera!
+          vec3 worldViewDir = normalize(cameraPosition - vWorldPos);
+          float wet = pow(clamp(dot(n, normalize(vec3(0.25, 0.85, 0.45) + worldViewDir)), 0.0, 1.0), 26.0);
+          float lampSpec = pow(clamp(dot(n, normalize(ldir + worldViewDir)), 0.0, 1.0), 28.0) * lampHit;
           vec3 col = base * light;
-          col += vec3(0.62, 0.34, 0.14) * (wet * 0.42 + lampSpec * 0.85);
-          col += vec3(0.36, 0.15, 0.05) * rim * (0.18 + uPulse * 0.35 + lampHit * 0.25);
+          // Muted dark viscous tar-ochre sheen (zero bright circular bulb glare!)
+          col += vec3(0.18, 0.12, 0.06) * (wet * 0.16 + lampSpec * 0.18);
+          col += vec3(0.14, 0.08, 0.04) * rim * (0.06 + uPulse * 0.14 + lampHit * 0.10);
 
           float fogF = 1.0 - exp(-pow(vDist * uFogDensity, 1.5));
           col = mix(col, uFogColor, clamp(fogF, 0.0, 0.88));
@@ -1700,13 +1749,13 @@ export class BlueTestWorld {
       return g;
     };
 
-    this.buildRoomShell(-3.8, -162, 4.4, 4.6, y0, h, brownSludgeMat, floorMat, brownSludgeMat);
-    // Moody dying amber bulb + eerie warm under-glow so the wet embedded faces & hands gleam in chiaroscuro!
-    this.l3Light = new THREE.PointLight(0xc29e6c, 2.8, 8.2, 1.75);
-    this.l3Light.position.set(-3.7, y0 + h - 0.34, -162);
+    this.buildRoomShell(-3.8, -120, 4.4, 4.6, y0, h, brownSludgeMat, floorMat, brownSludgeMat);
+    // Dim sickly ochre overhead bulb (no burnt-orange plastic flood!)
+    this.l3Light = new THREE.PointLight(0xb89c74, 2.2, 7.6, 1.8);
+    this.l3Light.position.set(-3.7, y0 + h - 0.34, -120);
     this.scene.add(this.l3Light);
-    this.l3FillLight = new THREE.PointLight(0x6e2e10, 1.45, 6.0, 1.8);
-    this.l3FillLight.position.set(-4.6, y0 + 1.15, -162);
+    this.l3FillLight = new THREE.PointLight(0x4a3824, 0.85, 5.5, 1.85);
+    this.l3FillLight.position.set(-4.6, y0 + 1.15, -120);
     this.scene.add(this.l3FillLight);
 
     // Sculpted 3D thick sagging living sludge curtains hugging all interior walls
@@ -1732,26 +1781,28 @@ export class BlueTestWorld {
       return new THREE.Mesh(geo, this.l3SludgeMat!);
     };
 
+    // Recessed back goo curtain (leaves center clear for sculpted Sludge_BackMass faces/ribs so zero planes slice through them!)
     const l3BackGoo = makeSludgeCurtain(4.45, h, 1.1);
-    l3BackGoo.position.set(-5.87, y0 + h * 0.5, -162);
+    l3BackGoo.position.set(-5.94, y0 + h * 0.5, -120);
     l3BackGoo.rotation.y = Math.PI / 2;
+    l3BackGoo.scale.z = 0.22;
     this.scene.add(l3BackGoo);
 
     const l3NorthGoo = makeSludgeCurtain(4.25, h, 3.7);
-    l3NorthGoo.position.set(-3.8, y0 + h * 0.5, -164.17);
+    l3NorthGoo.position.set(-3.8, y0 + h * 0.5, -122.17);
     this.scene.add(l3NorthGoo);
 
     const l3SouthGoo = makeSludgeCurtain(4.25, h, 6.4);
-    l3SouthGoo.position.set(-3.8, y0 + h * 0.5, -159.83);
+    l3SouthGoo.position.set(-3.8, y0 + h * 0.5, -117.83);
     l3SouthGoo.rotation.y = Math.PI;
     this.scene.add(l3SouthGoo);
 
     const l3EastNorthGoo = makeSludgeCurtain(1.55, h, 9.2);
-    l3EastNorthGoo.position.set(-1.73, y0 + h * 0.5, -163.48);
+    l3EastNorthGoo.position.set(-1.73, y0 + h * 0.5, -121.48);
     l3EastNorthGoo.rotation.y = -Math.PI / 2;
     this.scene.add(l3EastNorthGoo);
     const l3EastSouthGoo = makeSludgeCurtain(1.55, h, 11.8);
-    l3EastSouthGoo.position.set(-1.73, y0 + h * 0.5, -160.52);
+    l3EastSouthGoo.position.set(-1.73, y0 + h * 0.5, -118.52);
     l3EastSouthGoo.rotation.y = -Math.PI / 2;
     this.scene.add(l3EastSouthGoo);
 
@@ -1770,7 +1821,7 @@ export class BlueTestWorld {
     }
     l3CeilGooGeo.computeVertexNormals();
     const l3CeilGoo = new THREE.Mesh(l3CeilGooGeo, this.l3SludgeMat!);
-    l3CeilGoo.position.set(-3.8, y0 + h, -162);
+    l3CeilGoo.position.set(-3.8, y0 + h, -120);
     this.scene.add(l3CeilGoo);
 
     // Continuous undulating ankle-deep floor sludge tide slumping toward a clogged rusted center drain!
@@ -1789,23 +1840,23 @@ export class BlueTestWorld {
     }
     l3FloorGeo.computeVertexNormals();
     const l3FloorSludge = new THREE.Mesh(l3FloorGeo, this.l3SludgeMat!);
-    l3FloorSludge.position.set(-3.8, y0, -162);
+    l3FloorSludge.position.set(-3.8, y0, -120);
     this.scene.add(l3FloorSludge);
 
     // Clogged rusted floor drain grate in the middle of Room L-3
     const drainRim = new THREE.Mesh(new THREE.RingGeometry(0.24, 0.32, 16), rustMat);
     drainRim.rotation.x = -Math.PI / 2;
-    drainRim.position.set(-3.25, y0 + 0.025, -162.0);
+    drainRim.position.set(-3.25, y0 + 0.025, -120.0);
     this.scene.add(drainRim);
     for (let b = -2; b <= 2; b++) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.018, 0.024), ironMat);
-      bar.position.set(-3.25, y0 + 0.026, -162.0 + b * 0.085);
+      bar.position.set(-3.25, y0 + 0.026, -120.0 + b * 0.085);
       this.scene.add(bar);
     }
 
     // Half-submerged rusted metal desk/cot corner sinking at a sickening angle into the back-left sludge!
     const sunkFrame = new THREE.Group();
-    sunkFrame.position.set(-5.05, y0 + 0.36, -160.55);
+    sunkFrame.position.set(-5.05, y0 + 0.36, -118.55);
     sunkFrame.rotation.set(0.32, 0.42, -0.38);
     const sfTop = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.62), rustMat);
     sunkFrame.add(sfTop);
@@ -1820,18 +1871,18 @@ export class BlueTestWorld {
 
     // Hanging viscous ceiling stalactites + animated falling amber droplets!
     const dripCoords: Array<[number, number, number, number]> = [
-      [-5.1, -163.4, 0.58, 0.085],
-      [-4.5, -161.2, 0.72, 0.095],
-      [-3.8, -163.1, 0.50, 0.080],
-      [-3.0, -160.7, 0.64, 0.090],
-      [-5.2, -160.9, 0.46, 0.075],
-      [-2.5, -163.3, 0.52, 0.082],
-      [-4.1, -162.2, 0.80, 0.095],
-      [-2.8, -161.6, 0.40, 0.070],
-      [-4.9, -162.4, 0.62, 0.085],
+      [-5.1, -121.4, 0.58, 0.085],
+      [-4.5, -119.2, 0.72, 0.095],
+      [-3.8, -121.1, 0.50, 0.080],
+      [-3.0, -118.7, 0.64, 0.090],
+      [-5.2, -118.9, 0.46, 0.075],
+      [-2.5, -121.3, 0.52, 0.082],
+      [-4.1, -120.2, 0.80, 0.095],
+      [-2.8, -119.6, 0.40, 0.070],
+      [-4.9, -120.4, 0.62, 0.085],
     ];
     const dropGeo = new THREE.SphereGeometry(0.028, 7, 6);
-    const dropMat = new THREE.MeshStandardMaterial({ color: 0x3b1b09, roughness: 0.08, metalness: 0.14 });
+    const dropMat = new THREE.MeshStandardMaterial({ color: 0x3b1b09, roughness: 0.42, metalness: 0.08 });
     dripCoords.forEach(([dx, dz, len, rad], idx) => {
       const stalk = new THREE.Mesh(assignDefaultTint(new THREE.ConeGeometry(rad, len, 9)), this.l3SludgeMat!);
       stalk.rotation.x = Math.PI;
@@ -1856,13 +1907,13 @@ export class BlueTestWorld {
     // Slowly swelling & popping gas bubbles across the thick floor sludge
     const bubbleGeo = new THREE.SphereGeometry(0.11, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
     const bubbleSpots: Array<[number, number, number]> = [
-      [-3.32, -161.92, 0.95],
-      [-3.18, -162.14, 0.72],
-      [-4.45, -162.85, 1.10],
-      [-4.85, -161.55, 0.88],
-      [-3.85, -160.85, 0.92],
-      [-2.65, -162.65, 0.76],
-      [-4.12, -163.42, 1.05],
+      [-3.32, -119.92, 0.95],
+      [-3.18, -120.14, 0.72],
+      [-4.45, -120.85, 1.10],
+      [-4.85, -119.55, 0.88],
+      [-3.85, -118.85, 0.92],
+      [-2.65, -120.65, 0.76],
+      [-4.12, -121.42, 1.05],
     ];
     bubbleSpots.forEach(([bx, bz, maxR], idx) => {
       const bm = new THREE.Mesh(bubbleGeo, dropMat);
@@ -1873,11 +1924,15 @@ export class BlueTestWorld {
     });
 
     // Load Blender-sculpted high-detail melted faces, ribs & drowning hands into Room L-3!
+    // Collect meshes BEFORE reparenting so scene.add() never mutates sludgeGlb.children mid-traverse!
     void loadGLBModel('./models/blue_sludge_horror.glb', false)
       .then((sludgeGlb) => {
+        const collected: THREE.Mesh[] = [];
         sludgeGlb.traverse((o) => {
           const m = o as THREE.Mesh;
-          if (!m.isMesh) return;
+          if (m.isMesh) collected.push(m);
+        });
+        for (const m of collected) {
           m.frustumCulled = false;
           const src = m.geometry.attributes.color as THREE.BufferAttribute | undefined;
           const n = m.geometry.attributes.position.count;
@@ -1892,48 +1947,48 @@ export class BlueTestWorld {
           m.geometry.setAttribute('aTint', new THREE.BufferAttribute(out, 3));
           m.material = this.l3SludgeMat!;
           if (m.name.startsWith('Sludge_BackMass')) {
-            m.position.set(-5.88, y0, -162.0);
+            m.position.set(-5.82, y0, -120.0);
             this.scene.add(m);
           } else if (m.name.startsWith('Sludge_FloorMound')) {
-            m.position.set(-4.35, y0, -162.18);
+            m.position.set(-4.35, y0 + 0.04, -120.18);
             this.scene.add(m);
           }
-        });
+        }
       })
       .catch(() => {});
 
     // --- ROOM R2 (Overhauled Door R-2 Horror: Sculpted Cadaver Arm + Crouched Pale Watcher Lunge!) ---
-    this.buildRoomShell(3.8, -152, 4.4, 4.6, y0, h, wallMat, floorMat, ceilMat);
-    this.r2Light = new THREE.PointLight(0xb2c8be, 3.6, 7.5, 1.75);
-    this.r2Light.position.set(2.65, y0 + h - 0.55, -152.2);
+    this.buildRoomShell(3.8, -110, 4.4, 4.6, y0, h, wallMat, floorMat, ceilMat);
+    this.r2Light = new THREE.PointLight(0xb2c8be, 3.2, 7.2, 1.75);
+    this.r2Light.position.set(2.65, y0 + h - 0.55, -110.2);
     this.scene.add(this.r2Light);
 
     const cork = new THREE.Mesh(
       new THREE.BoxGeometry(0.08, 1.05, 1.55),
       new THREE.MeshStandardMaterial({ color: 0x4b3520, roughness: 0.94 })
     );
-    cork.position.set(5.85, y0 + 1.55, -152.2);
+    cork.position.set(5.85, y0 + 1.55, -110.2);
     this.scene.add(cork);
     for (let k = 0; k < 5; k++) {
       const cp = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.3), paperMat);
       cp.rotation.y = -Math.PI / 2;
-      cp.position.set(5.79, y0 + 1.35 + (k % 2) * 0.36, -152.75 + k * 0.28);
+      cp.position.set(5.79, y0 + 1.35 + (k % 2) * 0.36, -110.75 + k * 0.28);
       cp.rotation.z = ((k % 3) - 1) * 0.09;
       this.scene.add(cp);
     }
 
     const r2Cereal = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.34), cerealMat);
-    r2Cereal.position.set(2.82, y0 + 0.045, -151.68);
+    r2Cereal.position.set(2.82, y0 + 0.045, -109.68);
     r2Cereal.rotation.y = 0.62;
     this.scene.add(r2Cereal);
 
     const r2Pool = new THREE.Mesh(new THREE.CircleGeometry(0.95, 16), darkSmearMat);
     r2Pool.rotation.x = -Math.PI / 2;
-    r2Pool.position.set(2.35, y0 + 0.012, -152.24);
+    r2Pool.position.set(2.35, y0 + 0.012, -110.24);
     this.scene.add(r2Pool);
 
-    // Sculpted cadaver arm positioned inside R-2 reaching out toward the doorway threshold (-X)
-    this.r2HandBasePos.set(2.68, y0 + 0.01, -152.22);
+    // Sculpted cadaver arm positioned clear of the wider-opening (-1.25 rad) R-2 steel door slab!
+    this.r2HandBasePos.set(2.82, y0 + 0.02, -110.42);
     this.r2HandGroup.position.copy(this.r2HandBasePos);
     this.r2HandGroup.rotation.y = -0.18;
     this.r2HandGroup.scale.setScalar(1.38);
@@ -2002,9 +2057,12 @@ export class BlueTestWorld {
 
     void loadGLBModel('./models/blue_r2_arm.glb', false)
       .then((armGlb) => {
+        const collected: THREE.Mesh[] = [];
         armGlb.traverse((o) => {
           const m = o as THREE.Mesh;
-          if (!m.isMesh) return;
+          if (m.isMesh) collected.push(m);
+        });
+        for (const m of collected) {
           m.frustumCulled = false;
           const std = m.material as THREE.MeshStandardMaterial | undefined;
           if (std?.map && this.r2ArmMat) {
@@ -2023,12 +2081,13 @@ export class BlueTestWorld {
           m.geometry.setAttribute('aTint', new THREE.BufferAttribute(out, 3));
           m.material = this.r2ArmMat!;
           this.r2HandGroup.add(m);
-        });
+        }
       })
       .catch(() => {});
 
     // Crouched pale Watcher figure lurking in Room R-2's shadows -> hidden until R-2 actually opens!
-    this.r2CrouchWatcher.position.set(3.65, y0 - 0.34, -152.52);
+    this.r2CrouchWatcher.position.set(3.65, y0 - 0.06, -110.52);
+    this.r2CrouchWatcher.scale.set(1.0, 0.86, 1.0);
     this.r2CrouchWatcher.rotation.y = -Math.PI * 0.5;
     this.r2CrouchWatcher.visible = false;
     this.scene.add(this.r2CrouchWatcher);
@@ -2125,22 +2184,26 @@ export class BlueTestWorld {
 
     // --- BUNKER COLLIDERS ---
     const yMid = y0 + 1.5;
-    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -136.6, 0.3, h, 9.4));
-    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -152.0, 0.3, h, 18.6));
-    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -165.4, 0.3, h, 5.4));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -94.6, 0.3, h, 9.4));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -110.0, 0.3, h, 18.6));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.65, yMid, -123.4, 0.3, h, 5.4));
     this.bunkerColliders.push(makeBoxFromCenter(1.65, yMid, zMid, 0.3, h, len + 0.5));
     this.bunkerColliders.push(makeBoxFromCenter(0, yMid, zEnd - 0.52, 3.4, h, 0.8));
 
     this.doorL1ColliderIdx = this.bunkerColliders.length;
-    this.bunkerColliders.push(makeBoxFromCenter(-1.6, yMid, -142, 0.35, h, 1.3));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.6, yMid, -100, 0.35, h, 1.3));
     this.doorL3ColliderIdx = this.bunkerColliders.length;
-    this.bunkerColliders.push(makeBoxFromCenter(-1.6, yMid, -162, 0.35, h, 1.3));
+    this.bunkerColliders.push(makeBoxFromCenter(-1.6, yMid, -120, 0.35, h, 1.3));
 
-    for (const rz of [-142, -162]) {
+    for (const rz of [-100, -120]) {
       this.bunkerColliders.push(makeBoxFromCenter(-6.0, yMid, rz, 0.3, h, 4.8));
       this.bunkerColliders.push(makeBoxFromCenter(-3.8, yMid, rz - 2.35, 4.6, h, 0.3));
       this.bunkerColliders.push(makeBoxFromCenter(-3.8, yMid, rz + 2.35, 4.6, h, 0.3));
     }
+    // Solid prop colliders in L-1 (cot + crates) & L-3 (sunk metal frame) so player can't walk through furniture
+    this.bunkerColliders.push(makeBoxFromCenter(-5.15, y0 + 0.4, -100.8, 1.15, 0.8, 2.05));
+    this.bunkerColliders.push(makeBoxFromCenter(-3.78, y0 + 0.35, -98.42, 1.95, 0.7, 0.7));
+    this.bunkerColliders.push(makeBoxFromCenter(-5.05, y0 + 0.4, -118.55, 1.0, 0.8, 0.7));
   }
 
   private buildRoomShell(
@@ -2193,7 +2256,8 @@ export class BlueTestWorld {
       const col = (i % 12) - 5.5;
       const wx = col * (2.95 + row * 0.85) + (rnd() - 0.5) * 1.9;
       const jitterZ = rnd() * 3.6;
-      const wz = -46 - row * 5.2 - jitterZ;
+      // Place Row 0 at z = -54..-57.6 (12-16m behind the z=-40..-44 bend trigger — eerie framing, zero unfair instant grab!)
+      const wz = -54 - row * 4.6 - jitterZ;
       const wy = blueCanonTerrainHeight(wx, wz);
       const sc = 0.90 + rnd() * 0.20;
 
@@ -2299,8 +2363,8 @@ export class BlueTestWorld {
         const rig = instantiateUncleanGiant(proto, this.giantShaderMat, viscMat, this.surfaceFogColor, {
           facePlusZ: true,
         });
-        // Monumental ~34m towering scale across the blue plains
-        rig.root.scale.setScalar(1.92);
+        // Towering ~27.8m colossal scale — overwhelmingly huge yet keeps skull & shoulders cleanly framed in FOV!
+        rig.root.scale.setScalar(1.38);
         // Pose arms hanging/hunched forward menacingly down into the rolling fog
         if (rig.armLU) rig.armLU.rotation.set(-0.55, 0.14, 0.08);
         if (rig.armLF) rig.armLF.rotation.set(-0.32, 0, 0);
@@ -2454,13 +2518,16 @@ export class BlueTestWorld {
     if (fwd.lengthSq() < 0.001) fwd.set(0, 0, -1);
     fwd.normalize();
 
-    const gx = playerPos.x + fwd.x * 13.5;
-    const gz = playerPos.z + fwd.z * 13.5;
+    const gx = playerPos.x + fwd.x * 18.5;
+    const gz = playerPos.z + fwd.z * 18.5;
     const eyeY = playerPos.y + 1.56;
-    this.giantGroup.position.set(gx, eyeY - 28.5, gz);
+    this.giantGroup.position.set(gx, eyeY - 23.8, gz);
     this.giantGroup.rotation.y = Math.atan2(-fwd.x, -fwd.z);
     if (this.giantRig?.head) {
-      this.giantRig.head.rotation.set(0.10, 0, 0.07);
+      this.giantRig.head.rotation.set(0.08, 0, 0.06);
+    }
+    if (this.giantRig?.fogShroud) {
+      this.giantRig.fogShroud.visible = false;
     }
     if (this.giantShaderMat) {
       this.giantShaderMat.uniforms.uGroundY.value = eyeY - 40.0;
@@ -2474,7 +2541,7 @@ export class BlueTestWorld {
     for (let i = 0; i < count; i++) {
       pos[i * 3] = -3.38 + (Math.random() - 0.5) * 0.9;
       pos[i * 3 + 1] = BLUE_SHAFT_BOTTOM_Y + 1.52 + (Math.random() - 0.5) * 0.5;
-      pos[i * 3 + 2] = -144.08 + (Math.random() - 0.5) * 0.14;
+      pos[i * 3 + 2] = -102.08 + (Math.random() - 0.5) * 0.14;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -2502,8 +2569,9 @@ export class BlueTestWorld {
     this.r2BashCount++;
     const item = this.interactables.find((i) => i.id === 'door_r2');
     if (this.screechTriggered && this.r2BashCount >= 2) {
-      this.doors['R2'].speed = 2.6;
-      this.doors['R2'].targetAngle = -0.82;
+      this.doors['R2'].speed = 2.8;
+      // Swing wider (-1.25 rad) so sculpted arm & crouched Watcher sit cleanly in the open doorway with zero slab clipping!
+      this.doors['R2'].targetAngle = -1.25;
       this.r2HandState = 'watching';
       this.r2HandTimer = 0;
       this.r2BlinkDone = false;
@@ -2661,7 +2729,7 @@ export class BlueTestWorld {
     const r1Item: Interactable = {
       id: 'door_r1',
       label: 'E · TRY IT',
-      position: new THREE.Vector3(1.58, y0 + 1.17, -142),
+      position: new THREE.Vector3(1.58, y0 + 1.17, -100),
       size: [0.22, 2.34, 1.16],
       radius: 1.9,
       onInteract: () => this.dispatchOrExec('door_r1', () => this.execDoorR1()),
@@ -2671,7 +2739,7 @@ export class BlueTestWorld {
     const r2Item: Interactable = {
       id: 'door_r2',
       label: 'E · PUSH',
-      position: new THREE.Vector3(1.58, y0 + 1.17, -152),
+      position: new THREE.Vector3(1.58, y0 + 1.17, -110),
       size: [0.22, 2.34, 1.16],
       radius: 1.9,
       enabled: () => this.r2HandState === 'idle',
@@ -2682,7 +2750,7 @@ export class BlueTestWorld {
     const r3Item: Interactable = {
       id: 'door_r3',
       label: 'E · TRY IT',
-      position: new THREE.Vector3(1.58, y0 + 1.17, -162),
+      position: new THREE.Vector3(1.58, y0 + 1.17, -120),
       size: [0.22, 2.34, 1.16],
       radius: 1.9,
       onInteract: () => this.dispatchOrExec('door_r3', () => this.execDoorR3()),
@@ -2692,7 +2760,7 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'door_l3',
       label: 'E · OPEN',
-      position: new THREE.Vector3(-1.58, y0 + 1.17, -162),
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -120),
       size: [0.22, 2.34, 1.16],
       radius: 1.9,
       enabled: () => !this.l3Opened,
@@ -2702,7 +2770,7 @@ export class BlueTestWorld {
     const l2Item: Interactable = {
       id: 'door_l2',
       label: 'E · LOOK',
-      position: new THREE.Vector3(-1.58, y0 + 1.17, -152),
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -110),
       size: [0.22, 2.34, 1.16],
       radius: 1.9,
       onInteract: () => this.dispatchOrExec('door_l2', () => this.execDoorL2()),
@@ -2712,7 +2780,7 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'door_l1',
       label: 'E · TURN THE KEY',
-      position: new THREE.Vector3(-1.58, y0 + 1.17, -142),
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -100),
       size: [0.22, 2.34, 1.16],
       radius: 1.9,
       enabled: () => !this.l1Unlocked,
@@ -2723,7 +2791,7 @@ export class BlueTestWorld {
       id: 'door_l1_force',
       label: 'E · PUSH',
       // Fitted to Door L-1's slab so both trapped players inside L-1 AND teammates in the corridor can force it open
-      position: new THREE.Vector3(-1.58, y0 + 1.17, -142),
+      position: new THREE.Vector3(-1.58, y0 + 1.17, -100),
       size: [0.28, 2.34, 1.16],
       radius: 2.0,
       enabled: () =>
@@ -2736,7 +2804,7 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'l1_clipping',
       label: 'E · TAKE CLIPPINGS',
-      position: new THREE.Vector3(-3.38, y0 + 1.52, -144.16),
+      position: new THREE.Vector3(-3.38, y0 + 1.52, -102.16),
       size: [1.05, 0.72, 0.14],
       radius: 1.85,
       enabled: () => this.l1Unlocked && !this.clippingTaken,
@@ -2746,8 +2814,8 @@ export class BlueTestWorld {
     this.interactables.push({
       id: 'l1_book',
       label: 'E · READ',
-      position: new THREE.Vector3(-4.18, y0 + 0.05, -142.65),
-      size: [0.34, 0.12, 0.40],
+      position: new THREE.Vector3(-4.26, y0 + 0.50, -98.45),
+      size: [0.34, 0.16, 0.40],
       radius: 1.95,
       enabled: () => this.l1Unlocked && !this.screechTriggered,
       onInteract: () => this.dispatchOrExec('l1_book_screech', () => this.triggerScreechEvent()),
@@ -2786,9 +2854,10 @@ export class BlueTestWorld {
     this.doors['L1'].speed = 0.28;
     this.doors['L1'].targetAngle = 0.0;
 
-    this.doors['D7'].currentAngle = -0.34;
-    this.doors['D7'].targetAngle = -0.34;
-    this.doors['D7'].pivot.rotation.y = -0.34;
+    // Positive rotation swings Door 07 INWARD into the dark void, completely clear of the toppled shelving!
+    this.doors['D7'].currentAngle = 0.34;
+    this.doors['D7'].targetAngle = 0.34;
+    this.doors['D7'].pivot.rotation.y = 0.34;
     this.door7Figure.visible = true;
     this.door7State = 'peering';
 
@@ -2797,6 +2866,9 @@ export class BlueTestWorld {
 
   public activateReturnSurfaceState(): void {
     this.returnPhaseActive = true;
+    // Immediately flatten the reeds so they are ALREADY pressed flat when the player emerges (no slow-mo droop!)
+    this.reedFlatten = 1.0;
+    this.reeds.flatten = 1.0;
     if (this.straightCable) this.straightCable.visible = false;
     this.angledCableGroup.visible = true;
     // Keep the 37 Watchers & Giant hidden while the player walks back over the empty plains;
@@ -2977,9 +3049,10 @@ export class BlueTestWorld {
     const bg = this._bgScratch.copy(surfCol).lerp(this.bunkerFogColor, depthT);
     (this.scene.background as THREE.Color).copy(bg);
     this.fog.color.copy(bg);
-    const surfaceFog = this.returnPhaseActive ? 0.020 : 0.024;
+    // Outbound fog 0.0155 lets the distant gable barn loom in mist; return climax thickens to 0.022 storm dread!
+    const surfaceFog = this.returnPhaseActive ? 0.022 : 0.0155;
     this.fog.density = THREE.MathUtils.lerp(surfaceFog, 0.056, depthT);
-    this.reedFlatten = THREE.MathUtils.lerp(this.reedFlatten, this.returnPhaseActive ? 1 : 0, this.returnPhaseActive && playerPos.y < -20 ? 1 : dt * 0.8);
+    this.reedFlatten = THREE.MathUtils.lerp(this.reedFlatten, this.returnPhaseActive ? 1 : 0, this.returnPhaseActive ? 1 : dt * 0.8);
     this.reeds.flatten = this.reedFlatten;
     this.reeds.update(elapsed, surfCol, surfaceFog);
     this.reeds.mesh.visible = depthT < 0.95;
@@ -3056,8 +3129,10 @@ export class BlueTestWorld {
         this.door7ScarePhase = 'reveal';
         this.door7ScareTimer = 0;
         this.doors['D7'].speed = 0.68;
-        this.doors['D7'].targetAngle = -0.52;
+        // Swing INWARD (+0.52 rad) into the dark void behind Door 07 so the Watcher silhouette is unmistakable!
+        this.doors['D7'].targetAngle = 0.52;
         this.door7Silhouette.visible = true;
+        if (this.watcherMat) this.watcherMat.uniforms.uExposure.value = 0.62;
         if (this.door7VoidLight) this.door7VoidLight.intensity = 3.2;
         this.cb.onDoor7ScareReveal();
       }
@@ -3077,7 +3152,11 @@ export class BlueTestWorld {
         this.doors['D7'].speed = 11.0;
         this.doors['D7'].targetAngle = 0.0;
         this.door7Silhouette.visible = false;
+        if (this.watcherMat) this.watcherMat.uniforms.uExposure.value = 0.42;
         if (this.door7VoidLight) this.door7VoidLight.intensity = 0;
+        if (this.l1Light) this.l1Light.intensity = 0;
+        if (this.l3Light) this.l3Light.intensity = 0;
+        if (this.l3FillLight) this.l3FillLight.intensity = 0;
         if (this.door7SludgePool) {
           this.door7SludgePool.visible = true;
           this.door7SludgeSpread = 0.14;
@@ -3110,12 +3189,12 @@ export class BlueTestWorld {
       this.door7SludgePool.position.z = BLUE_CORRIDOR_END_Z + 0.35 + this.door7SludgeSpread * 0.52;
     }
 
-    if (this.l1Light) {
+    if (this.l1Light && !this.corridorBlackout) {
       if (this.l1ScreechTimer > 0) {
         this.l1ScreechTimer = Math.max(0, this.l1ScreechTimer - dt);
-        this.l1Light.intensity = Math.sin(elapsed * 47.0) > 0.65 ? 2.8 : 0.12;
+        this.l1Light.intensity = Math.sin(elapsed * 47.0) > 0.65 ? 2.4 : 0.12;
       } else if (this.screechTriggered) {
-        this.l1Light.intensity = Math.sin(elapsed * 19.0) * Math.cos(elapsed * 7.3) > 0.55 ? 0.35 : 1.35;
+        this.l1Light.intensity = Math.sin(elapsed * 19.0) * Math.cos(elapsed * 7.3) > 0.55 ? 0.35 : 1.25;
       }
     }
 
@@ -3132,15 +3211,14 @@ export class BlueTestWorld {
     const l1Angle = this.doors['L1'].currentAngle;
     const yMid = BLUE_SHAFT_BOTTOM_Y + 1.5;
     if (l1Angle < 0.62) {
-      this.bunkerColliders[this.doorL1ColliderIdx] = makeBoxFromCenter(-1.6, yMid, -142, 0.35, 3.1, 1.3);
+      this.bunkerColliders[this.doorL1ColliderIdx] = makeBoxFromCenter(-1.6, yMid, -100, 0.35, 3.1, 1.3);
     } else {
       this.bunkerColliders[this.doorL1ColliderIdx] = makeBoxFromCenter(0, -999, 0, 0.1, 0.1, 0.1);
     }
 
     // Only slam L-1 behind once it was actually forced open AND zero players remain inside Room L-1
-    // (Prevents a teammate standing outside in the corridor from slamming the door shut on someone inside!)
     const isInsideRoomL1 = (p: THREE.Vector3) =>
-      p.y < -40 && p.x < -1.48 && Math.abs(p.z - -142) < 3.4;
+      p.y < -40 && p.x < -1.48 && Math.abs(p.z - -100) < 3.4;
     const anyPlayerInsideL1 =
       isInsideRoomL1(playerPos) ||
       (allUndergroundPositions ? allUndergroundPositions.some(isInsideRoomL1) : false);
@@ -3152,7 +3230,7 @@ export class BlueTestWorld {
       !anyPlayerInsideL1 &&
       playerPos.y < -40 &&
       playerPos.x > -1.25 &&
-      Math.abs(playerPos.z - -142) < 4.5
+      Math.abs(playerPos.z - -100) < 4.5
     ) {
       this.dispatchOrExec('door_l1_slam_behind', () => this.execDoorL1SlamBehind());
     }
@@ -3161,7 +3239,7 @@ export class BlueTestWorld {
       this.clippingTaken &&
       !this.screechTriggered &&
       playerPos.y < -40 &&
-      Math.hypot(playerPos.x - -4.18, playerPos.z - -142.65) < 1.45
+      Math.hypot(playerPos.x - -4.26, playerPos.z - -98.45) < 1.05
     ) {
       this.dispatchOrExec('l1_book_screech', () => this.triggerScreechEvent());
     }
@@ -3169,7 +3247,7 @@ export class BlueTestWorld {
     // Door 07 silent gaze & close: only trigger once player is close enough to actually see it through fog!
     const camDir = new THREE.Vector3();
     camera.getWorldDirection(camDir);
-    if (this.door7State === 'peering' && playerPos.y < -40 && playerPos.x > -1.35 && playerPos.z < -154) {
+    if (this.door7State === 'peering' && playerPos.y < -40 && playerPos.x > -1.35 && playerPos.z < -112) {
       if (camDir.z < -0.64) {
         this.dispatchOrExec('door7_spotted', () => this.execDoor7Spotted());
       }
@@ -3275,7 +3353,7 @@ export class BlueTestWorld {
     }
 
     if (this.r2HandState === 'watching') {
-      const nearR2 = playerPos.y < -40 && Math.abs(playerPos.z - -152) < 3.2;
+      const nearR2 = playerPos.y < -40 && Math.abs(playerPos.z - -110) < 3.2;
       if (nearR2 && camDir.x > 0.30) {
         this.r2HandTimer += dt;
       } else if (nearR2) {
@@ -3299,14 +3377,14 @@ export class BlueTestWorld {
       );
       this.r2HandGroup.rotation.z = Math.sin(t * 22.0) * 0.08;
 
-      // At the peak of the 0.14s pitch-black blink frame: SNAP crouched Watcher inches from the doorway & lunge the arm out!
-      if (!this.r2BlinkDone && t >= 0.44) {
+      // Sync blink-lunge right at t = 0.36 when r2Light cuts out so the Watcher never glows grey during blackout!
+      if (!this.r2BlinkDone && t >= 0.36) {
         this.r2BlinkDone = true;
-        this.r2CrouchWatcher.position.set(1.98, BLUE_SHAFT_BOTTOM_Y - 0.14, -152.08);
-        this.r2CrouchWatcher.rotation.y = Math.atan2(playerPos.x - 1.98, playerPos.z - -152.08);
+        this.r2CrouchWatcher.position.set(2.14, BLUE_SHAFT_BOTTOM_Y - 0.04, -110.42);
+        this.r2CrouchWatcher.rotation.y = Math.atan2(playerPos.x - 2.14, playerPos.z - -110.42);
         this.cb.onR2BlinkLunge?.();
       }
-      if (t >= 0.54) {
+      if (t >= 0.52) {
         this.r2HandState = 'lunge';
         this.r2HandTimer = 0;
       }
@@ -3321,7 +3399,7 @@ export class BlueTestWorld {
         this.r2HandBasePos.z + 0.10 * p + Math.sin(elapsed * 42.0) * 0.018
       );
       this.r2HandGroup.rotation.z = -0.18 * p + Math.sin(elapsed * 38.0) * 0.10;
-      this.r2CrouchWatcher.position.x = THREE.MathUtils.lerp(1.98, 1.86, p);
+      this.r2CrouchWatcher.position.x = THREE.MathUtils.lerp(2.14, 1.98, p);
       if (this.r2HandTimer >= 0.52) {
         this.r2HandState = 'yanked';
         this.r2HandTimer = 0;
@@ -3339,9 +3417,9 @@ export class BlueTestWorld {
         THREE.MathUtils.lerp(this.r2HandBasePos.z + 0.10, this.r2HandBasePos.z - 0.72, p)
       );
       this.r2CrouchWatcher.position.set(
-        THREE.MathUtils.lerp(1.86, 4.75, p * p),
-        BLUE_SHAFT_BOTTOM_Y - 0.24 - p * 0.25,
-        THREE.MathUtils.lerp(-152.08, -152.95, p)
+        THREE.MathUtils.lerp(1.98, 4.75, p * p),
+        BLUE_SHAFT_BOTTOM_Y - 0.14 - p * 0.22,
+        THREE.MathUtils.lerp(-110.42, -111.15, p)
       );
       if (this.r2HandTimer >= 0.30) {
         this.r2HandState = 'slammed';
@@ -3436,14 +3514,15 @@ export class BlueTestWorld {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
 
-        // Turn smoothly & relentlessly — slightly faster when you walk right past or among them
-        const closeBoost = horizDist < 12.0 ? 2.0 : 1.0;
-        const step = diff * Math.min(1, dt * w.turnSpeed * closeBoost);
-        w.group.rotation.y += step;
-
-        // Head leads slightly ahead of torso & pitches subtly toward the player's eye level
+        // Keep Watcher bodies dead-still statues while observed (no motorized turntable spin!); snap body only when unseen,
+        // while their heads eerily crane & track you!
+        let step = 0;
+        if (!seenByAny) {
+          step = diff * Math.min(1, dt * 8.0);
+          w.group.rotation.y += step;
+        }
         const remainingDiff = diff - step;
-        const headLeadYaw = THREE.MathUtils.clamp(remainingDiff * 0.65, -0.5, 0.5);
+        const headLeadYaw = THREE.MathUtils.clamp(remainingDiff, -1.05, 1.05);
         const headWorldY = w.group.position.y + 1.71 * w.group.scale.y;
         const eyeDy = playerEyeY - headWorldY;
         const targetPitch =
@@ -3659,11 +3738,12 @@ export class BlueTestWorld {
           }
 
           if (!killedThisFrame && tDot > 0.48) {
-            if (cs >= lethalStareLimit) {
+            if (cs >= lethalStareLimit && tDist <= 24.0) {
               commitGiantKill(t, 'giant_stare');
               killedThisFrame = true;
             } else if (st >= stareLimit) {
               this.playerStareTimers.set(t.id, 0);
+              this.playerContinuousStare.set(t.id, Math.max(0, cs - 1.45));
               const newDist = this.relocateGiantCloser(t.pos, t.camDir, t.id === localPlayerId);
               if (newDist < 0) {
                 commitGiantKill(t, 'giant_stare');

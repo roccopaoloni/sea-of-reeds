@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { loadGLBModel } from '../engine/assetLoader';
 import { LevelHost, LevelWorld, speckle, surface, swatch } from './level';
 
-const RING = 3.9;
+const RING = 3.65;
 const WHISPERS = ['inside_1', 'inside_2', 'inside_3', 'inside_4'];
 
 /**
@@ -40,12 +40,12 @@ export class InsideWorld extends LevelWorld {
     this.stamp = 'NO TAPE';
     this.readout = 'TETHER SEVERED';
     this.readoutWarn = true;
-    this.scene.background = new THREE.Color(0x0a0202);
-    this.scene.fog = new THREE.FogExp2(0x120403, 0.11);
-    this.scene.add(new THREE.HemisphereLight(0x6a1d12, 0x1c0605, 0.9));
-    this.near = new THREE.PointLight(0xff5a30, 3.2, 7, 1.4);
+    this.scene.background = new THREE.Color(0x0d0303);
+    this.scene.fog = new THREE.FogExp2(0x160504, 0.072);
+    this.scene.add(new THREE.HemisphereLight(0x942e20, 0x2e0907, 1.15));
+    this.near = new THREE.PointLight(0xe85a34, 4.8, 9.5, 1.35);
     this.scene.add(this.near);
-    this.glow = new THREE.PointLight(0xffe2b0, 22, 20, 1.2);
+    this.glow = new THREE.PointLight(0xff963c, 15, 22, 1.5);
     this.glow.position.set(0, 0.7, -this.length - 1.4);
     this.scene.add(this.glow);
     // Dark-rimmed pulsing organic backlit aperture shader (replaces flat peach circle!)
@@ -127,8 +127,26 @@ export class InsideWorld extends LevelWorld {
       this.rings.length = 0;
       for (let i = 0; i < n; i++) {
         const r = src.clone(true);
+        // Kill glossy grazing Fresnel pale-grey rim bands on the throat rings: deep wet crimson matte flesh!
+        r.traverse((o) => {
+          if (!(o instanceof THREE.Mesh)) return;
+          const fixMat = (mat: THREE.Material) => {
+            const cl = mat.clone() as THREE.MeshStandardMaterial;
+            if (cl.isMeshStandardMaterial) {
+              cl.roughness = 0.94;
+              cl.metalness = 0.0;
+              cl.envMapIntensity = 0.0;
+              cl.color.multiply(new THREE.Color(0xd85c4c));
+              cl.emissive.setHex(0x260605);
+              cl.emissiveIntensity = 0.55;
+            }
+            cl.side = THREE.DoubleSide;
+            return cl;
+          };
+          o.material = Array.isArray(o.material) ? o.material.map(fixMat) : fixMat(o.material);
+        });
         r.position.set(0, 0.72, 2.5 - i * RING);
-        r.rotation.z = i * 2.1;
+        r.rotation.z = i * 0.35;
         this.rings.push(r);
         this.scene.add(r);
       }
@@ -200,7 +218,7 @@ export class InsideWorld extends LevelWorld {
     }
 
     const left = p.pos.z + this.length;
-    this.glow.intensity = THREE.MathUtils.clamp(34 - left, 6, 34);
+    this.glow.intensity = THREE.MathUtils.clamp(16 - left * 0.65, 8, 16);
     if (left < 0.6 && !this.done) {
       this.done = true;
       this.host.voice.clear();

@@ -71,6 +71,7 @@ function createWallBlobMaterial(
       uPain: { value: 0 },
       uOoze: { value: 0 },
       uIsTar: { value: isTar ? 1.0 : 0.0 },
+      uRoomLight: { value: 1.0 },
       uLampPos: worldFx.uLampPos,
       uLampDir: worldFx.uLampDir,
       uLamp: worldFx.uLamp,
@@ -126,6 +127,7 @@ function createWallBlobMaterial(
       uniform float uPain;
       uniform float uOoze;
       uniform float uIsTar;
+      uniform float uRoomLight;
       uniform vec3 uLampPos;
       uniform vec3 uLampDir;
       uniform float uLamp;
@@ -152,25 +154,27 @@ function createWallBlobMaterial(
         vec3 texLin = pow(max(texRaw, vec3(0.001)), vec3(2.05));
         vec3 base = texLin * vTint * (uIsTar > 0.5 ? 0.92 : 1.08);
 
-        // Dim clinical bunker ambient + controlled high-contrast flashlight reveal
-        vec3 light = uFogColor * 0.34 + vec3(0.56, 0.62, 0.54) * (0.18 + key * 0.62 + fill * 0.14);
+        // Dim clinical bunker ambient synced to room overhead lamp + controlled high-contrast flashlight reveal
+        vec3 roomFill = vec3(0.46, 0.50, 0.44) * (0.14 + key * 0.44 + fill * 0.12) * uRoomLight;
+        vec3 light = uFogColor * 0.30 + roomFill;
         vec3 toLamp = uLampPos - vWorldPos;
         float ld = length(toLamp);
         vec3 ldir = toLamp / max(ld, 0.001);
         float cone = smoothstep(0.76, 0.94, dot(-ldir, uLampDir));
-        float lampAtten = min(1.55, 6.2 / (2.4 + ld * ld * 0.24));
+        float lampAtten = min(1.35, 5.2 / (2.4 + ld * ld * 0.26));
         float lampHit = uLamp * cone * clamp(dot(n, ldir), 0.0, 1.0) * lampAtten;
-        light += vec3(1.0, 0.86, 0.64) * lampHit;
+        light += vec3(0.95, 0.80, 0.58) * lampHit;
 
-        // Slick wet mucus/tar specular sheen — flares horribly under direct light
-        float specPow = uIsTar > 0.5 ? 36.0 : 22.0;
+        // Slick wet mucus/tar specular sheen — world-space half vector (fixes view/world mismatch!)
+        vec3 worldViewDir = normalize(cameraPosition - vWorldPos);
+        float specPow = uIsTar > 0.5 ? 36.0 : 24.0;
         float wet = pow(clamp(dot(nv, normalize(vec3(-0.18, 0.84, 0.50) + vd)), 0.0, 1.0), specPow);
-        float lampSpec = pow(clamp(dot(n, normalize(ldir + vd)), 0.0, 1.0), specPow) * lampHit;
+        float lampSpec = pow(clamp(dot(n, normalize(ldir + worldViewDir)), 0.0, 1.0), specPow) * lampHit;
         vec3 col = base * light;
-        col += vec3(0.54, 0.30, 0.12) * (wet * (0.28 + uIsTar * 0.38) + lampSpec * (0.48 + uIsTar * 0.32));
+        col += vec3(0.32, 0.18, 0.08) * (wet * (0.18 + uIsTar * 0.24) * uRoomLight + lampSpec * (0.30 + uIsTar * 0.22));
         // Subtle bloody/amber subsurface rim translucency when shined on or straining out of the socket
-        vec3 sssCol = uIsTar > 0.5 ? vec3(0.45, 0.18, 0.04) : vec3(0.48, 0.16, 0.10);
-        col += sssCol * rim * (0.12 + uPain * 0.38 + lampHit * 0.24 + uOoze * 0.18);
+        vec3 sssCol = uIsTar > 0.5 ? vec3(0.32, 0.13, 0.04) : vec3(0.36, 0.12, 0.08);
+        col += sssCol * rim * (0.08 * uRoomLight + uPain * 0.26 + lampHit * 0.18 + uOoze * 0.14);
 
         float fogF = 1.0 - exp(-pow(vDist * uFogDensity, 1.55));
         col = mix(col, uFogColor, clamp(fogF, 0.0, 0.90));
@@ -308,14 +312,24 @@ export class WallBlob {
           else if (!isTar && std?.map && !fleshMap) fleshMap = std.map;
         });
         if (fleshMap) {
-          (fleshMap as THREE.Texture).wrapS = THREE.RepeatWrapping;
-          (fleshMap as THREE.Texture).wrapT = THREE.RepeatWrapping;
-          this.fleshMat.uniforms.uMap.value = fleshMap;
+          const fm = fleshMap as THREE.Texture;
+          fm.wrapS = THREE.RepeatWrapping;
+          fm.wrapT = THREE.RepeatWrapping;
+          fm.magFilter = THREE.NearestFilter;
+          fm.minFilter = THREE.NearestFilter;
+          fm.generateMipmaps = false;
+          fm.needsUpdate = true;
+          this.fleshMat.uniforms.uMap.value = fm;
         }
         if (tarMap) {
-          (tarMap as THREE.Texture).wrapS = THREE.RepeatWrapping;
-          (tarMap as THREE.Texture).wrapT = THREE.RepeatWrapping;
-          this.tarMat.uniforms.uMap.value = tarMap;
+          const tm = tarMap as THREE.Texture;
+          tm.wrapS = THREE.RepeatWrapping;
+          tm.wrapT = THREE.RepeatWrapping;
+          tm.magFilter = THREE.NearestFilter;
+          tm.minFilter = THREE.NearestFilter;
+          tm.generateMipmaps = false;
+          tm.needsUpdate = true;
+          this.tarMat.uniforms.uMap.value = tm;
         }
 
         clone.traverse((o) => {
@@ -379,8 +393,14 @@ export class WallBlob {
     if (this.emerged) return;
     this.emerged = true;
     this.rootWrap.visible = true;
-    this.mumbleCooldown = 4.2;
+    this.mumbleCooldown = 0.2;
     this.screechCooldown = 2.6; // Let the multi-stage port ooze-out play before light screech triggers
+  }
+
+  public setRoomLight(level: number): void {
+    const v = THREE.MathUtils.clamp(level, 0.08, 1.2);
+    this.fleshMat.uniforms.uRoomLight.value = v;
+    this.tarMat.uniforms.uRoomLight.value = v;
   }
 
   public snapEmerged(): void {
@@ -670,15 +690,15 @@ export class WallBlob {
     this.wasLit = litByLantern;
 
     // Pitiful wet unintelligible mumbling + occasional nonsensical fragments when not actively screeching
-    if (inBunker && this.emergeProgress >= 0.90 && !litByLantern) {
+    if (inBunker && this.emergeProgress >= 0.85 && !litByLantern) {
       this.mumbleCooldown -= dt;
       if (this.mumbleCooldown <= 0) {
         mumbleTick = true;
-        if (Math.random() < 0.58) {
+        if (this.whisperIdx === 0 || Math.random() < 0.65) {
           whisperLine = BROKEN_WHISPERS[this.whisperIdx % BROKEN_WHISPERS.length];
           this.whisperIdx++;
         }
-        this.mumbleCooldown = this.cower > 0.5 ? 4.4 + Math.random() * 2.6 : 6.2 + Math.random() * 3.8;
+        this.mumbleCooldown = this.cower > 0.5 ? 3.2 + Math.random() * 2.0 : 4.8 + Math.random() * 2.8;
       }
     }
 

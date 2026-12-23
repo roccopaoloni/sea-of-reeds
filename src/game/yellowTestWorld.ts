@@ -124,6 +124,7 @@ export class YellowTestWorld extends LevelWorld {
   private mirrorSelf!: Figure;
   private mirrorHist: Array<{ x: number; z: number; yaw: number; t: number; moving: boolean }> = [];
   private scareSilhouettes = new THREE.Group();
+  private windowReflectBackdrop = new THREE.Group();
   private lampRowsWasOut = false;
   private safeOpen = 0;
   private safeOpened = false;
@@ -141,6 +142,9 @@ export class YellowTestWorld extends LevelWorld {
   private floatCam = new THREE.Group();
   private floatLight = new THREE.SpotLight(0xfff0c8, 0, 44, 0.24, 0.52, 1.15);
   private copyStage = new THREE.Group();
+  private copyInterior = new THREE.Group();
+  private copyDarkBacking: THREE.Mesh | null = null;
+  private copyOfficeLight: THREE.PointLight | null = null;
   private copyRows: THREE.Group[] = [];
   private copyStanders: THREE.Group[][] = [];
   private copyLampMats: THREE.MeshBasicMaterial[] = [];
@@ -199,7 +203,7 @@ export class YellowTestWorld extends LevelWorld {
     this.buildDeck();
     this.setupInteractables();
     this.safeRoot.add(this.auditor.group);
-    this.officeRoot.add(this.mimic.group, this.mirrorSelf.group, this.scareSilhouettes);
+    this.officeRoot.add(this.mimic.group, this.mirrorSelf.group, this.scareSilhouettes, this.windowReflectBackdrop);
     this.syncFloorVisibility();
     ps1ifyStatic(this.scene);
     void this.furnish();
@@ -417,6 +421,21 @@ export class YellowTestWorld extends LevelWorld {
     });
     this.scareSilhouettes.visible = true;
 
+    // Dark reflected office room shell behind the 115th-floor window (visible ONLY during the dark-mirror scare
+    // so your reflection & standing silhouettes stand inside a mirrored room instead of floating in open sky!)
+    const reflFloorMat = new THREE.MeshBasicMaterial({ color: 0x16120a, fog: false });
+    const reflWallMat = new THREE.MeshBasicMaterial({ color: 0x0d0b07, fog: false });
+    const reflFloor = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 10.6), reflFloorMat);
+    reflFloor.rotation.x = -Math.PI / 2;
+    reflFloor.position.set(PANE.x, -0.02, PANE.z - 5.3);
+    const reflBack = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 3.2), reflWallMat);
+    reflBack.position.set(PANE.x, 1.5, PANE.z - 10.5);
+    const reflCeil = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 10.6), reflWallMat);
+    reflCeil.rotation.x = Math.PI / 2;
+    reflCeil.position.set(PANE.x, 2.85, PANE.z - 5.3);
+    this.windowReflectBackdrop.add(reflFloor, reflBack, reflCeil);
+    this.windowReflectBackdrop.visible = false;
+
     const silMat = createNightmareWatcherMaterial({
       instanced: false,
       rimStrength: 0.22,
@@ -580,11 +599,13 @@ export class YellowTestWorld extends LevelWorld {
       boxCollider(CAB.x, z0 + len, 5.4, 0.14, y, y + 3),
       boxCollider(CAB.x, z0 + len - 0.6, 0.9, 0.9, y, y + 1.4)
     );
-    const l = new THREE.PointLight(0xffcf70, 8, 11, 1.5);
+    const l = new THREE.PointLight(0xffcf70, 8.5, 13, 1.4);
     l.position.set(CAB.x, y + 2.2, z0 + len - 2.4);
-    const l2 = new THREE.PointLight(0xd9a84c, 3.2, 9, 1.5);
-    l2.position.set(CAB.x, y + 2.2, z0 + 5.5);
-    s.add(l, l2);
+    const lMid = new THREE.PointLight(0xd9a84c, 4.4, 12, 1.45);
+    lMid.position.set(CAB.x, y + 2.2, z0 + 10.6);
+    const l2 = new THREE.PointLight(0xd9a84c, 4.2, 11, 1.45);
+    l2.position.set(CAB.x, y + 2.2, z0 + 4.8);
+    s.add(l, lMid, l2);
   }
 
   private buildDeck(): void {
@@ -662,49 +683,57 @@ export class YellowTestWorld extends LevelWorld {
     const wx = PATH[3][0];
     const zGlass = Z_GLASS;
     const floorY = y + 0.42;
-    const dark = new THREE.MeshBasicMaterial({ color: 0x120f08, fog: false });
+    // Fog-enabled industrial dark bulkhead facade around the observation window (NO bright floating billboard in the mist!)
+    const darkBulkhead = new THREE.MeshStandardMaterial({ color: 0x18140c, roughness: 0.92, metalness: 0.25, fog: true });
     const frame = new THREE.Group();
-    const addBox = (w: number, h: number, d: number, x: number, yc: number, z: number, m: THREE.Material = dark): THREE.Mesh => {
+    const addBox = (w: number, h: number, d: number, x: number, yc: number, z: number, m: THREE.Material = darkBulkhead): THREE.Mesh => {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
       mesh.position.set(x, yc, z);
       frame.add(mesh);
       return mesh;
     };
-    addBox(10.5, 0.3, 0.55, wx, y + 0.4, zGlass);
-    addBox(10.5, 0.4, 0.55, wx, y + 5.9, zGlass);
-    addBox(0.4, 5.9, 0.55, wx - 5.05, y + 3.15, zGlass);
-    addBox(0.4, 5.9, 0.55, wx + 5.05, y + 3.15, zGlass);
-    addBox(0.07, 5.2, 0.08, wx - 1.65, y + 3.15, zGlass + 0.02);
-    addBox(0.07, 5.2, 0.08, wx + 1.65, y + 3.15, zGlass + 0.02);
+    addBox(12.2, 1.4, 0.75, wx, y - 0.15, zGlass);
+    addBox(12.2, 1.4, 0.75, wx, y + 6.4, zGlass);
+    addBox(1.2, 7.6, 0.75, wx - 5.45, y + 3.15, zGlass);
+    addBox(1.2, 7.6, 0.75, wx + 5.45, y + 3.15, zGlass);
+    addBox(0.09, 5.2, 0.12, wx - 1.65, y + 3.15, zGlass + 0.02);
+    addBox(0.09, 5.2, 0.12, wx + 1.65, y + 3.15, zGlass + 0.02);
+    // Dark exterior shell backing so from 60m away on the gantry it looms as a dark shadowed monolith until reveal,
+    // then hides cleanly in startReveal() so the copies & reflection behind the glass are 100% unobstructed!
+    this.copyDarkBacking = addBox(12.2, 7.6, 0.35, wx, y + 3.15, zGlass + 0.55);
     this.copyStage.add(frame);
 
-    this.copyWindowMat = new THREE.MeshBasicMaterial({ color: 0xffd98a, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    // Window pane starts dark & fog-affected until startReveal() snaps the copy office lights ON!
+    this.copyWindowMat = new THREE.MeshBasicMaterial({ color: 0x2a2110, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide, fog: true });
     const glass = new THREE.Mesh(new THREE.PlaneGeometry(9.7, 5.2), this.copyWindowMat);
     glass.position.set(wx, y + 3.15, zGlass + 0.03);
     this.copyStage.add(glass);
 
-    // Copy office shell behind the glass (fog-exempt + illuminated amber walls so 20 dark harnessed copies silhouette starkly!)
+    // Copy office interior hidden until startReveal() so it NEVER floats as a bright tan billboard 60m away!
+    this.copyInterior.visible = false;
+    this.copyStage.add(this.copyInterior);
     const shell = new THREE.MeshBasicMaterial({ color: 0x382c14, fog: false });
     const shellDark = new THREE.MeshBasicMaterial({ color: 0x4a3918, fog: false });
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(24, 22), shell);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(wx, floorY, zGlass + 11.05);
-    this.copyStage.add(floor);
+    this.copyInterior.add(floor);
     const back = new THREE.Mesh(new THREE.PlaneGeometry(24, 7.5), shellDark);
     back.position.set(wx, floorY + 3.2, zGlass + 21.65);
-    this.copyStage.add(back);
+    this.copyInterior.add(back);
     const strip = new THREE.Mesh(new THREE.PlaneGeometry(22, 0.14), new THREE.MeshBasicMaterial({ color: 0xc29338, fog: false }));
     strip.position.set(wx, floorY + 4.9, zGlass + 21.55);
-    this.copyStage.add(strip);
+    this.copyInterior.add(strip);
     for (const sx of [-1, 1]) {
       const side = new THREE.Mesh(new THREE.PlaneGeometry(22, 7.5), shellDark);
       side.rotation.y = sx * Math.PI * 0.5;
       side.position.set(wx + sx * 12, floorY + 3.2, zGlass + 11.05);
-      this.copyStage.add(side);
+      this.copyInterior.add(side);
     }
-    const copyOfficeLight = new THREE.PointLight(0xffd880, 14, 24, 1.2);
+    const copyOfficeLight = new THREE.PointLight(0xffd880, 0, 24, 1.2);
     copyOfficeLight.position.set(wx, floorY + 3.6, zGlass + 4.5);
-    this.copyStage.add(copyOfficeLight);
+    this.copyOfficeLight = copyOfficeLight;
+    this.copyInterior.add(copyOfficeLight);
 
     const screenMat = new THREE.MeshBasicMaterial({ color: 0xe6bb54, fog: false });
     const deskMat = new THREE.MeshBasicMaterial({ color: 0x261d0d, fog: false });
@@ -1076,7 +1105,7 @@ export class YellowTestWorld extends LevelWorld {
       boxCollider(CAB.x + k, CAB.z, 0.12, k * 2, y, y + 3),
       boxCollider(CAB.x, CAB.z - k, k * 2, 0.12, y, y + 3)
     );
-    if (this.ride || (this.floor === 'office' && this.shutter.position.y < 3.2)) {
+    if (this.ride || this.cabOpen < 0.72 || (this.floor === 'office' && this.shutter.position.y < 3.2)) {
       list.push(boxCollider(CAB.x, CAB.z + k, k * 2, 0.16, y, y + 3));
     }
     return list;
@@ -1306,8 +1335,9 @@ export class YellowTestWorld extends LevelWorld {
     this.proximity = 0;
     if (this.floor === 'deck') {
       this.resetDeck();
-      p.pos.set(PATH[1][0] - 3, FLOORS.deck, PATH[1][1]);
-      p.yaw = Math.PI / 2;
+      // Spawn cleanly BEFORE COLLAPSE_AT (s = 13.6 < 18.0) so retry gives a real run-up instead of instant shear!
+      p.pos.set(CAB.x, FLOORS.deck, -20.0);
+      p.yaw = Math.PI;
       p.pitch = 0;
       this.host.voice.line('yellow_retry', true);
     } else if (this.floor === 'safe') {
@@ -1367,7 +1397,7 @@ export class YellowTestWorld extends LevelWorld {
     const p = h.player;
     const z0 = CAB.z + CAB.half;
     this.space = 'concrete';
-    this.hush = false;
+    this.hush = this.gunTaken;
     this.dread = this.gunTaken ? 0.74 : 0.3;
     this.objective = this.gunTaken
       ? 'REACH THE ELEVATOR'
@@ -1407,11 +1437,15 @@ export class YellowTestWorld extends LevelWorld {
         if (res.alerted) h.glitch(0.28);
       }
       if (res.caught) {
-        // Static catch, NOT an eaten-respawn loop: it flings you back to the safe end.
+        // Static catch, NOT an eaten-respawn loop: it flings you back to the safe end & refills revolver so zero-ammo never softlocks!
         this.auditor.place(new THREE.Vector3(CAB.x, FLOORS.safe, z0 + 2.1), 0);
         p.pos.set(CAB.x, FLOORS.safe, z0 + 15.4);
         p.yaw = Math.PI;
         p.pitch = 0;
+        if (h.rig.ammo < 2) {
+          h.rig.setStrangeGun(true, 6);
+          h.rig.setPistolDrawn(true);
+        }
         this.grace = 2.8;
         this.proximity = 0.3;
         h.horror.stinger(1.1, 1.5);
@@ -1431,12 +1465,15 @@ export class YellowTestWorld extends LevelWorld {
     const h = this.host;
     const p = h.player;
     const lit = this.hymn === 'silent' ? 0.08 : this.hymn === 'slow' ? 0.35 + 0.35 * Math.abs(Math.sin(elapsed * 9)) : 1;
-    this.officeLights.forEach((l, i) => {
-      const buzz = i === 2 && Math.sin(elapsed * 23) * Math.sin(elapsed * 3.1) > 0.5 ? 0.3 : 1;
-      l.intensity = THREE.MathUtils.lerp(l.intensity, 15 * lit * buzz, Math.min(1, dt * 12));
-    });
-    this.panelMat.color.setRGB(lit, 0.91 * lit, 0.66 * lit);
-    this.hemi.intensity = 0.06 + 0.24 * lit;
+    const windowPowerActive = this.faceTimer >= 0 && this.faceTimer < 12.6;
+    if (!windowPowerActive) {
+      this.officeLights.forEach((l, i) => {
+        const buzz = i === 2 && Math.sin(elapsed * 23) * Math.sin(elapsed * 3.1) > 0.5 ? 0.3 : 1;
+        l.intensity = THREE.MathUtils.lerp(l.intensity, 15 * lit * buzz, Math.min(1, dt * 12));
+      });
+      this.panelMat.color.setRGB(lit, 0.91 * lit, 0.66 * lit);
+      this.hemi.intensity = 0.06 + 0.24 * lit;
+    }
     if (this.ride) return;
 
     this.space = 'house';
@@ -1483,10 +1520,10 @@ export class YellowTestWorld extends LevelWorld {
     }
   }
 
-  /** Ceiling lamps and room lights die from the visible doorway (z = -30) inward, manager's office going dark last. */
+  /** Ceiling lamps and room lights die from the far office end (z = -4) inward, manager's office going dark last. */
   private applyWindowPower(h: LevelHost, power: number): void {
     const minZ = -38.6;
-    const maxZ = -30.0;
+    const maxZ = -4.0;
     const cutoff = maxZ - power * (maxZ - minZ + 0.02);
     if (this.panelMesh?.instanceColor) {
       const col = this._tint;
@@ -1496,7 +1533,7 @@ export class YellowTestWorld extends LevelWorld {
         this.panelMesh.setColorAt(i, col.setScalar(b));
       }
       this.panelMesh.instanceColor.needsUpdate = true;
-      this.panelMat.color.multiplyScalar(1 - 0.5 * power);
+      this.panelMat.color.setRGB(1 - 0.5 * power, 0.91 * (1 - 0.5 * power), 0.66 * (1 - 0.5 * power));
     }
     let killed = 0;
     for (const idx of this.lightOrder) {
@@ -1567,8 +1604,9 @@ export class YellowTestWorld extends LevelWorld {
     }
     if (past(12.2)) this.cue('liftgo', 'yellow_elevator_go');
 
-    // Stage 2: dark glass = mirror. Reflection + standing silhouettes live from 4.4s to 11.45s.
+    // Stage 2: dark glass = mirror. Reflection + standing silhouettes live inside the dark mirrored room from 4.4s to 11.45s.
     const scareOn = t > 4.4 && t < 11.45;
+    this.windowReflectBackdrop.visible = scareOn;
     this.scareSilhouettes.children.forEach((g, i) => (g.visible = t > 4.9 + i * 0.22 && t < 11.45));
     this.mirrorSelf.group.visible = scareOn;
     const dark = t < 4.4 ? 0 : t < 11.4 ? THREE.MathUtils.smoothstep(t, 4.15, 4.6) : 1 - THREE.MathUtils.smoothstep(t, 11.4, 11.9);
@@ -1653,6 +1691,16 @@ export class YellowTestWorld extends LevelWorld {
     h.camera.getWorldPosition(this._camPos);
     h.camera.getWorldDirection(this._camDir);
     const res = this.mimic.update(dt, elapsed, p.pos, this._camPos, this._camDir, true, this.mimicBounds, this.walls.office);
+    if (res.stepTick && res.dist < 16) {
+      void h.audio.playOneShot('sfx_step_thud', {
+        volume: THREE.MathUtils.clamp(0.45 * (1 - res.dist / 17), 0.08, 0.42),
+        rate: 0.78 + Math.random() * 0.1,
+        lowpassHz: 950,
+        position: this.mimic.group.position.clone(),
+        refDistance: 4,
+        maxDistance: 18,
+      });
+    }
     this.dread = THREE.MathUtils.lerp(this.dread, Math.max(0.5, res.dread), dt * 2.4);
     this.proximity = THREE.MathUtils.clamp(1 - res.dist / 17, 0, 1);
 
@@ -1774,11 +1822,11 @@ export class YellowTestWorld extends LevelWorld {
 
   private setAir(): void {
     const deck = this.floor === 'deck';
-    const c = new THREE.Color(deck ? 0x261d09 : 0x1a1407);
+    const c = new THREE.Color(deck ? 0x261d09 : 0x1c1608);
     this.scene.background = c;
     this.fog.color.copy(c);
-    this.fog.density = deck ? 0.0135 : 0.068;
-    this.hemi.intensity = deck ? 0.20 : 0.22;
+    this.fog.density = deck ? 0.0135 : 0.042;
+    this.hemi.intensity = deck ? 0.20 : 0.30;
     this.officeLights.forEach((l) => (l.intensity = 0));
   }
 
@@ -1843,6 +1891,11 @@ export class YellowTestWorld extends LevelWorld {
       this.copyLampMats[i]?.color.setHex(0x181308);
       for (const st of this.copyStanders[i] ?? []) st.position.y = st.userData.baseY as number;
     });
+    this.copyInterior.visible = true;
+    if (this.copyDarkBacking) this.copyDarkBacking.visible = false;
+    if (this.copyOfficeLight) this.copyOfficeLight.intensity = 14;
+    this.copyWindowMat.fog = false;
+    this.copyWindowMat.needsUpdate = true;
     this.copyWindowMat.opacity = 0.42;
     this.copyWindowMat.color.setHex(0xffd98a);
     // The revolver always has one round left for the glass.
@@ -2024,15 +2077,22 @@ export class YellowTestWorld extends LevelWorld {
     this.copyShotT = -1;
     this.copySatSfx = false;
     this.copyGun.visible = false;
-    this.copyGun.position.set(-0.3, 0.84, 0.14);
-    this.copyGun.rotation.set(0.35, 0, 0);
+    if (!this.copyGunAttached) {
+      this.copyGun.position.set(-0.3, 0.84, 0.14);
+      this.copyGun.rotation.set(0.35, 0, 0);
+    }
+    this.copyInterior.visible = false;
+    if (this.copyDarkBacking) this.copyDarkBacking.visible = true;
+    if (this.copyOfficeLight) this.copyOfficeLight.intensity = 0;
     this.copyRows.forEach((row, i) => {
       row.visible = false;
       this.copyLampMats[i]?.color.setHex(0x181308);
       for (const st of this.copyStanders[i] ?? []) st.position.y = st.userData.baseY as number;
     });
-    this.copyWindowMat.opacity = 0.42;
-    this.copyWindowMat.color.setHex(0xffd98a);
+    this.copyWindowMat.fog = true;
+    this.copyWindowMat.needsUpdate = true;
+    this.copyWindowMat.opacity = 0.88;
+    this.copyWindowMat.color.setHex(0x2a2110);
     this.floatCam.position.set(4, FLOORS.deck + 2.4, -20);
     this.floatLight.intensity = 22;
   }
@@ -2044,7 +2104,7 @@ export class YellowTestWorld extends LevelWorld {
     const s = this.along(p.pos.x, p.pos.z);
     this.space = 'chamber';
     this.readout = 'FL −110';
-    this.hush = this.deckPhase !== 'walk';
+    this.hush = true;
     this.readoutWarn = this.deckPhase !== 'walk';
 
     // Orbit floatCam 9-12m out sweeping the dark specimen vats far below (never blinding the player's face!)

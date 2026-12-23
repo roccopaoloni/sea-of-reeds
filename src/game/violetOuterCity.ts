@@ -40,6 +40,7 @@ export class VioletOuterCity {
   private mats!: OuterMats;
   private signs: Record<string, THREE.Material> = {};
   private cornerCands: CornerCand[] = [];
+  private outerLights: Array<{ light: THREE.PointLight; x: number; z: number }> = [];
   private peekers: Peeker[] = [];
   private peekerFirstSeen = false;
   private peekerModel: THREE.Object3D | null = null;
@@ -101,6 +102,14 @@ export class VioletOuterCity {
     this.buildPeekers();
     void this.loadPeekerModel();
     void this.flickerPanes;
+    // Cache world positions of all OuterCity PointLights for 24m proximity culling (prevents 49 lights starving WebGL!)
+    this.root.updateMatrixWorld(true);
+    const wp = new THREE.Vector3();
+    for (const entry of this.outerLights) {
+      entry.light.getWorldPosition(wp);
+      entry.x = wp.x;
+      entry.z = wp.z;
+    }
   }
 
   // =========================================================================
@@ -180,7 +189,7 @@ export class VioletOuterCity {
       c.textBaseline = 'middle';
       c.fillText(text, w / 2, h / 2 + fs * 0.05);
     });
-    return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72, metalness: 0.1, emissive: new THREE.Color(fg), emissiveMap: tex, emissiveIntensity: 0.42 });
+    return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.86, metalness: 0.04, emissive: new THREE.Color(fg), emissiveMap: tex, emissiveIntensity: 0.10 });
   }
 
   private sign(key: string, text: string, opts: Parameters<VioletOuterCity['makeSignMat']>[1] = {}): THREE.Material {
@@ -238,7 +247,7 @@ export class VioletOuterCity {
       c.fillStyle = '#45424b';
       for (let y = 0; y < h; y += 32) c.fillRect(0, y, w, 1);
       for (let x = 0; x < w; x += 16) c.fillRect(x, 0, 1, h);
-    });
+    }, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     const stuccoTan = tex(308, speckle('#7a6c5f', ['#6b5e53', '#897a6c'], 0.8, 3));
     const slateBlue = tex(309, (c, w, h, r) => {
       speckle('#4f5d6b', ['#42505d', '#5c6a78'], 0.7)(c, w, h, r);
@@ -249,17 +258,17 @@ export class VioletOuterCity {
       speckle('#354439', ['#2b382f', '#405044', '#37473b'], 1.1, 2)(c, w, h, r);
       c.fillStyle = '#28342c';
       for (let i = 0; i < 14; i++) c.fillRect((r() * w) | 0, 0, 1, h);
-    });
+    }, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     const gravel = tex(311, speckle('#4b4750', ['#403c45', '#57525d', '#36333b'], 1.2, 2));
 
     this.mats = {
       asphalt,
       sidewalk,
       paint: new THREE.MeshStandardMaterial({
-        color: 0x7d7686, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+        color: 0x7d7686, roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
       }),
       paintYellow: new THREE.MeshStandardMaterial({
-        color: 0x7d6c4b, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+        color: 0x7d6c4b, roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
       }),
       brickRed,
       brickDark,
@@ -300,18 +309,18 @@ export class VioletOuterCity {
       rubber: new THREE.MeshStandardMaterial({ color: 0x121116, roughness: 0.96 }),
       trafficCone: new THREE.MeshStandardMaterial({ color: 0x8f4324, roughness: 0.92, metalness: 0.0 }),
       lampGlow: new THREE.MeshBasicMaterial({ color: 0xd4b57e }),
-      neonViolet: new THREE.MeshBasicMaterial({ color: 0x8c74b8 }),
-      neonPink: new THREE.MeshBasicMaterial({ color: 0xa67090 }),
-      neonRed: new THREE.MeshBasicMaterial({ color: 0x94404a }),
+      neonViolet: new THREE.MeshStandardMaterial({ color: 0x382c4a, emissive: 0x6a5490, emissiveIntensity: 0.14, roughness: 0.76 }),
+      neonPink: new THREE.MeshStandardMaterial({ color: 0x452c38, emissive: 0x7a4c64, emissiveIntensity: 0.12, roughness: 0.78 }),
+      neonRed: new THREE.MeshStandardMaterial({ color: 0x422026, emissive: 0x702c34, emissiveIntensity: 0.14, roughness: 0.76 }),
       water: new THREE.MeshStandardMaterial({ color: 0x232f40, roughness: 0.12, metalness: 0.55 }),
       // Interiors — pale, institutional, never textured with a past
       intWall: new THREE.MeshStandardMaterial({ color: 0x8f9a8c, roughness: 0.93 }),
       intWallCream: new THREE.MeshStandardMaterial({ color: 0xa59d88, roughness: 0.93 }),
       intWallRose: new THREE.MeshStandardMaterial({ color: 0x8b7078, roughness: 0.93 }),
-      intFloor: new THREE.MeshStandardMaterial({ color: 0x5f4a3c, roughness: 0.9 }),
-      intTileLight: new THREE.MeshStandardMaterial({ color: 0x9a958a, roughness: 0.72 }),
-      intTileDark: new THREE.MeshStandardMaterial({ color: 0x3a3338, roughness: 0.72 }),
-      intCarpet: new THREE.MeshStandardMaterial({ color: 0x4f2b33, roughness: 0.96 }),
+      intFloor: new THREE.MeshStandardMaterial({ color: 0x5f4a3c, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
+      intTileLight: new THREE.MeshStandardMaterial({ color: 0x9a958a, roughness: 0.72, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
+      intTileDark: new THREE.MeshStandardMaterial({ color: 0x3a3338, roughness: 0.72, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
+      intCarpet: new THREE.MeshStandardMaterial({ color: 0x4f2b33, roughness: 0.96, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
       intProp: new THREE.MeshStandardMaterial({ color: 0xa9987c, roughness: 0.86 }),
       intWhite: new THREE.MeshStandardMaterial({ color: 0xbdb8ae, roughness: 0.88, emissive: 0x1a1820, emissiveIntensity: 0.3 }),
       intShadow: new THREE.MeshStandardMaterial({ color: 0x3d3735, roughness: 0.88 }),
@@ -421,6 +430,7 @@ export class VioletOuterCity {
     const l = new THREE.PointLight(color, intensity, dist, decay);
     l.position.set(x, y, z);
     parent.add(l);
+    this.outerLights.push({ light: l, x, z });
     return l;
   }
 
@@ -449,8 +459,8 @@ export class VioletOuterCity {
     const X0 = VioletOuterCity.X_MIN, X1 = VioletOuterCity.X_MAX;
     const Z0 = VioletOuterCity.Z_MIN, Z1 = VioletOuterCity.Z_MAX;
 
-    // Catch-all dark base slightly below every road/sidewalk surface (kills any gap to the void)
-    this.wbox(m.gravel, (X0 + X1) / 2 - 1, -0.17, (Z0 + Z1) / 2, X1 - X0 + 6, 0.24, Z1 - Z0 + 6, 4);
+    // Catch-all dark base well below every road/sidewalk surface (top y = -0.20, zero grazing Z-fighting!)
+    this.wbox(m.gravel, (X0 + X1) / 2 - 1, -0.32, (Z0 + Z1) / 2, X1 - X0 + 6, 0.24, Z1 - Z0 + 6, 4);
 
     // --- N-S avenues: continuous road slabs (top y = 0.0) from Z=82 to Z=274 ---
     const zRoadCenter = 178.0;
@@ -538,22 +548,44 @@ export class VioletOuterCity {
     }
 
     // --- Faded lane dashes ---
-    // Painted layers sit 3.8 cm proud of the asphalt (the camera's near plane is 0.06, so a 1.2 cm decal
-    // loses the depth test against the road at 60 m and shimmers); the paint materials also carry a
-    // negative polygon offset so they win the depth test cleanly at any viewing distance.
+    // Single-sided horizontal paint quads at y = 0.022 with strong negative polygonOffset & renderOrder = 2:
+    // completely eliminates grazing-angle depth fighting between paint, road, and sidewalks!
     const dash = (x: number, z: number, sx: number, sz: number, mat: THREE.Material = m.paint) => {
-      this.wbox(mat, x, 0.02, z, sx, 0.036, sz, 1);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz), mat);
+      mesh.rotation.x = -Math.PI * 0.5;
+      mesh.position.set(x, 0.022, z);
+      mesh.renderOrder = 2;
+      this.root.add(mesh);
     };
-    const inEwRoad = (z: number) => this.streets.some((s) => Math.abs(z - s.z) < s.road + 1.6);
-    const inNsRoad = (x: number) => this.avenues.some((a) => Math.abs(x - a.x) < a.road + 1.4);
+    const curbGutterMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3842,
+      roughness: 0.94,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    });
+    const inEwRoad = (z: number) => this.streets.some((s) => Math.abs(z - s.z) < s.road + 2.2);
+    const inNsRoad = (x: number) => this.avenues.some((a) => Math.abs(x - a.x) < a.road + 2.2);
     for (const av of this.avenues) {
       for (let z = 87; z < 271; z += 7.5) {
         if (inEwRoad(z)) continue;
+        // Avoid overlapping the yellow double center-line stretch at the south residential entrance of Vesper
+        if (av.x === 0 && z >= 255.5) continue;
         dash(av.x, z, 0.13, 2.2);
       }
-      // Curb gutter lines (2.9 cm proud of the road, like the lane paint)
-      this.wbox(m.stoneDark, av.x - av.road + 0.12, 0.015, 178.0, 0.22, 0.028, 191, 2);
-      this.wbox(m.stoneDark, av.x + av.road - 0.12, 0.015, 178.0, 0.22, 0.028, 191, 2);
+      // Segmented curb gutter lines ONLY between E-W street intersections (never cutting through crosswalks!)
+      for (const [za, zb] of zSegments) {
+        const gLen = zb - za - 0.16;
+        if (gLen <= 1.0) continue;
+        const gMid = (za + zb) * 0.5;
+        for (const side of [-1, 1]) {
+          const gMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.22, gLen), curbGutterMat);
+          gMesh.rotation.x = -Math.PI * 0.5;
+          gMesh.position.set(av.x + side * (av.road - 0.12), 0.014, gMid);
+          gMesh.renderOrder = 1;
+          this.root.add(gMesh);
+        }
+      }
     }
     for (const st of this.streets) {
       for (let x = -146; x < 148; x += 8.0) {
@@ -578,9 +610,10 @@ export class VioletOuterCity {
         }
       }
     }
-    // A couple of faded Manhattan-style centre lines on Vesper residential stretch
+    // Faded Manhattan-style double centre lines on Vesper residential stretch (cleanly clear of white dashes!)
     for (let z = 258; z < 273; z += 3.2) {
-      dash(0.28, z, 0.1, 2.0, m.paintYellow);
+      dash(-0.14, z, 0.09, 2.0, m.paintYellow);
+      dash(0.14, z, 0.09, 2.0, m.paintYellow);
     }
   }
 
@@ -778,10 +811,11 @@ export class VioletOuterCity {
     this.box(g, m.windowDark, -0.86, 1.22, -0.18, 0.06, 0.34, 1.72, 1);
     this.box(g, m.chrome, 0, 0.48, 2.24, 1.9, 0.14, 0.14, 1);
     this.box(g, m.chrome, 0, 0.48, -2.24, 1.9, 0.14, 0.14, 1);
-    this.box(g, m.lampGlow, 0.62, 0.72, 2.25, 0.32, 0.2, 0.06, 1);
-    this.box(g, m.lampGlow, -0.62, 0.72, 2.25, 0.32, 0.2, 0.06, 1);
-    this.box(g, m.neonRed, 0.62, 0.74, -2.25, 0.3, 0.16, 0.05, 1);
-    this.box(g, m.neonRed, -0.62, 0.74, -2.25, 0.3, 0.16, 0.05, 1);
+    // Dead parked cars — dark unlit glass lenses, never glowing headlights/taillights!
+    this.box(g, m.windowDark, 0.62, 0.72, 2.25, 0.32, 0.2, 0.06, 1);
+    this.box(g, m.windowDark, -0.62, 0.72, 2.25, 0.32, 0.2, 0.06, 1);
+    this.box(g, m.awningRed, 0.62, 0.74, -2.25, 0.3, 0.16, 0.05, 1);
+    this.box(g, m.awningRed, -0.62, 0.74, -2.25, 0.3, 0.16, 0.05, 1);
     for (const sx of [-0.92, 0.92]) {
       for (const sz of [-1.42, 1.42]) {
         const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 10), m.rubber);
@@ -842,7 +876,10 @@ export class VioletOuterCity {
     depth = 0.08,
     rotY = 0
   ): THREE.Mesh {
-    const s = new THREE.Mesh(new THREE.BoxGeometry(w, h, depth), this.sign(key, text, opts));
+    // Only apply the painted canvas to the front (+Z, material index 4) so back/sides never show mirrored text!
+    const sideMat = this.mats.trim;
+    const faceMat = this.sign(key, text, opts);
+    const s = new THREE.Mesh(new THREE.BoxGeometry(w, h, depth), [sideMat, sideMat, sideMat, sideMat, faceMat, sideMat]);
     s.position.set(x, y, z);
     s.rotation.y = rotY;
     s.receiveShadow = true;
@@ -1504,7 +1541,7 @@ export class VioletOuterCity {
   }
 
   // -------------------------------------------------------------------------
-  // Frostee Ice Cream Truck (parked on Vesper, residential end)
+  // Abandoned 1950s Cold-Storage / Delivery Van (parked on Vesper, residential end)
   // -------------------------------------------------------------------------
   private buildIceCreamTruck(): void {
     const m = this.mats;
@@ -1516,31 +1553,25 @@ export class VioletOuterCity {
     this.box(g, m.windowDark, 0, 2.24, -2.56, 1.96, 0.56, 0.08, 1);
     this.box(g, m.windowDark, 1.145, 2.22, -1.86, 0.06, 0.52, 0.86, 1);
     this.box(g, m.windowDark, -1.145, 2.22, -1.86, 0.06, 0.52, 0.86, 1);
-    // Serving hatch on the road side (+X)
+    // Recessed dark cargo/service hatch on the road side (+X)
     this.box(g, m.intShadow, 1.215, 2.48, 0.55, 0.08, 0.92, 2.0, 1);
-    this.box(g, m.windowAmber, 1.265, 2.68, 0.55, 0.04, 0.2, 1.3, 1);
     this.box(g, m.wood, 1.4, 1.94, 0.55, 0.5, 0.08, 2.2, 1.2);
-    const awn = slab(m.awningViolet, 0, 0, 0, 0.98, 0.07, 2.5, 1.5);
-    awn.position.set(1.55, 3.14, 0.55);
-    awn.rotation.z = -0.38;
+    const awn = slab(m.slateBlue, 0, 0, 0, 0.92, 0.07, 2.4, 1.5);
+    awn.position.set(1.52, 3.12, 0.55);
+    awn.rotation.z = -0.34;
     g.add(awn);
-    this.box(g, m.awningViolet, 0, 1.32, 0, 2.36, 0.34, 5.2, 2.5);
+    this.box(g, m.slateBlue, 0, 1.32, 0, 2.36, 0.34, 5.2, 2.5);
     this.box(g, m.chrome, 0, 0.62, -2.62, 2.4, 0.16, 0.16, 1);
     this.box(g, m.chrome, 0, 0.62, 2.62, 2.4, 0.16, 0.16, 1);
-    this.box(g, m.awningRed, 0, 1.05, -2.59, 1.1, 0.26, 0.06, 1);
-    this.box(g, m.lampGlow, 0.78, 0.96, -2.58, 0.26, 0.2, 0.06, 1);
-    this.box(g, m.lampGlow, -0.78, 0.96, -2.58, 0.26, 0.2, 0.06, 1);
-    this.box(g, m.neonRed, 0.82, 0.98, 2.58, 0.24, 0.18, 0.06, 1);
-    this.box(g, m.neonRed, -0.82, 0.98, 2.58, 0.24, 0.18, 0.06, 1);
-    // Roof cone
-    this.box(g, m.carCream, 0, 3.12, 0.9, 0.32, 0.14, 0.32, 1);
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.8, 8), m.carOchre);
-    cone.position.set(0, 3.5, 0.9);
-    cone.rotation.x = Math.PI;
-    g.add(cone);
-    const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.36, 8, 6), m.intWhite);
-    scoop.position.set(0, 4.0, 0.9);
-    g.add(scoop);
+    this.box(g, m.trim, 0, 1.05, -2.59, 1.1, 0.26, 0.06, 1);
+    // Dead unlit headlamps & taillights
+    this.box(g, m.windowDark, 0.78, 0.96, -2.58, 0.26, 0.2, 0.06, 1);
+    this.box(g, m.windowDark, -0.78, 0.96, -2.58, 0.26, 0.2, 0.06, 1);
+    this.box(g, m.awningRed, 0.82, 0.98, 2.58, 0.24, 0.18, 0.06, 1);
+    this.box(g, m.awningRed, -0.82, 0.98, 2.58, 0.24, 0.18, 0.06, 1);
+    // Weathered roof refrigeration compressor unit (replaces whimsical giant ice cream cone!)
+    this.box(g, m.trim, 0, 3.22, 0.85, 1.15, 0.36, 1.25, 1);
+    this.box(g, m.iron, 0, 3.24, 0.20, 0.85, 0.24, 0.06, 1);
     for (const sx of [-1.12, 1.12]) {
       for (const sz of [-1.72, 1.72]) {
         const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.28, 12), m.rubber);
@@ -1549,9 +1580,9 @@ export class VioletOuterCity {
         g.add(wh);
       }
     }
-    this.addSignBoard('frostee', 'FROSTEE', -4.55, 1.32, 262.75, Math.PI / 2, 2.3, 0.52, { bg: '#241a33', fg: '#efe3ff', accent: '#b18be0' });
-    this.addSignBoard('icecream_roof', 'ICE CREAM', -5.8, 2.72, 260.82, Math.PI, 2.2, 0.52, { bg: '#3a2130', fg: '#ffe1ef', accent: '#e2a0c6' });
-    this.light(g, 2.3, 2.5, 0.55, 0xd4a86e, 2.8, 9, 1.6);
+    this.addSignBoard('frostee', 'VESPER DAIRY', -4.55, 1.32, 262.75, Math.PI / 2, 2.3, 0.52, { bg: '#222429', fg: '#b8b2a2', accent: '#5a5850' });
+    this.addSignBoard('icecream_roof', 'COLD DELIVERY', -5.8, 2.72, 260.82, Math.PI, 2.2, 0.52, { bg: '#202226', fg: '#a8a396', accent: '#4e4c46' });
+    this.light(g, 2.3, 2.5, 0.55, 0xb89668, 1.6, 8, 1.7);
     this.colLocal(g, 0, 0, 2.55, 5.4, 0.0, 3.0);
     // Grounded weathered matte orange-rust traffic cones (resting flush at y = 0.0)
     for (const [cx, cz] of [[-3.85, 259.2], [-3.95, 265.3]]) {
@@ -3322,7 +3353,7 @@ export class VioletOuterCity {
         this.root.add(globe);
       }
       // Sign on the plaza-facing (north) side of the headwall
-      this.addSignBoard('subway2', 'VESPER SQ - NO TRAINS', midX, 0.72, 122.9, Math.PI, 2.7, 0.46);
+      this.addSignBoard('subway2_north', 'VESPER SQ - NO TRAINS', midX, 0.72, 122.9, Math.PI, 2.7, 0.46, { bg: '#14201c', fg: '#dcebe0', accent: '#5f8075', w: 640, h: 104 });
       // Colliders
       this.col(sx0, 126.0, 0.32, 5.76, -2.2, 1.2);
       this.col(sx1, 126.0, 0.32, 5.76, -2.2, 1.2);
@@ -4383,9 +4414,9 @@ export class VioletOuterCity {
     ]);
 
     // --- Sidewalk patches where the old arrival pavements meet the north boundary ---
-    // Z 82..84 only: the blocks and avenue sidewalk strips above start at Z = 84 and must not be overlapped.
-    this.wbox(m.sidewalk, 12.3, -0.07, 83.0, 8.2, 0.26, 2.0, 2);
-    this.wbox(m.sidewalk, -12.3, -0.07, 83.0, 8.2, 0.26, 2.0, 2);
+    // Z 82.02..83.98, X ±[8.22..16.38]: cleanly clear of adjacent slabs so vertical/top edges never Z-fight.
+    this.wbox(m.sidewalk, 12.3, -0.07, 83.0, 8.16, 0.26, 1.96, 2);
+    this.wbox(m.sidewalk, -12.3, -0.07, 83.0, 8.16, 0.26, 1.96, 2);
 
     // --- North boundary wall at Z = 84.15 (short links either side of Vesper + long walls to the corners) ---
     const northWall = (x0: number, x1: number): void => {
@@ -4505,11 +4536,11 @@ export class VioletOuterCity {
       root.position.set(c.x - c.nx * 0.42, 1.78, c.z - c.nz * 0.42);
       this.root.add(root);
 
-      // Uncannily human scale (0.88–1.06) instead of giant mascot scale!
-      const rPeak = 0.24 + r() * 0.08;
-      const scale = 0.88 + r() * 0.18;
-      const noticeR = 28 + r() * 5;
-      const hideR = 7.6 + r() * 1.2;
+      // Uncannily human scale (0.88–1.04) tucked tightly against the building edge (no floating off-corner!)
+      const rPeak = 0.08 + r() * 0.05;
+      const scale = 0.88 + r() * 0.16;
+      const noticeR = 16 + r() * 6;
+      const hideR = 6.4 + r() * 1.2;
       const y = 1.68 + r() * 0.24;
       const seed = i * 37.7 + r() * 10;
       const side = r() < 0.5 ? -1 : 1;
@@ -4545,12 +4576,12 @@ export class VioletOuterCity {
             return;
           }
           if (mat) {
-            // Pale porcelain should read as a ghostly pale shape in the violet dark even far from lamps.
-            mat.emissive = new THREE.Color(0x6d6482);
+            // Matte pale porcelain peeking subtly out of shadow (no glossy glowing balloon!)
+            mat.emissive = new THREE.Color(0x524c64);
             mat.emissiveMap = mat.map ?? null;
-            mat.emissiveIntensity = 0.36;
-            mat.roughness = 0.5;
-            mat.metalness = 0.02;
+            mat.emissiveIntensity = 0.18;
+            mat.roughness = 0.90;
+            mat.metalness = 0.0;
             mat.side = THREE.FrontSide;
           }
         });
@@ -4573,6 +4604,14 @@ export class VioletOuterCity {
    */
   public update(dt: number, elapsed: number, playerPos: THREE.Vector3, camera?: THREE.Camera | null): number {
     const step = Math.min(dt, 0.1);
+
+    // Proximity-cull all OuterCity PointLights (>24m off) so downtown & X.E.A. Plaza lights never get starved!
+    for (let i = 0; i < this.outerLights.length; i++) {
+      const ol = this.outerLights[i];
+      const dx = playerPos.x - ol.x;
+      const dz = playerPos.z - ol.z;
+      ol.light.visible = dx * dx + dz * dz < 24 * 24;
+    }
 
     // --- Self-moving park swing, merry-go-round, flickering televisions ---
     for (const sw of this.swings) {
@@ -4675,7 +4714,7 @@ export class VioletOuterCity {
           const gz = activeP.root.position.z - cam.z;
           const gl = Math.hypot(gx, gy, gz) || 1;
           const dot = (gx * cd.x + gy * cd.y + gz * cd.z) / gl;
-          if (dot > 0.97) activeP.dwell += step;
+          if (dot > 0.90) activeP.dwell += step;
           else activeP.dwell = Math.max(0, activeP.dwell - step * 2.2);
         } else {
           activeP.dwell = Math.max(0, activeP.dwell - step * 2.2);
@@ -4797,6 +4836,12 @@ export class VioletOuterCity {
     if (Math.abs(playerPos.x + 31.5) < 10 && Math.abs(playerPos.z - 129.0) < 10) dread += 0.05; // Vesper Square
     if (playerPos.x > -13.2 && playerPos.x < -8.2 && playerPos.z > 84.5 && playerPos.z < 107.5) dread += 0.04; // Grand Meridian frontage
     return dread;
+  }
+
+  public setAllLightsOff(): void {
+    for (let i = 0; i < this.outerLights.length; i++) {
+      this.outerLights[i].light.visible = false;
+    }
   }
 }
 

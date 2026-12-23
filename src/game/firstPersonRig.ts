@@ -146,18 +146,20 @@ export class FirstPersonRig {
       emissive: 0xffb854,
       emissiveIntensity: 0,
       roughness: 0.25,
+      side: THREE.FrontSide,
     });
     this.lanternBulbMat.defines = { PS1_NO_SNAP: '' };
     this.lanternBulbMat.userData.alwaysNoSnap = true;
-    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.006, 12), this.lanternBulbMat);
-    bulb.rotation.x = Math.PI / 2;
-    bulb.position.set(0, 0, -0.098);
+    // Front-facing single-sided lens disc so it NEVER shines back toward the camera!
+    const bulb = new THREE.Mesh(new THREE.CircleGeometry(0.042, 12), this.lanternBulbMat);
+    bulb.rotation.y = Math.PI;
+    bulb.position.set(0, 0, -0.100);
     bulb.frustumCulled = false;
     this.lanternGroup.add(bulb);
 
-    // Focused narrow claustrophobic beam parented to camera-relative root (decoupled from 31Hz hand tremor!)
+    // Focused narrow claustrophobic beam positioned AHEAD of the lantern bezel (-0.608) so it never blasts the cone back white!
     this.lanternSpot = new THREE.SpotLight(0xffcf8a, 0, 24.0, Math.PI / 4.8, 0.56, 1.55);
-    this.lanternSpot.position.set(0.22, -0.24, -0.45);
+    this.lanternSpot.position.set(0.22, -0.24, -0.64);
     this.lanternSpot.castShadow = true;
     this.lanternSpot.shadow.mapSize.set(512, 512);
     this.lanternSpot.shadow.camera.near = 0.25;
@@ -168,9 +170,9 @@ export class FirstPersonRig {
     this.root.add(this.lanternTarget);
     this.lanternSpot.target = this.lanternTarget;
 
-    // Pull lanternFill close to camera on root so it NEVER clips walls or jitters
-    this.lanternFill = new THREE.PointLight(0xffb866, 0, 4.4, 2.0);
-    this.lanternFill.position.set(0.10, -0.10, -0.26);
+    // Gentle forward spill ahead of the bezel so nearby walls warm up without blasting the glove into bright peach skin
+    this.lanternFill = new THREE.PointLight(0xd8a66c, 0, 4.6, 1.6);
+    this.lanternFill.position.set(0.14, -0.18, -0.64);
     this.root.add(this.lanternFill);
 
     // --- CANON 1960s .38 SERVICE REVOLVER / STRANGE RAIL REVOLVER ---
@@ -243,8 +245,21 @@ export class FirstPersonRig {
             m.emissive = new THREE.Color(0x000000);
             m.emissiveIntensity = 0;
           }
-          m.metalness = Math.min(m.metalness ?? 0, 0.25);
-          m.roughness = Math.max(m.roughness ?? 0.8, 0.72);
+          // Match 04a-art-direction-spec: dark oil-stained brown leather gloves & drab olive-khaki canvas sleeves (zero bare skin!)
+          const isGlove = m.name === 'PR_glove' || /hand/i.test(mesh.name);
+          const isSleeve = m.name === 'PR_canvas' || /sleeve/i.test(mesh.name);
+          if (isGlove) {
+            m.color.setHex(0x3a3028);
+            m.roughness = 0.88;
+            m.metalness = 0.05;
+          } else if (isSleeve) {
+            m.color.setHex(0x6b674f);
+            m.roughness = 0.94;
+            m.metalness = 0.02;
+          } else {
+            m.metalness = Math.min(m.metalness ?? 0, 0.25);
+            m.roughness = Math.max(m.roughness ?? 0.8, 0.72);
+          }
           m.needsUpdate = true;
           return m;
         };
@@ -407,8 +422,8 @@ export class FirstPersonRig {
     this.discGlowLight.intensity = discActive && this.handDiscMeshVisible ? 1.55 * camDim : 0.0;
 
     this.lanternSpot.intensity = 24.0 * lanternMul;
-    this.lanternFill.intensity = 2.0 * lanternMul;
-    this.lanternBulbMat.emissiveIntensity = 2.1 * liftFade * (this.equipped && !this.pistolDrawn ? this.flickerMul : 0);
+    this.lanternFill.intensity = 0.95 * lanternMul;
+    this.lanternBulbMat.emissiveIntensity = 1.15 * liftFade * (this.equipped && !this.pistolDrawn ? this.flickerMul : 0);
   }
 
   public update(
@@ -480,7 +495,7 @@ export class FirstPersonRig {
     this.spotPosY = THREE.MathUtils.lerp(this.spotPosY, -0.23 + this.swayY * 0.55 - by * 0.45 - lDrop * 0.35, spotSmooth);
     this.spotAimX = THREE.MathUtils.lerp(this.spotAimX, 0.06 + this.swayX * 4.2 + bx * 2.0, spotSmooth);
     this.spotAimY = THREE.MathUtils.lerp(this.spotAimY, -0.14 + this.swayY * 3.8 - by * 2.4 - (1 - this.lanternLift) * 1.1, spotSmooth);
-    this.lanternSpot.position.set(this.spotPosX, this.spotPosY, -0.46);
+    this.lanternSpot.position.set(this.spotPosX, this.spotPosY, -0.64);
     this.lanternTarget.position.set(this.spotAimX, this.spotAimY, -6.5);
 
     if (this.discPlaceReach > 0.001 || this.discHandRetract > 0.001) {

@@ -57,6 +57,7 @@ export class VioletBlankCity {
   public outerCity!: VioletOuterCity;
   private shopFigure: THREE.Group | null = null;
   private lobbyFigure: THREE.Group | null = null;
+  private blankLights: Array<{ light: THREE.PointLight; x: number; z: number }> = [];
 
   constructor(_fogColor: THREE.Color, cb: BlankCityCallbacks) {
     this.cb = cb;
@@ -213,6 +214,19 @@ export class VioletBlankCity {
     );
 
     this.setupInteractables();
+    // Collect BlankCity PointLights (excluding outerCity which culls its own) for 24m proximity culling so lightBudget never starves!
+    this.root.updateMatrixWorld(true);
+    const wp = new THREE.Vector3();
+    this.root.traverse((o) => {
+      if (!(o instanceof THREE.PointLight)) return;
+      let p: THREE.Object3D | null = o.parent;
+      while (p) {
+        if (p === this.outerCity.root) return;
+        p = p.parent;
+      }
+      o.getWorldPosition(wp);
+      this.blankLights.push({ light: o, x: wp.x, z: wp.z });
+    });
   }
 
   /**
@@ -534,6 +548,8 @@ export class VioletBlankCity {
 
     // West 4th Street asphalt (X: -46.2..-16.42, Z: 49.5..58.5, top y=0.00) & sidewalks (top y=0.06)
     g.add(slab(asphalt, -31.31, -0.12, 54.0, 29.78, 0.24, 9.0, 2));
+    // Bridge the 8.2m gap between Vesper Ave (X=-8.2) and West 4th St (X=-16.42) with zero coplanar edge overlap!
+    g.add(slab(asphalt, -12.31, -0.12, 54.0, 8.18, 0.24, 11.96, 2));
     g.add(slab(sidewalk, -31.31, -0.07, 48.74, 29.78, 0.26, 1.48, 2));
     g.add(slab(sidewalk, -31.31, -0.07, 59.26, 29.78, 0.26, 1.48, 2));
 
@@ -768,6 +784,8 @@ export class VioletBlankCity {
 
     // East 4th Street asphalt (X: +16.42..+46.4, Z: 49.5..58.5, top y=0.00) & sidewalks (top y=0.06)
     g.add(slab(asphalt, 31.41, -0.12, 54.0, 29.98, 0.24, 9.0, 2));
+    // Bridge the 8.2m gap between Vesper Ave (X=+8.2) and East 4th St (X=+16.42) with zero coplanar edge overlap!
+    g.add(slab(asphalt, 12.31, -0.12, 54.0, 8.18, 0.24, 11.96, 2));
     g.add(slab(sidewalk, 31.41, -0.07, 48.74, 29.98, 0.26, 1.48, 2));
     g.add(slab(sidewalk, 31.41, -0.07, 59.26, 29.98, 0.26, 1.48, 2));
 
@@ -1171,7 +1189,19 @@ export class VioletBlankCity {
     camera: THREE.Camera,
     opts: { active: boolean; climaxActive: boolean; escortDeployed: boolean }
   ): number {
-    if (!opts.active) return 0;
+    if (!opts.active) {
+      for (let i = 0; i < this.blankLights.length; i++) this.blankLights[i].light.visible = false;
+      this.outerCity.setAllLightsOff();
+      return 0;
+    }
+
+    // Proximity-cull BlankCity interior/side-street PointLights (>24m off) so WebGL lightBudget never starves downtown!
+    for (let i = 0; i < this.blankLights.length; i++) {
+      const bl = this.blankLights[i];
+      const dx = playerPos.x - bl.x;
+      const dz = playerPos.z - bl.z;
+      bl.light.visible = dx * dx + dz * dz < 24 * 24;
+    }
 
     let extraDread = 0;
 

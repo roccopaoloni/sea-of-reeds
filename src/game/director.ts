@@ -18,7 +18,9 @@ export interface DirectorFrame {
   area: string;
   hush: boolean;
   online?: boolean;
+  pistolDrawn?: boolean;
   ground: (x: number, z: number) => number | null;
+  hasLOS?: (from: THREE.Vector3, to: THREE.Vector3) => boolean;
 }
 
 export interface DirectorFx {
@@ -59,17 +61,17 @@ const RULES: BeatRule[] = [
   { beat: 'late_step', at: 0.22, cost: 0.08, every: 44, when: (f) => f.moving },
   { beat: 'knock', at: 0.26, cost: 0.12, every: 58, when: (f) => !f.outdoors },
   { beat: 'whisper', at: 0.30, cost: 0.10, every: 68, when: () => true },
-  { beat: 'far_figure', at: 0.36, cost: 0.16, every: 56, when: (f) => f.outdoors },
-  { beat: 'radio_hijack', at: 0.40, cost: 0.14, every: 92, when: () => true },
-  { beat: 'hum', at: 0.42, cost: 0.14, every: 105, when: () => true },
-  { beat: 'ghost_hint', at: 0.46, cost: 0.18, every: 110, when: (f) => !f.area.startsWith('blue') },
-  { beat: 'breath', at: 0.52, cost: 0.20, every: 74, when: (f) => !f.moving },
-  { beat: 'silence', at: 0.62, cost: 0.28, every: 340, when: () => true },
-  { beat: 'lantern', at: 0.58, cost: 0.24, every: 130, when: (f) => f.lanternOn },
-  { beat: 'peripheral_peek', at: 0.60, cost: 0.26, every: 96, when: (f) => f.moving },
-  { beat: 'vacuum', at: 0.68, cost: 0.30, every: 380, when: () => true },
-  { beat: 'order', at: 0.78, cost: 0.68, every: 420, when: (f) => !f.sprinting },
-  { beat: 'behind', at: 0.88, cost: 0.86, every: 480, when: (f) => f.moving },
+  { beat: 'far_figure', at: 0.36, cost: 0.12, every: 56, when: (f) => f.outdoors },
+  { beat: 'radio_hijack', at: 0.40, cost: 0.11, every: 92, when: () => true },
+  { beat: 'hum', at: 0.42, cost: 0.11, every: 105, when: () => true },
+  { beat: 'ghost_hint', at: 0.46, cost: 0.14, every: 110, when: (f) => !f.area.startsWith('blue') },
+  { beat: 'breath', at: 0.52, cost: 0.15, every: 74, when: (f) => !f.moving },
+  { beat: 'silence', at: 0.62, cost: 0.24, every: 340, when: () => true },
+  { beat: 'lantern', at: 0.58, cost: 0.20, every: 130, when: (f) => f.lanternOn },
+  { beat: 'peripheral_peek', at: 0.60, cost: 0.20, every: 96, when: (f) => f.moving },
+  { beat: 'vacuum', at: 0.68, cost: 0.26, every: 380, when: () => true },
+  { beat: 'order', at: 0.72, cost: 0.62, every: 360, when: (f) => !f.sprinting },
+  { beat: 'behind', at: 0.80, cost: 0.78, every: 420, when: (f) => f.moving },
 ];
 
 type Order = 'ghost_lantern' | 'ghost_stop' | 'ghost_behind' | 'ghost_slow';
@@ -188,12 +190,18 @@ export class HorrorDirector {
     if (this.lampTimer > 0) {
       this.lampTimer -= dt;
       if (this.lampTimer <= 0) {
-        this.fx.setLantern(true);
-        this.audio.playOneShot('sfx_switch', { volume: 0.32, rate: 1.3 });
+        // Never forcibly holster the player's revolver if they drew it during the blackout!
+        if (!f.pistolDrawn) {
+          this.fx.setLantern(true);
+          this.audio.playOneShot('sfx_switch', { volume: 0.32, rate: 1.3 });
+        }
         if (this.figureMode === 'behind') {
           const d = Math.hypot(this.figure.group.position.x - this.camPos.x, this.figure.group.position.z - this.camPos.z);
-          if (d < 4.5 && this.inView(this.figure.group.position, 0.35)) this.reveal();
-          else this.clearFigure();
+          if (d < 4.5 && this.inView(this.figure.group.position, 0.35) && (!f.hasLOS || f.hasLOS(this.camPos, this.figure.group.position))) {
+            this.reveal();
+          } else {
+            this.clearFigure();
+          }
         }
       }
     }
@@ -310,6 +318,7 @@ export class HorrorDirector {
           const y = f.ground(p.x, p.z);
           if (y === null) continue;
           p.y = y;
+          if (f.hasLOS && !f.hasLOS(this.camPos, p)) continue;
           this.figure.group.position.copy(p);
           this.figure.face(this.camPos, side * 0.36);
           f.scene.add(this.figure.group);
@@ -489,6 +498,7 @@ export class HorrorDirector {
     const y = f.ground(p.x, p.z);
     if (y === null) return false;
     p.y = y;
+    if (f.hasLOS && !f.hasLOS(this.camPos, p)) return false;
     this.figure.group.position.copy(p);
     this.figure.face(this.camPos, 0.28);
     f.scene.add(this.figure.group);
@@ -508,6 +518,7 @@ export class HorrorDirector {
     const y = f.ground(p.x, p.z);
     if (y === null) return false;
     p.y = y;
+    if (f.hasLOS && !f.hasLOS(this.camPos, p)) return false;
     this.figure.group.position.copy(p);
     this.figure.face(this.camPos, 0.35);
     f.scene.add(this.figure.group);
@@ -516,16 +527,17 @@ export class HorrorDirector {
     return true;
   }
 
-  private updateFigure(dt: number, elapsed: number, _f: DirectorFrame): void {
+  private updateFigure(dt: number, elapsed: number, f: DirectorFrame): void {
     if (this.figureMode === 'none') return;
     this.figure.update(elapsed);
     this.figureAge += dt;
     const g = this.figure.group;
     const d = Math.hypot(g.position.x - this.camPos.x, g.position.z - this.camPos.z);
+    const clearLOS = !f.hasLOS || f.hasLOS(this.camPos, g.position);
 
     if (this.figureMode === 'far') {
       this.figure.face(this.camPos, 0.2);
-      if (this.inView(g.position, 0.78)) this.figureSeen += dt;
+      if (this.inView(g.position, 0.78) && clearLOS) this.figureSeen += dt;
       const noticed = this.figureSeen > 0.35;
       if ((noticed && this.figureSeen > 1.35) || d < 10 || this.figureAge > 20) {
         if (noticed) {
@@ -537,9 +549,9 @@ export class HorrorDirector {
       }
     } else if (this.figureMode === 'peek') {
       this.figure.face(this.camPos, 0.35);
-      // The instant your crosshair swings near it, it snaps away silently — pure paranoia!
-      if (this.inView(g.position, 0.90) || d < 2.6 || this.figureAge > 6.5) {
-        if (this.inView(g.position, 0.90)) {
+      // The instant your crosshair swings near it with clear LOS, it snaps away silently — pure paranoia!
+      if ((this.inView(g.position, 0.90) && clearLOS) || d < 2.6 || this.figureAge > 6.5) {
+        if (this.inView(g.position, 0.90) && clearLOS) {
           this.fx.glitch(0.22);
           this.audio.playOneShot('sfx_static_burst', { volume: 0.24, lowpassHz: 1800, maxDuration: 0.14 });
         }
@@ -547,7 +559,7 @@ export class HorrorDirector {
       }
     } else if (this.figureMode === 'behind') {
       this.figure.face(this.camPos, 0.3);
-      if (this.inView(g.position, 0.56) && this.lampTimer <= 0) {
+      if (this.inView(g.position, 0.56) && clearLOS && this.lampTimer <= 0) {
         this.reveal();
       } else if (d > 14 || this.figureAge > 14) {
         this.clearFigure();

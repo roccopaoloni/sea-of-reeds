@@ -196,12 +196,12 @@ export class VioletTestWorld {
   private cb: VioletTestCallbacks;
   private loaded = false;
 
-  // Atmosphere & Lighting (Oppressive bruised-twilight smog — never pastel daylight!)
-  private streetFogColor = new THREE.Color(0x191422);
-  private lobbyFogColor = new THREE.Color(0x110e18);
-  private floor114FogColor = new THREE.Color(0x1b1526);
-  private clinicFogColor = new THREE.Color(0x171b1a);
-  private chamberFogColor = new THREE.Color(0x0c0f0c);
+  // Atmosphere & Lighting (Readable bruised-violet twilight smog — chiaroscuro without pitch-black downtown!)
+  private streetFogColor = new THREE.Color(0x2b223b);
+  private lobbyFogColor = new THREE.Color(0x14101d);
+  private floor114FogColor = new THREE.Color(0x2b223a);
+  private clinicFogColor = new THREE.Color(0x191f1d);
+  private chamberFogColor = new THREE.Color(0x0f130f);
   private fog: THREE.FogExp2;
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
@@ -275,6 +275,7 @@ export class VioletTestWorld {
   private f114SkylineWatchers: Array<{ group: THREE.Group; head: THREE.Object3D }> = [];
   private f114LightningTimer = 0;
   private f114NorthLookTimer = 0;
+  private f114Btn74DelayTimer = -1;
   private panicPhase: 'idle' | 'pending' | 'surrounded' | 'rescuing' | 'parted' | 'done' = 'idle';
   private panicTimer = 0;
 
@@ -287,7 +288,7 @@ export class VioletTestWorld {
   private southUncleanBellowTimer = 0;
   private southUncleanLungeTimer = 0;
   private gelDroplets: GelDroplet[] = [];
-  private gelSharedGeo = new THREE.SphereGeometry(0.28, 7, 7);
+  private gelSharedGeo = new THREE.CylinderGeometry(0.024, 0.044, 0.46, 5);
   private gelSpawnAccum = 0;
   private brownSprayParticles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
 
@@ -370,14 +371,14 @@ export class VioletTestWorld {
     this.cb = cb;
     this.tex = createBluePS1Textures();
 
-    this.fog = new THREE.FogExp2(0x191422, 0.020);
+    this.fog = new THREE.FogExp2(0x2b223b, 0.0145);
     this.scene.fog = this.fog;
     this.scene.background = this.streetFogColor.clone();
 
-    // Oppressive overcast twilight-bruise fill so sparse sodium lamps & the player's narrow 1960s lantern genuinely matter!
-    this.hemi = new THREE.HemisphereLight(0x645880, 0x221b30, 0.68);
+    // Readable overcast twilight-bruise fill so X.E.A. Plaza, cars & tower facades read cleanly in fog!
+    this.hemi = new THREE.HemisphereLight(0x887ba8, 0x2e2540, 1.15);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight(0x8c7eb0, 0.78);
+    this.sun = new THREE.DirectionalLight(0xb2a4d4, 1.35);
     this.sun.position.set(-28, 52, 34);
     this.scene.add(this.sun);
 
@@ -635,10 +636,10 @@ export class VioletTestWorld {
         }
         void main() {
           float y = clamp(vDir.y, -0.25, 1.0);
-          // Oppressive twilight-bruise smog: indigo-ash zenith (#0c0914) -> faded dusk-violet horizon (#241c30)
-          vec3 zenith = mix(vec3(0.047, 0.035, 0.078), vec3(0.024, 0.014, 0.044), uThreat);
-          vec3 mid = mix(vec3(0.086, 0.067, 0.129), vec3(0.050, 0.034, 0.082), uThreat);
-          vec3 horizon = mix(vec3(0.141, 0.110, 0.188), vec3(0.095, 0.062, 0.138), uThreat);
+          // Oppressive twilight-bruise smog: indigo-ash zenith -> readable dusk-violet horizon so towers silhouette cleanly!
+          vec3 zenith = mix(vec3(0.068, 0.052, 0.108), vec3(0.038, 0.025, 0.064), uThreat);
+          vec3 mid = mix(vec3(0.128, 0.102, 0.184), vec3(0.082, 0.058, 0.122), uThreat);
+          vec3 horizon = mix(vec3(0.205, 0.165, 0.275), vec3(0.145, 0.102, 0.205), uThreat);
           vec3 col = mix(horizon, mid, smoothstep(0.0, 0.28, y));
           col = mix(col, zenith, smoothstep(0.24, 0.85, y));
 
@@ -646,10 +647,10 @@ export class VioletTestWorld {
           float c1 = noise(cloudUv * 2.1);
           float c2 = noise(cloudUv * 4.7 + vec2(c1 * 1.4, -c1));
           float strata = smoothstep(0.38, 0.80, c1 * 0.62 + c2 * 0.38) * smoothstep(0.02, 0.25, y);
-          col = mix(col, vec3(0.18, 0.14, 0.24) * (1.0 - uThreat * 0.32), strata * 0.28);
+          col = mix(col, vec3(0.25, 0.20, 0.33) * (1.0 - uThreat * 0.28), strata * 0.30);
 
           float haze = smoothstep(0.18, -0.04, y);
-          col = mix(col, vec3(0.098, 0.078, 0.133), haze);
+          col = mix(col, vec3(0.169, 0.133, 0.231), haze);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -854,7 +855,7 @@ export class VioletTestWorld {
         for (const [i, sw] of this.f114SkylineWatchers.entries()) {
           sw.group.clear();
           const rig = instantiateWatcherHorror(protos[i === 1 ? 'woman' : 'man'], wMat);
-          rig.group.scale.setScalar(1.32); // Slightly tall silhouette so clearly legible across the 18m abyss!
+          // Parent sw.group already has scale 1.32 — do not double-scale to 1.74x!
           sw.group.add(rig.group);
           sw.head = rig.head;
         }
@@ -868,32 +869,28 @@ export class VioletTestWorld {
    */
   private buildF114SkylineWatchers(): void {
     const mat = this.createWatcherMaterial();
-    // Weathered concrete maintenance ledges protruding from the neighbouring facades so the
-    // watchers stand on real structure instead of floating in mid-air outside the south windows.
-    const ledgeMat = new THREE.MeshStandardMaterial({ color: 0x5d5a60, roughness: 0.95, metalness: 0.05 });
-    const ledgeTrimMat = new THREE.MeshStandardMaterial({ color: 0x3a383e, roughness: 0.9, metalness: 0.15 });
-    const addLedge = (cx: number, cz: number, width: number, depth: number, bracketsAtX: number[]) => {
+    // Weathered concrete maintenance ledges protruding from the neighbouring facades (fog-enabled so they never
+    // poke through distant skyline fog from Vesper Heights!)
+    const ledgeMat = new THREE.MeshStandardMaterial({ color: 0x3b3646, roughness: 0.95, metalness: 0.05 });
+    const ledgeTrimMat = new THREE.MeshStandardMaterial({ color: 0x25212d, roughness: 0.9, metalness: 0.12 });
+    const addLedge = (cx: number, cz: number, width: number, depth: number, bracketsAtZ: number[]) => {
       const topY = VIOLET_F114_Y - 1.6;
-      const ledge = new THREE.Mesh(new THREE.BoxGeometry(width, 0.42, depth), ledgeMat);
-      ledge.position.set(cx, topY - 0.21, cz);
+      const ledge = new THREE.Mesh(new THREE.BoxGeometry(width, 0.48, depth), ledgeMat);
+      ledge.position.set(cx, topY - 0.24, cz);
       this.streetRoot.add(ledge);
-      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, depth + 0.06), ledgeTrimMat);
-      lip.position.set(cx + Math.sign(cx) * -1 * (width * 0.5 - 0.07), topY - 0.14, cz);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.62, depth + 0.08), ledgeTrimMat);
+      lip.position.set(cx + Math.sign(cx) * -1 * (width * 0.5 - 0.08), topY - 0.16, cz);
       this.streetRoot.add(lip);
-      for (const bz of bracketsAtX) {
-        const bracket = new THREE.Mesh(new THREE.BoxGeometry(width * 0.8, 0.55, 0.26), ledgeTrimMat);
-        bracket.position.set(cx + Math.sign(cx) * 0.06, topY - 0.62, bz);
+      for (const bz of bracketsAtZ) {
+        const bracket = new THREE.Mesh(new THREE.BoxGeometry(width * 0.85, 0.6, 0.28), ledgeTrimMat);
+        bracket.position.set(cx + Math.sign(cx) * 0.06, topY - 0.66, bz);
         this.streetRoot.add(bracket);
-        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.35, 0.18), ledgeTrimMat);
-        strut.position.set(cx + Math.sign(cx) * (width * 0.30), topY - 1.15, bz);
-        strut.rotation.z = Math.sign(cx) * 0.55;
-        this.streetRoot.add(strut);
       }
     };
-    // West building face at X=-17: one continuous maintenance balcony carrying two watchers.
-    addLedge(-16.15, 13.35, 1.7, 6.6, [11.5, 15.2]);
-    // East building face at X=+16.5: single protruding ledge under the lone watcher.
-    addLedge(15.65, -5.8, 1.7, 3.1, [-7.0, -4.6]);
+    // West building face at X=-17: continuous maintenance balcony carrying two watchers.
+    addLedge(-16.15, 13.35, 1.8, 6.8, [11.5, 15.2]);
+    // East building face at X=+16.5: protruding ledge under the lone watcher.
+    addLedge(15.65, -5.8, 1.8, 3.2, [-7.0, -4.6]);
 
     const topY = VIOLET_F114_Y - 1.6;
     const spots: Array<[number, number, number, number]> = [
@@ -1003,6 +1000,14 @@ export class VioletTestWorld {
   }
 
   private buildAtmosphericLightsAndCones(): void {
+    // 0. Downtown X.E.A. Plaza streetlights so the 4 streamlined cars & X.E.A. facade are clearly legible in twilight fog!
+    const plazaCarLamp = new THREE.PointLight(0xdcc29e, 3.4, 24, 1.35);
+    plazaCarLamp.position.set(0.0, 7.2, 6.0);
+    this.streetRoot.add(plazaCarLamp);
+    const plazaTowerLamp = new THREE.PointLight(0xc8bce8, 3.2, 24, 1.35);
+    plazaTowerLamp.position.set(0.0, 6.2, -16.5);
+    this.streetRoot.add(plazaTowerLamp);
+
     // Subtle clean-car interior dome fill + cold rim behind the peering passenger-window Watcher
     const carCabinLight = new THREE.PointLight(0x9a90bd, 1.25, 3.6, 1.6);
     carCabinLight.position.set(4.15, 1.28, -4.65);
@@ -1193,7 +1198,14 @@ export class VioletTestWorld {
               color: new THREE.Color(0x6e3b1b),
               roughness: 0.36,
               metalness: 0.04,
+              polygonOffset: true,
+              polygonOffsetFactor: -3,
+              polygonOffsetUnits: -6,
             });
+            if (n.includes('BrownSeep')) {
+              o.position.y += 0.014;
+              o.renderOrder = 2;
+            }
           }
         });
       };
@@ -1216,16 +1228,35 @@ export class VioletTestWorld {
           o.visible = false;
           return;
         }
-        if (o instanceof THREE.Mesh && (n.startsWith('V_Skyline_') || n.startsWith('V_Xea'))) {
+        if (o instanceof THREE.Mesh) {
           const mats = Array.isArray(o.material) ? o.material : [o.material];
-          for (const mat of mats) {
-            if (mat instanceof THREE.MeshStandardMaterial && !mat.userData.__violetDarkened) {
-              mat.userData.__violetDarkened = true;
-              mat.color.multiplyScalar(0.68);
-              if (mat.emissiveIntensity > 0.15) {
-                mat.emissive.multiplyScalar(0.32);
-                mat.emissiveIntensity *= 0.35;
+          if (n.startsWith('V_Skyline_')) {
+            for (const mat of mats) {
+              if (mat instanceof THREE.MeshStandardMaterial && !mat.userData.__violetDarkened) {
+                mat.userData.__violetDarkened = true;
+                mat.color.multiplyScalar(0.86);
+                if (mat.emissiveIntensity > 0.15) {
+                  mat.emissive.multiplyScalar(0.42);
+                  mat.emissiveIntensity *= 0.45;
+                }
               }
+            }
+          } else if (n.startsWith('V_Car')) {
+            // Clamp metallic car paints so they don't render pitch-black with zero IBL environment map!
+            const isClean = n.startsWith('V_CarClean');
+            for (const mat of mats) {
+              if (mat instanceof THREE.MeshStandardMaterial) {
+                mat.metalness = Math.min(mat.metalness, isClean ? 0.30 : 0.18);
+                mat.roughness = Math.max(mat.roughness, isClean ? 0.42 : 0.68);
+              }
+            }
+          } else if (/Paint|Lane|Stripe|Mark|Crosswalk/i.test(n)) {
+            o.position.y += 0.012;
+            o.renderOrder = 2;
+            for (const mat of mats) {
+              mat.polygonOffset = true;
+              mat.polygonOffsetFactor = -4;
+              mat.polygonOffsetUnits = -8;
             }
           }
         }
@@ -1379,8 +1410,10 @@ export class VioletTestWorld {
 
       this.southUncleanMistMat = this.createUncleanMistMaterial();
       this.southUncleanMistMat.uniforms.uMistScale.value = 0.0055;
-      this.southUncleanMistMat.uniforms.uGroundY.value = -4.0;
+      this.southUncleanMistMat.uniforms.uGroundY.value = 14.35;
       this.southUncleanMistMat.uniforms.uCloseKill.value = 0.92;
+      // Front-light the South Giant facing X.E.A. (-Z) so it reads as sculpted horror instead of a backlit black slab!
+      (this.southUncleanMistMat.uniforms.uKey.value as THREE.Vector3).set(-0.35, 0.72, -0.58);
 
       const brownGelMat = new THREE.MeshStandardMaterial({
         map: this.tex.meltedBrown,
@@ -1419,9 +1452,9 @@ export class VioletTestWorld {
       );
       this.northUnclean.root.visible = false;
 
-      // South Climax Raised Expressway Torso (perched on the Z = +36 overpass facing X.E.A., then drops onto street!)
+      // South Climax Raised Expressway Torso (perched cleanly atop the Z = +36 overpass deck facing X.E.A.!)
       this.southUnclean = makeUncleanRig(
-        new THREE.Vector3(0, 14.5, 36.0),
+        new THREE.Vector3(0, 15.3, 36.0),
         0, // facing -Z straight down the avenue toward X.E.A.!
         1.22,
         this.southUncleanMistMat
@@ -1747,8 +1780,8 @@ export class VioletTestWorld {
       0.0,
       VIOLET_F114_Y + 1.6,
       -22.8,
-      3.0,
-      [4.2, 2.2, 0.5],
+      3.8,
+      [6.2, 2.4, 0.8],
       () => this.emitOrRun('view_f114_south', () => this.applyAction('view_f114_south')),
       () => this.currentFloor === 114 && !this.f114SouthViewed
     );
@@ -1758,8 +1791,8 @@ export class VioletTestWorld {
       0.0,
       VIOLET_F114_Y + 1.6,
       -43.0,
-      3.0,
-      [4.2, 2.2, 0.5],
+      3.8,
+      [6.2, 2.4, 0.8],
       () => this.emitOrRun('view_f114_north', () => this.applyAction('view_f114_north')),
       () => this.currentFloor === 114 && !this.f114NorthViewed
     );
@@ -2084,7 +2117,8 @@ export class VioletTestWorld {
         if (this.f114Btn74Glow) this.f114Btn74Glow.visible = true;
         if (localCb) {
           this.cb.onViewF114North();
-          this.cb.onF114Button74Lit();
+          // Delay the Floor 74 elevator ding/callout by 2.6s so it doesn't stomp on violet_f114_north!
+          this.f114Btn74DelayTimer = 2.6;
         }
         break;
       }
@@ -2159,11 +2193,11 @@ export class VioletTestWorld {
         if (this.panicPhase !== 'idle' && this.panicPhase !== 'pending') return;
         this.panicPhase = 'surrounded';
         this.panicTimer = 0;
-        // Materialize already parted into side ranks instead of bunched in the aisle.
+        // Materialize in a tight surrounding circle (currentPart = 0), then physically part when Escort-1 enters!
         this.chamberWatchersGroup.visible = true;
         for (const w of this.chamberWatchers) {
-          w.currentPart = 1;
-          w.group.position.copy(w.basePos).addScaledVector(w.partOffset, 1);
+          w.currentPart = 0;
+          w.group.position.copy(w.basePos);
           const dx = 0 - w.group.position.x;
           const dz = -58.2 - w.group.position.z;
           w.group.rotation.y = Math.atan2(dx, dz);
@@ -2504,17 +2538,17 @@ export class VioletTestWorld {
   }
 
   private spawnConcreteDebris(origin: THREE.Vector3, count: number): void {
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x4b4654, roughness: 0.94 });
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b3644, roughness: 0.94 });
     for (let i = 0; i < count; i++) {
-      const sz = 0.28 + Math.random() * 0.48;
+      const sz = 0.09 + Math.random() * 0.14;
       const chunk = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMat);
-      chunk.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 8.0, Math.random() * 2.5, (Math.random() - 0.5) * 3.0));
+      chunk.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 6.5, Math.random() * 1.6, (Math.random() - 0.5) * 2.5));
       this.scene.add(chunk);
       this.climaxDebris.push({
         mesh: chunk,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 6.5, -1.5 + Math.random() * 3.5, -4.5 - Math.random() * 6.5),
-        rot: new THREE.Vector3((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6),
-        life: 2.2,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 5.0, -4.5 - Math.random() * 4.0, -3.0 - Math.random() * 4.5),
+        rot: new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8),
+        life: 1.4,
       });
     }
   }
@@ -2590,11 +2624,11 @@ export class VioletTestWorld {
 
     if (this.southUnclean) {
       this.southUnclean.root.visible = true;
-      // Perched dramatically right atop the raised South Expressway (Z = +36) facing straight down the avenue!
-      this.southUnclean.root.position.set(0, 14.5, 36.0);
+      // Perched cleanly atop the raised South Expressway (Z = +36, Y = 15.3) facing straight down the avenue!
+      this.southUnclean.root.position.set(0, 15.3, 36.0);
       this.southUnclean.root.rotation.set(0, 0, 0);
+      this.syncSouthUncleanGroundY(14.35);
       if (this.southUncleanMistMat) {
-        this.southUncleanMistMat.uniforms.uGroundY.value = -4.0;
         this.southUncleanMistMat.uniforms.uCloseKill.value = 0.94;
         this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
       }
@@ -2702,6 +2736,20 @@ export class VioletTestWorld {
     this.southUncleanBellowTimer = 0.8;
   }
 
+  private syncSouthUncleanGroundY(groundY: number): void {
+    if (this.southUncleanMistMat) {
+      this.southUncleanMistMat.uniforms.uGroundY.value = groundY;
+    }
+    if (!this.southUnclean) return;
+    this.southUnclean.root.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      const mat = o.material as THREE.ShaderMaterial | undefined;
+      if (mat && mat.isShaderMaterial && mat.uniforms?.uGroundY) {
+        mat.uniforms.uGroundY.value = groundY;
+      }
+    });
+  }
+
   /**
    * Position the South expressway Unclean descending over Escort-4 for the canon recovered-camera epilogue!
    */
@@ -2720,25 +2768,29 @@ export class VioletTestWorld {
     if (elapsed < KNOCK_END) {
       const g = this.southUnclean;
       if (g) {
-        // Colossal Unclean still towering on the raised expressway overpass, swiping down the avenue.
+        // Colossal Unclean towering atop the raised expressway facing SOUTH (+Z, rotY = PI) toward Escort-4's camera!
         g.root.visible = true;
-        const t = THREE.MathUtils.clamp(elapsed / FIGHT_END, 0, 1);
         const swipe = THREE.MathUtils.clamp((elapsed - 2.4) / 1.1, 0, 1);
         g.root.position.set(
-          THREE.MathUtils.lerp(0, -1.6, swipe),
-          THREE.MathUtils.lerp(14.6, 11.8, swipe),
-          THREE.MathUtils.lerp(36.0, 42.5, swipe)
+          THREE.MathUtils.lerp(0, -1.4, swipe),
+          THREE.MathUtils.lerp(15.4, 15.0, swipe),
+          THREE.MathUtils.lerp(36.0, 38.5, swipe)
         );
-        g.root.rotation.set(0.0, 0.0, THREE.MathUtils.lerp(0, -0.22, swipe));
-        if (g.head) g.head.rotation.x = THREE.MathUtils.lerp(0.1, 0.55, t);
+        g.root.rotation.set(0.0, Math.PI, THREE.MathUtils.lerp(0, -0.14, swipe));
+        animateGiantExpresswayClimax(g, this.southUncleanMistMat, {
+          elapsed,
+          bellowNorm: THREE.MathUtils.clamp(1.0 - elapsed / 2.2, 0, 1),
+          reach: 0.35 + swipe * 0.65,
+          staggerT: 0,
+        });
+        this.syncSouthUncleanGroundY(14.35);
         if (this.southUncleanMistMat) {
-          this.southUncleanMistMat.uniforms.uGroundY.value = g.root.position.y - 4.5;
           this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
           this.southUncleanMistMat.uniforms.uAlert.value = 1.0;
-          this.southUncleanMistMat.uniforms.uCloseKill.value = 0.9;
+          this.southUncleanMistMat.uniforms.uCloseKill.value = 0.92;
         }
       }
-      // Escort-1..3 firing from cover behind Escort-4's fleeing bodycam.
+      // Escort-1..3 firing from cover between Escort-4's bodycam and the overpass.
       const cover: Array<[number, number]> = [
         [-2.2, 50.5],
         [2.6, 48.0],
@@ -2760,27 +2812,10 @@ export class VioletTestWorld {
       if (this.southUncleanMistMat) this.southUncleanMistMat.uniforms.uVisibility.value = 0.0;
 
       if (elapsed >= CARD_END) {
-        // 65 seconds later: align surviving escorts & rift beacon cleanly to the epilogue camera's look target (Z=138.2)!
-        const epilogueRiftPos = new THREE.Vector3(0.0, 1.38, 138.2);
-        this.repositionRiftVisuals(epilogueRiftPos);
-        const riftZ = epilogueRiftPos.z;
-        const spots: Array<[number, number]> = [
-          [-1.7, riftZ - 2.4],
-          [-0.1, riftZ - 1.9],
-          [1.4, riftZ - 2.5],
-        ];
-        for (let i = 0; i < 3; i++) {
-          const e = this.escorts[i];
-          if (!e) continue;
-          e.root.visible = true;
-          e.root.position.set(spots[i][0], 0, spots[i][1]);
-          e.root.rotation.set(0, Math.PI + (i - 1) * 0.22, 0); // backs to the rift, facing the camera
-          e.fate = 'alive';
-          this.setEscortClip(e, 'Idle');
-          if (e.mixer) e.mixer.update(1 / 60);
-        }
+        // 65 seconds later: keep the emergency rift at Z = 78.0 (zero 73m teleport!), empty silent street!
+        this.repositionRiftVisuals(this.extractionRiftPos);
         if (this.entryRiftBeacon) this.entryRiftBeacon.visible = true;
-        if (this.entryRiftGlow) this.entryRiftGlow.intensity = 6.0;
+        if (this.entryRiftGlow) this.entryRiftGlow.intensity = 5.4;
       }
     }
   }
@@ -2939,11 +2974,19 @@ export class VioletTestWorld {
     isSpectating = false
   ): void {
     // Zone-based GLB visibility: prevents exterior X.E.A. tower shell from intersecting interior Floor 74
-    // while keeping the full real downtown skyline & expressways live outside Street, Lobby & Floor 114 windows!
+    // AND hides Lobby PointLights when out on the street (z > -16) so they never steal lightBudget slots!
     this.streetRoot.visible = zone !== 'floor74';
-    this.lobbyRoot.visible = zone === 'street' || zone === 'lobby';
+    this.lobbyRoot.visible = zone === 'lobby' || (zone === 'street' && playerPos.z <= -16.0);
     this.floor114Root.visible = zone === 'floor114';
     this.floor74Root.visible = zone === 'floor74';
+
+    if (this.f114Btn74DelayTimer > 0) {
+      this.f114Btn74DelayTimer -= dt;
+      if (this.f114Btn74DelayTimer <= 0) {
+        this.f114Btn74DelayTimer = -1;
+        this.cb.onF114Button74Lit();
+      }
+    }
 
     // North Expressway giant belongs strictly to Floor 114's north vista — never visible on Floor 74
     // (where it used to clip through the containment chamber) or hidden elsewhere.
@@ -2970,9 +3013,9 @@ export class VioletTestWorld {
       this.southUncleanMistMat.uniforms.uBright.value = 1.65;
       this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
       this.southUncleanMistMat.uniforms.uCloseKill.value = this.climaxActive ? 0.94 : 0.4;
-      // Keep uGroundY safely BELOW the Giant's feet so it NEVER half-disappears when dropping off the overpass or being shot!
-      const gy = this.southUnclean ? this.southUnclean.root.position.y - 4.5 : -4.0;
-      this.southUncleanMistMat.uniforms.uGroundY.value = gy;
+      // Keep uGroundY pinned to the overpass deck (14.35) while perched so viscera NEVER hang underneath into mid-air!
+      const gy = this.climaxStage <= 1 ? 14.35 : -0.3;
+      this.syncSouthUncleanGroundY(gy);
       this.southUncleanMistMat.uniforms.uStagger.value = THREE.MathUtils.clamp(this.southUncleanStagger / 2.2, 0, 1);
     }
     if (this.northUnclean) {
@@ -2985,10 +3028,12 @@ export class VioletTestWorld {
     }
 
     // Flicker elevator emergency lighting during Floor 13 stop!
-    const f74Light = this.elevCabLights[74];
-    if (f74Light && this.elevCabModes[74] === 'emergency') {
-      const emFlick = Math.sin(elapsed * 26.0) * Math.sin(elapsed * 9.7) > 0.68 ? 0.28 : 1.0;
-      f74Light.intensity = 2.0 * emFlick;
+    for (const fl of [1, 74] as const) {
+      const cabL = this.elevCabLights[fl];
+      if (cabL && this.elevCabModes[fl] === 'emergency') {
+        const emFlick = Math.sin(elapsed * 26.0) * Math.sin(elapsed * 9.7) > 0.68 ? 0.28 : 1.0;
+        cabL.intensity = 2.0 * emFlick;
+      }
     }
     // Keep camera-anchored sky dome centered on camera
     this.skyDome.position.copy(playerPos);
@@ -3020,14 +3065,14 @@ export class VioletTestWorld {
               : this.clinicFogColor;
     const targetDensity =
       zone === 'street'
-        ? 0.020
+        ? 0.0145
         : zone === 'lobby'
-          ? 0.021
+          ? 0.019
           : zone === 'floor114'
-            ? 0.0145
+            ? 0.0085
             : inChamber
-              ? 0.026
-              : 0.017;
+              ? 0.022
+              : 0.015;
 
     this.fog.color.lerp(targetFog, Math.min(1, dt * 3.5));
     this.fog.density = THREE.MathUtils.lerp(this.fog.density, targetDensity, Math.min(1, dt * 3.5));
@@ -3035,15 +3080,15 @@ export class VioletTestWorld {
 
     const targetHemi =
       zone === 'street'
-        ? 0.68
+        ? 1.15
         : zone === 'floor114'
-          ? 0.44
+          ? 0.68
           : zone === 'lobby'
-            ? 0.42
+            ? 0.48
             : inChamber
-              ? 0.30
-              : 0.48;
-    const targetSun = zone === 'street' ? 0.78 : zone === 'floor114' ? 0.56 : 0.0;
+              ? 0.34
+              : 0.52;
+    const targetSun = zone === 'street' ? 1.35 : zone === 'floor114' ? 0.85 : 0.0;
     this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, targetHemi, dt * 3.5);
     this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, targetSun, dt * 3.5);
 
@@ -3224,13 +3269,10 @@ export class VioletTestWorld {
     }
 
     if (this.chamberWatchersGroup.visible && this.panicPhase !== 'idle' && this.panicPhase !== 'pending') {
-      // Watchers materialize already parted into side ranks. Each one narrows in on whoever strays
-      // close to it, and parts back out when the player steps away.
+      // Surrounded -> physically part ranks when Escort-1 enters ('rescuing'/'parted'/'done')!
       const watchersPts = watcherGroup ? watcherGroup.map((p) => p.pos) : [playerPos];
       for (let wi = 0; wi < this.chamberWatchers.length; wi++) {
         const w = this.chamberWatchers[wi];
-        // Measure against each watcher's actual current (parted) spot so stepping toward a side
-        // watcher makes it close ranks on you, while backing away lets the rank part again.
         const wx = w.basePos.x + w.partOffset.x * w.currentPart;
         const wz = w.basePos.z + w.partOffset.z * w.currentPart;
         let nearest = 99;
@@ -3238,8 +3280,8 @@ export class VioletTestWorld {
           const d = Math.hypot(pp.x - wx, pp.z - wz);
           if (d < nearest) nearest = d;
         }
-        const partGoal = nearest < 3.1 ? 0 : 1;
-        w.currentPart = THREE.MathUtils.lerp(w.currentPart, partGoal, dt * (nearest < 3.1 ? 2.6 : 1.5));
+        const partGoal = this.panicPhase === 'surrounded' ? 0 : nearest < 2.2 ? 0.25 : 1;
+        w.currentPart = THREE.MathUtils.lerp(w.currentPart, partGoal, dt * (this.panicPhase === 'surrounded' ? 3.2 : 1.9));
         w.group.position.copy(w.basePos).addScaledVector(w.partOffset, w.currentPart);
         const dx = playerPos.x - w.group.position.x;
         const dz = playerPos.z - w.group.position.z;
@@ -3408,14 +3450,14 @@ export class VioletTestWorld {
     this.climaxHitInvuln = Math.max(0, this.climaxHitInvuln - dt);
     this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, 0.98, dt * 2.2);
 
-    // Storm-dark oppressive fog & lighting shift during the final assault
-    this.fog.color.r = THREE.MathUtils.lerp(this.fog.color.r, 0x12 / 255, 1 - Math.exp(-1.4 * dt));
-    this.fog.color.g = THREE.MathUtils.lerp(this.fog.color.g, 0x0c / 255, 1 - Math.exp(-1.4 * dt));
-    this.fog.color.b = THREE.MathUtils.lerp(this.fog.color.b, 0x1a / 255, 1 - Math.exp(-1.4 * dt));
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, 0.022, 1 - Math.exp(-1.2 * dt));
+    // Storm-dark yet legible oppressive fog & lighting shift during the final assault
+    this.fog.color.r = THREE.MathUtils.lerp(this.fog.color.r, 0x22 / 255, 1 - Math.exp(-1.4 * dt));
+    this.fog.color.g = THREE.MathUtils.lerp(this.fog.color.g, 0x18 / 255, 1 - Math.exp(-1.4 * dt));
+    this.fog.color.b = THREE.MathUtils.lerp(this.fog.color.b, 0x30 / 255, 1 - Math.exp(-1.4 * dt));
+    this.fog.density = THREE.MathUtils.lerp(this.fog.density, 0.016, 1 - Math.exp(-1.2 * dt));
     (this.scene.background as THREE.Color).copy(this.fog.color);
-    this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, 0.34, dt * 1.6);
-    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, 0.42, dt * 1.6);
+    this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, 0.72, dt * 1.6);
+    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, 0.85, dt * 1.6);
 
     if (this.southUncleanStagger > 0) {
       this.southUncleanStagger = Math.max(0, this.southUncleanStagger - dt);
@@ -3428,7 +3470,7 @@ export class VioletTestWorld {
       this.southUncleanMistMat.uniforms.uStagger.value = staggerNorm;
       this.southUncleanMistMat.uniforms.uCloseKill.value = 0.94;
       this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
-      this.southUncleanMistMat.uniforms.uGroundY.value = giant.root.position.y - 4.5;
+      this.syncSouthUncleanGroundY(this.climaxStage <= 1 ? 14.35 : -0.3);
     }
 
     const riftPos = this.extractionRiftPos;
@@ -3436,8 +3478,8 @@ export class VioletTestWorld {
     // --- STAGE 0: Bellowing atop the Z=+36 Raised Expressway Overpass ---
     if (this.southUncleanBellowTimer > 0) {
       this.southUncleanBellowTimer = Math.max(0, this.southUncleanBellowTimer - dt);
-      giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, 14.2, dt * 1.6);
-      giant.root.position.z = THREE.MathUtils.lerp(giant.root.position.z, 33.5, dt * 1.4);
+      giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, 15.4, dt * 1.6);
+      giant.root.position.z = THREE.MathUtils.lerp(giant.root.position.z, 34.5, dt * 1.4);
       animateGiantExpresswayClimax(giant, this.southUncleanMistMat, {
         elapsed,
         bellowNorm,
@@ -3496,8 +3538,8 @@ export class VioletTestWorld {
       // Drive the Colossal Unclean Giant's dramatic descent & terrifying street pursuit!
       if (this.climaxStage <= 1) {
         this.southUncleanReach = Math.min(1, this.southUncleanReach + dt * 0.65);
-        giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, 12.2, dt * 1.8);
-        giant.root.position.z = THREE.MathUtils.lerp(giant.root.position.z, 31.5, dt * 1.6);
+        giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, 15.2, dt * 1.8);
+        giant.root.position.z = THREE.MathUtils.lerp(giant.root.position.z, 33.0, dt * 1.6);
         animateGiantExpresswayClimax(giant, this.southUncleanMistMat, {
           elapsed,
           bellowNorm: 0,
@@ -3516,8 +3558,8 @@ export class VioletTestWorld {
             : Math.min(riftPos.z - 8.5, Math.max(24.0, playerPos.z - 9.5));
         const desiredX =
           this.climaxStage === 2
-            ? -7.4
-            : THREE.MathUtils.clamp(playerPos.x * 0.45, -3.5, 3.5);
+            ? -3.2
+            : THREE.MathUtils.clamp(playerPos.x * 0.45, -3.2, 3.2);
         const speedFactor = this.southUncleanStagger > 0 ? 0.45 : 2.15;
 
         giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, targetY, dt * 2.6);
@@ -3576,10 +3618,10 @@ export class VioletTestWorld {
           elasticStretch: 0.68 + slamWindup * 0.28,
           seed: 9.3,
         });
-        // Raise the Giant's colossal right arm high overhead blocking the twilight sky during slam wind-up!
+        // Raise the Giant's colossal right arm high overhead blocking the twilight sky during slam wind-up! (+X = UP)
         if (slamWindup > 0.02 && giant.armRU) {
-          giant.armRU.rotation.x -= slamWindup * 1.15;
-          if (giant.armRF) giant.armRF.rotation.x -= slamWindup * 0.45;
+          giant.armRU.rotation.x += slamWindup * 0.92;
+          if (giant.armRF) giant.armRF.rotation.x += slamWindup * 0.35;
         }
 
         if (this.climaxSlamTimer <= 0) {
@@ -3617,21 +3659,21 @@ export class VioletTestWorld {
         }
       }
 
-      // Dripping brown gel raining off the Giant overhead
+      // Fast-streaking wet ichor rain dripping off the Giant overhead (thin vertical streaks, NEVER floating spheres!)
       this.gelSpawnAccum += dt;
-      if (this.gelSpawnAccum > 0.16 && this.gelDroplets.length < 28) {
+      if (this.gelSpawnAccum > 0.22 && this.gelDroplets.length < 16) {
         this.gelSpawnAccum = 0;
         const drop = new THREE.Mesh(
           this.gelSharedGeo,
-          new THREE.MeshBasicMaterial({ color: 0x3b1f0b, transparent: true, opacity: 0.92 })
+          new THREE.MeshBasicMaterial({ color: 0x241208, transparent: true, opacity: 0.62 })
         );
         drop.position.set(
-          giant.root.position.x + (Math.random() - 0.5) * 10.0,
-          giant.root.position.y + 8.5 + Math.random() * 5.0,
-          giant.root.position.z + (Math.random() - 0.5) * 8.0
+          giant.root.position.x + (Math.random() - 0.5) * 9.0,
+          giant.root.position.y + 5.5 + Math.random() * 4.5,
+          giant.root.position.z + (Math.random() - 0.5) * 6.0
         );
         this.scene.add(drop);
-        this.gelDroplets.push({ mesh: drop, velY: -3.8, life: 1.5, maxLife: 1.5 });
+        this.gelDroplets.push({ mesh: drop, velY: -14.5, life: 0.85, maxLife: 0.85 });
       }
 
       // Generous auto-escape the instant the player reaches the emergency Violet Mirror Rift at Z = 78.0!
@@ -3837,8 +3879,9 @@ export class VioletTestWorld {
         }
 
         if (e.fate === 'pinned') {
-          // Escort-4 knocked flat onto the asphalt (NOT sinking into floor!) firing desperate upward tracer bursts!
+          // Escort-4 knocked flat onto the asphalt (YXZ Euler so yaw aligns cleanly with pitch!) firing desperate upward bursts!
           this.setEscortClip(e, 'Idle');
+          e.root.rotation.order = 'YXZ';
           e.root.position.y = THREE.MathUtils.lerp(e.root.position.y, 0.22, dt * 6);
           e.root.rotation.x = THREE.MathUtils.lerp(e.root.rotation.x, -Math.PI * 0.42, dt * 6);
           e.root.rotation.y = Math.atan2(giantTarget.x - e.root.position.x, giantTarget.z - e.root.position.z);
@@ -3876,11 +3919,15 @@ export class VioletTestWorld {
           e.targetPos.copy(holdSpots[i % holdSpots.length]);
         }
 
-        // When planted at cover spot (or periodically while falling back), turn toward Giant & fire bright tracer bursts!
+        // Only fire when planted & actually facing the Giant (never fire rifle tracers backwards out of their spines!)
         const distToSpot = Math.hypot(e.targetPos.x - e.root.position.x, e.targetPos.z - e.root.position.z);
+        const toGx = giantTarget.x - e.root.position.x;
+        const toGz = giantTarget.z - e.root.position.z;
+        const toGLen = Math.hypot(toGx, toGz) || 1;
+        const faceDot = (Math.sin(e.root.rotation.y) * toGx + Math.cos(e.root.rotation.y) * toGz) / toGLen;
         e.shotAccum += dt;
-        const fireRate = distToSpot < 2.2 ? 0.22 : 0.48;
-        if (e.shotAccum > fireRate) {
+        const fireRate = distToSpot < 2.2 ? 0.24 : 0.55;
+        if (e.shotAccum > fireRate && faceDot > 0.35 && !retreating) {
           e.shotAccum = 0;
           e.muzzleLight.intensity = 30;
           const muzzlePos = e.root.position.clone().add(new THREE.Vector3(0, 1.38, 0));
@@ -3953,7 +4000,7 @@ export class VioletTestWorld {
       const dist = delta.length();
       const moveSpeed = this.climaxActive
         ? e.isLeftBehindUnit
-          ? 2.4
+          ? 5.0
           : 6.4
         : boardingCab
           ? 3.8

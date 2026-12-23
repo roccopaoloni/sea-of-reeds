@@ -125,9 +125,10 @@ export class EndingWorld extends LevelWorld {
       this.people.push(g);
       s.add(g.group);
     }
-    // Control. You have never seen them before.
+    // Control behind the smoked observation glass: keep PAC_MaskHood darkened to deep shadow silhouette (never hide 'Mask' which deletes the whole head!)
     const control = new Figure('./models/player.glb', {
-      hide: ['Pack', 'Bedroll', 'Rope', 'Lantern', 'HeldDisc', 'Canteen', 'Mask', 'Filter', 'Hose', 'Headlamp', 'Harn', 'Shoulder', 'Frame', 'Whip', 'EyeGasket', 'LampStrap', 'Cam'],
+      hide: ['Pack', 'Bedroll', 'Rope', 'Lantern', 'HeldDisc', 'Canteen', 'MaskSnout', 'Eye', 'Voice', 'WatchCap', 'CapCuff', 'Filter', 'Hose', 'Headlamp', 'Harn', 'Shoulder', 'Frame', 'Whip', 'EyeGasket', 'LampStrap', 'Cam'],
+      tint: { MaskHood: 0x0e0f0e },
       glow: 0,
     });
     control.group.position.set(0.2, 0, -4.7);
@@ -182,10 +183,10 @@ export class EndingWorld extends LevelWorld {
     );
     this.scene.add(sky);
 
-    // Distant faceless Unclean silhouette crawling slowly across the misty dusk horizon — clearly visible!
-    this.horizonGiant = new Crawler(this.fog.color, 0, 1.0, this.fog.density);
-    this.horizonGiant.group.position.set(-18, 0, -34);
-    this.horizonGiant.group.rotation.y = Math.PI * 0.42;
+    // Distant faceless Unclean silhouette crawling slowly far across the misty dusk horizon (menacing scale, not broadside cutout!)
+    this.horizonGiant = new Crawler(this.fog.color, -1.5, 0.72, this.fog.density * 0.9);
+    this.horizonGiant.group.position.set(-48, -1.5, -74);
+    this.horizonGiant.group.rotation.y = Math.PI * 0.36;
     this.horizonGiant.mode = 'crawl';
     this.scene.add(this.horizonGiant.group);
     ps1ifyStatic(this.scene);
@@ -234,7 +235,7 @@ export class EndingWorld extends LevelWorld {
     this.label = 'NO SIGNAL';
     this.space = 'chamber';
     this.fog.color.setHex(0x070303);
-    this.fog.density = 0.12;
+    this.fog.density = 0.075;
     this.eyeHeight = 0.95;
     const wall = surface(swatch(64, 64, 44, speckle('#4a4340', ['#3a3431', '#59524e'], 0.9)));
     const s = this.scene;
@@ -253,13 +254,13 @@ export class EndingWorld extends LevelWorld {
       slab(frameMat, -2.24, 1.38, -2.55, 0.1, 2.76, 0.14, 1),
       slab(frameMat, 2.24, 1.38, -2.55, 0.1, 2.76, 0.14, 1)
     );
-    // What is left of the glass: razor-sharp jagged scalene silvered-glass shards (no uniform Dorito triangles!)
+    // What is left of the glass: razor-sharp jagged scalene silvered-glass shards (readable silvered reflections without 0.88 black metalness!)
     const shardMat = new THREE.MeshStandardMaterial({
-      color: 0x8ea4ac,
-      emissive: 0x142026,
-      emissiveIntensity: 0.28,
-      roughness: 0.12,
-      metalness: 0.88,
+      color: 0x98aeb8,
+      emissive: 0x1e2c34,
+      emissiveIntensity: 0.34,
+      roughness: 0.24,
+      metalness: 0.32,
       side: THREE.DoubleSide,
     });
     const makeJaggedShardGeo = (seed: number, len: number, width: number): THREE.BufferGeometry => {
@@ -312,13 +313,62 @@ export class EndingWorld extends LevelWorld {
     }
     this.lamp.position.set(0.6, 0.35, -1.1);
     this.lamp.intensity = 9;
-    this.dial = new THREE.PointLight(0xffb050, 2.2, 3, 1.5);
-    this.dial.position.set(-0.75, 0.3, -1.3);
+    // Cold moonlight-blue rim grazing the shattered mirror frame & jagged glass teeth
+    const frameRim = new THREE.PointLight(0x88b4cc, 2.2, 6.5, 1.6);
+    frameRim.position.set(-0.2, 2.25, -2.05);
+    s.add(frameRim);
+    this.dial = new THREE.PointLight(0xd99242, 1.8, 3.2, 1.6);
+    this.dial.position.set(-0.75, 0.32, -1.32);
     s.add(this.dial);
-    const radio = slab(surface(swatch(16, 16, 45, speckle('#3a3f32', ['#2c3026', '#4a5040'], 0.8))), -0.75, 0.13, -1.5, 0.34, 0.26, 0.14, 0.4);
-    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.06), new THREE.MeshBasicMaterial({ color: 0xffc060 }));
-    face.position.set(-0.75, 0.19, -1.425);
-    s.add(radio, face);
+    // Detailed low-poly 1974 Foundation field transceiver (replaces crude yellow box!)
+    const radioGrp = new THREE.Group();
+    radioGrp.position.set(-0.75, 0, -1.5);
+    radioGrp.rotation.y = 0.28;
+    const caseMat = surface(swatch(32, 32, 45, speckle('#32372c', ['#242820', '#414739'], 0.9)), { roughness: 0.82, metalness: 0.18 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x181a17, roughness: 0.72, metalness: 0.32 });
+    const grilleMat = surface(swatch(16, 16, 47, (c, w, h) => {
+      c.fillStyle = '#1c2019';
+      c.fillRect(0, 0, w, h);
+      c.fillStyle = '#0d0f0c';
+      for (let y = 2; y < h; y += 3) c.fillRect(1, y, w - 2, 1);
+    }), { roughness: 0.85 });
+    const dialTex = swatch(64, 24, 48, (c, w, h) => {
+      c.fillStyle = '#241808';
+      c.fillRect(0, 0, w, h);
+      c.fillStyle = '#d4903e';
+      c.fillRect(3, 4, w - 6, h - 8);
+      c.fillStyle = '#2e1a08';
+      for (let x = 7; x < w - 7; x += 5) c.fillRect(x, 6, 1, h - 12);
+      c.fillStyle = '#b82818';
+      c.fillRect(36, 4, 2, h - 8);
+    });
+    const dialMat = new THREE.MeshBasicMaterial({ map: dialTex });
+    radioGrp.add(
+      slab(caseMat, 0, 0.14, 0, 0.38, 0.28, 0.18, 0.4),
+      slab(trimMat, 0, 0.285, 0, 0.40, 0.025, 0.20, 0.4),
+      slab(trimMat, 0, 0.015, 0, 0.40, 0.03, 0.20, 0.4),
+      slab(grilleMat, -0.075, 0.11, 0.092, 0.17, 0.14, 0.01, 0.3)
+    );
+    const dialFace = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.055), dialMat);
+    dialFace.position.set(0.05, 0.215, 0.092);
+    radioGrp.add(dialFace);
+    for (const ky of [0.135, 0.075]) {
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.024, 8), trimMat);
+      knob.rotation.x = Math.PI / 2;
+      knob.position.set(0.11, ky, 0.098);
+      radioGrp.add(knob);
+    }
+    const handleL = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.06, 0.022), trimMat);
+    handleL.position.set(-0.14, 0.31, 0);
+    const handleR = handleL.clone();
+    handleR.position.x = 0.14;
+    const handleTop = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.022, 0.024), trimMat);
+    handleTop.position.set(0, 0.335, 0);
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.008, 0.62, 6), trimMat);
+    antenna.position.set(-0.15, 0.58, -0.05);
+    antenna.rotation.z = 0.08;
+    radioGrp.add(handleL, handleR, handleTop, antenna);
+    s.add(radioGrp);
     ps1ifyStatic(s);
     this.crowd = new WatcherCrowd({ farFadeStart: 20, farFadeEnd: 40 });
     for (let i = 0; i < 37; i++) {
@@ -383,6 +433,8 @@ export class EndingWorld extends LevelWorld {
     this.guardRecoil[1] = Math.max(0, this.guardRecoil[1] - dt * 6.5);
     this.people.slice(0, 2).forEach((g, idx) => {
       g.reach = aim * 0.72 + this.guardRecoil[idx] * 0.28;
+      // Subtle shoulder/chest kickback on each shot so guards feel physically anchored to the muzzle flash
+      g.group.rotation.x = -this.guardRecoil[idx] * 0.07;
       const want = Math.atan2(p.pos.x - g.group.position.x, p.pos.z - g.group.position.z);
       g.group.rotation.y = THREE.MathUtils.lerp(g.group.rotation.y, want, dt * 3);
       // Once you stand back up leaking Tears ichor, the guards step backwards in terror using Walk(-0.85)!
@@ -467,8 +519,8 @@ export class EndingWorld extends LevelWorld {
     this.lostRift?.update(elapsed);
     this.crowd?.update(new THREE.Vector3(0, 1.4, -60), elapsed);
     if (this.horizonGiant) {
-      this.horizonGiant.group.position.x += dt * 1.15;
-      this.horizonGiant.phase += dt * 1.3;
+      this.horizonGiant.group.position.x += dt * 0.72;
+      this.horizonGiant.phase += dt * 0.85;
       this.horizonGiant.update(elapsed);
     }
     this.dread = 0.18;

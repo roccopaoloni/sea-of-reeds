@@ -438,34 +438,34 @@ export function animateGiantCrawl(
     side: -1 | 1,
     ft: number
   ): void => {
-    // Upper arm: lifts high on reach, plunges on slam, wrenches back on drag; rears high when rear > 0!
+    // Upper arm: stays LOW along the ground/reeds during crawl (never pointing vertically into the sky!)
     const uPitch =
-      (-0.18 + s.lift * 0.56 - s.pullLoad * 0.24 - lunge * 0.12) * (1 - rear) +
-      rear * (0.72 + s.lift * 0.38) +
-      recoil * 0.52;
-    const uYaw = -side * (s.reach * 0.28 + rear * 0.26 + recoil * 0.32);
-    const uRoll = side * (s.lift * 0.18 + rear * 0.22);
+      (-0.34 + s.lift * 0.28 - s.pullLoad * 0.14 - lunge * 0.10) * (1 - rear) +
+      rear * (0.28 + s.lift * 0.22) +
+      recoil * 0.18;
+    const uYaw = -side * (s.reach * 0.24 + rear * 0.20 + recoil * 0.22);
+    const uRoll = side * (s.lift * 0.14 + rear * 0.16);
     setBoneDelta(rig, u, uPitch, uYaw, uRoll);
     if (u) {
-      const stretchU = 1.0 + Math.max(0, s.extend) * elasticStretch * 0.55 + lunge * 0.28;
-      u.scale.set(1, 1, stretchU);
+      // Keep parent upper-arm scale uniform (1,1,1) to eliminate non-uniform affine shear on child forearm!
+      u.scale.set(1, 1, 1);
     }
 
-    // Forearm: hyper-extends reaching, locks on slam, bends pulling!
+    // Forearm: stays bent downward dragging over the earth, capped elongation (no 35m sideways twig!)
     const fPitch =
-      (-0.28 + s.extend * 0.42 - s.pullLoad * 0.36) * (1 - rear) +
-      rear * (-0.52 + s.lift * 0.32) -
-      recoil * 0.38;
-    setBoneDelta(rig, f, fPitch, side * s.pullLoad * 0.16, -side * s.lift * 0.14);
+      (-0.46 + s.extend * 0.22 - s.pullLoad * 0.20) * (1 - rear) +
+      rear * (-0.42 + s.lift * 0.20) -
+      recoil * 0.22;
+    setBoneDelta(rig, f, fPitch, side * s.pullLoad * 0.14, -side * s.lift * 0.10);
     if (f) {
-      const stretchF = 0.94 + Math.max(0, s.extend) * elasticStretch + lunge * 0.35;
+      const stretchF = 0.96 + Math.min(0.14, Math.max(0, s.extend) * elasticStretch * 0.35 + lunge * 0.10);
       f.scale.set(1, 1, stretchF);
     }
 
     // Wrist/Palm: cocks back before slam, flattens on impact, twists predatorily when rearing
-    const hPitch = (s.fingerOpen > 0 ? 0.32 * s.fingerOpen : -0.18) * (1 - rear) + rear * (-0.38 + s.lift * 0.28);
-    const hRoll = side * (-0.18 + s.lift * 0.25 + vib * 0.12);
-    setBoneDelta(rig, h, hPitch, -side * s.reach * 0.12, hRoll);
+    const hPitch = THREE.MathUtils.clamp((s.fingerOpen > 0 ? 0.16 * s.fingerOpen : -0.18) * (1 - rear) + rear * (-0.28 + s.lift * 0.18), -0.28, 0.14);
+    const hRoll = side * (-0.16 + s.lift * 0.20 + vib * 0.10);
+    setBoneDelta(rig, h, hPitch, -side * s.reach * 0.10, hRoll);
 
     // 7 Spider Fingers: splay WIDE reaching, DIG/CURL violently into dirt on slam & drag!
     const finAngle = (s.fingerOpen * 0.62) * (1 - rear * 0.4) + rear * (0.45 - s.pullLoad * 0.85) + ft * 0.32 - recoil * 0.75;
@@ -514,18 +514,19 @@ export function animateGiantExpresswayClimax(
 
   const r = reach * (1 - THREE.MathUtils.clamp(staggerT * 0.68, 0, 0.68));
 
-  // Torso: arches dramatically BACK during the sky bellow, then pitches precariously OVER the bridge ledge!
+  // Torso: restrained back-arch during sky bellow (max +0.08 so viscera never plunges through overpass!), then hunches over ledge
+  const torsoPitch = bellowNorm * 0.08 - (1 - bellowNorm) * (0.18 + r * 0.24) + recoil * 0.22 + sp.breath * 0.035;
   setBoneDelta(
     rig,
     rig.torso,
-    bellowNorm * 0.36 - (1 - bellowNorm) * (0.14 + r * 0.26) + recoil * 0.34 + sp.breath * 0.04,
+    torsoPitch,
     (1 - bellowNorm) * r * 0.16 + vib * 0.06,
-    bellowNorm * Math.sin(elapsed * 16.0) * 0.08 + recoil * Math.sin(elapsed * 22.0) * 0.16
+    bellowNorm * Math.sin(elapsed * 14.0) * 0.05 + recoil * Math.sin(elapsed * 22.0) * 0.14
   );
 
-  // Neck & Head: throw straight up to the violet sky screaming silently, then SNAP down onto the squad!
-  const neckX = bellowNorm * 0.44 - (1 - bellowNorm) * (0.16 + r * 0.24) + recoil * 0.48;
-  const headX = bellowNorm * 0.52 - (1 - bellowNorm) * (0.18 + r * 0.20) + recoil * 0.55;
+  // Neck & Head: ONLY the crane-like neck & eyeless head throw skyward screaming silently, then SNAP down onto the squad!
+  const neckX = bellowNorm * 0.52 - (1 - bellowNorm) * (0.16 + r * 0.24) + recoil * 0.42;
+  const headX = bellowNorm * 0.58 - (1 - bellowNorm) * (0.18 + r * 0.20) + recoil * 0.48;
   setBoneDelta(rig, rig.neck, neckX, vib * 0.09, sp.neckSnapRoll * 0.45 + vib2 * 0.08);
   setBoneDelta(
     rig,
@@ -535,40 +536,41 @@ export function animateGiantExpresswayClimax(
     sp.neckSnapRoll * 0.62 + (staggerT > 0 ? Math.sin(elapsed * 24) * 0.36 * staggerT : 0) + vib * 0.14
   );
 
-  // Right arm: throws WIDE outward shaking during bellow, then hyper-extends elastically DOWN onto the street clawing!
-  const rArmPitch = bellowNorm * 0.28 + (1 - bellowNorm) * (-0.26 - r * 0.56) + recoil * 0.42;
-  const rForePitch = bellowNorm * -0.25 + (1 - bellowNorm) * (-0.16 - r * 0.34);
+  // Right arm: drapes heavily & asymmetrically DOWN over the bridge edge during bellow, then extends elastically onto the street!
+  const rArmPitch = bellowNorm * -0.36 + (1 - bellowNorm) * (-0.30 - r * 0.48) + recoil * 0.32;
+  const rForePitch = bellowNorm * -0.32 + (1 - bellowNorm) * (-0.18 - r * 0.32);
   setBoneDelta(
     rig,
     rig.armRU,
     rArmPitch,
-    bellowNorm * -0.92 + (1 - bellowNorm) * (0.12 * Math.sin(elapsed * 2.1)),
-    bellowNorm * -0.35 + Math.sin(elapsed * 3.4) * 0.08 * r
+    bellowNorm * -0.18 + (1 - bellowNorm) * (0.12 * Math.sin(elapsed * 2.1)),
+    bellowNorm * -0.12 + Math.sin(elapsed * 3.4) * 0.07 * r
   );
-  setBoneDelta(rig, rig.armRF, rForePitch, bellowNorm * -0.22, Math.cos(elapsed * 2.8) * 0.14 * r);
-  if (rig.armRU) rig.armRU.scale.set(1, 1, 1.0 + r * 0.35);
-  if (rig.armRF) rig.armRF.scale.set(1, 1, 1.0 + r * 1.28);
+  setBoneDelta(rig, rig.armRF, rForePitch, bellowNorm * -0.10, Math.cos(elapsed * 2.8) * 0.12 * r);
+  if (rig.armRU) rig.armRU.scale.set(1, 1, 1.0);
+  if (rig.armRF) rig.armRF.scale.set(1, 1, 1.0 + r * 0.72);
 
   // Right spider hand & fingers: frantic predatory grasping & clawing right toward the fleeing player!
   const grasp = Math.sin(elapsed * 4.8) * 0.45 + sp.fingerTwitchR * 0.45;
-  setBoneDelta(rig, rig.armRH, -0.22 + grasp * 0.35, 0, Math.sin(elapsed * 2.6) * 0.32 * r);
-  setBoneDelta(rig, rig.armRFingers, bellowNorm * -0.75 + (1 - bellowNorm) * (0.28 + grasp * 0.65) - recoil * 0.7, 0, vib * 0.12);
-  setBoneDelta(rig, rig.armRThumb, bellowNorm * -0.5 + (1 - bellowNorm) * (0.22 + grasp * 0.45), 0.25 * grasp, 0);
+  setBoneDelta(rig, rig.armRH, -0.22 + grasp * 0.35, 0, Math.sin(elapsed * 2.6) * 0.28 * r);
+  setBoneDelta(rig, rig.armRFingers, bellowNorm * -0.65 + (1 - bellowNorm) * (0.28 + grasp * 0.65) - recoil * 0.7, 0, vib * 0.12);
+  setBoneDelta(rig, rig.armRThumb, bellowNorm * -0.45 + (1 - bellowNorm) * (0.22 + grasp * 0.45), 0.25 * grasp, 0);
 
-  // Left arm: throws WIDE outward during bellow, then braces & grips the highway parapet!
+  // Left arm: planted/clamped firmly DOWN gripping the highway parapet throughout (zero YMCA arms!)
   setBoneDelta(
     rig,
     rig.armLU,
-    bellowNorm * 0.32 + (1 - bellowNorm) * (-0.42 - Math.sin(elapsed * 1.7) * 0.10) + recoil * 0.35,
-    bellowNorm * 0.92 + (1 - bellowNorm) * 0.22,
-    bellowNorm * 0.35
+    bellowNorm * -0.52 + (1 - bellowNorm) * (-0.46 - Math.sin(elapsed * 1.7) * 0.08) + recoil * 0.25,
+    bellowNorm * 0.24 + (1 - bellowNorm) * 0.20,
+    bellowNorm * 0.12
   );
-  setBoneDelta(rig, rig.armLF, -0.35 - Math.sin(elapsed * 1.7) * 0.10, 0, 0);
+  setBoneDelta(rig, rig.armLF, -0.45 - Math.sin(elapsed * 1.7) * 0.08, 0, 0);
   setBoneDelta(rig, rig.armLH, -0.25, 0, -0.15);
   setBoneDelta(rig, rig.armLFingers, -0.68 + sp.fingerTwitchL * 0.35, 0, 0);
   setBoneDelta(rig, rig.armLThumb, -0.45, 0, 0);
 
-  setBoneDelta(rig, rig.viscera, 0.15 - bellowNorm * 0.3, Math.sin(elapsed * 1.3) * 0.18, 0);
+  // Counter-pitch viscera upward so entrails stay flat atop the overpass road deck instead of poking beneath it!
+  setBoneDelta(rig, rig.viscera, 0.38 - torsoPitch, Math.sin(elapsed * 1.3) * 0.14, 0);
 }
 
 // =============================================================================

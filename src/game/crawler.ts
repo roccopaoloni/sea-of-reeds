@@ -59,7 +59,7 @@ export class Crawler {
         staggerT,
         headYaw: this.headYaw,
         headPitch: this.headPitch,
-        elasticStretch: 0.36,
+        elasticStretch: 0.06,
         seed: this.seed,
       });
       this.lastImpact = res.impact;

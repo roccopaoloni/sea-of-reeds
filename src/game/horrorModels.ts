@@ -550,6 +550,8 @@ export function createHorrorVisceraMaterial(skinMat: THREE.ShaderMaterial): THRE
       }
 
       void main() {
+        // Never poke viscera below the ground/overpass deck plane!
+        if (vWorldPos.y < uGroundY) discard;
         vec3 smoothN = normalize(vN);
         vec3 fCross = cross(dFdx(vWorldPos), dFdy(vWorldPos));
         float fLen = length(fCross);

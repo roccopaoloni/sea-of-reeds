@@ -416,9 +416,9 @@ export function createBluePS1Textures(): BluePS1Textures {
           const bBase = 6 + hv * 16;
 
           const shade = cavity * (0.48 + 0.78 * diff);
-          const r = Math.min(255, Math.max(0, Math.round(rBase * shade + spec * 135)));
-          const g = Math.min(255, Math.max(0, Math.round(gBase * shade + spec * 96)));
-          const b = Math.min(255, Math.max(0, Math.round(bBase * shade + spec * 56)));
+          const r = Math.min(255, Math.max(0, Math.round(rBase * shade + spec * 48)));
+          const g = Math.min(255, Math.max(0, Math.round(gBase * shade + spec * 34)));
+          const b = Math.min(255, Math.max(0, Math.round(bBase * shade + spec * 18)));
 
           const idx = (y * w + x) * 4;
           data[idx] = r;

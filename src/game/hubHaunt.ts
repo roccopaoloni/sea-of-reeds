@@ -44,9 +44,9 @@ export class HubHaunt {
   constructor(private voices: HubVoices, interactables: Interactable[], private colliders: BoxCollider[]) {
     this.behind.group.visible = false;
     this.group.add(this.behind.group, this.line.group);
-    // Faces to the wall, the way children are made to stand
+    // Faces to the wall, the way children are made to stand (clear of left furniture collider!)
     const spots: Array<[number, number, number]> = [
-      [2.2, 2.15, 0.7], [1.5, 2.3, 0], [0.75, 2.32, 0], [-0.1, 2.3, 0], [-0.9, 2.32, 0], [-1.7, 2.28, 0], [-2.3, 2.1, -0.7],
+      [2.2, 2.15, 0.7], [1.5, 2.3, 0], [0.75, 2.32, 0], [-0.1, 2.3, 0], [-0.9, 2.32, 0], [-1.55, 2.3, 0], [-2.05, 2.28, -0.5],
     ];
     for (const [x, z, yaw] of spots) this.line.add(x, 0, z, yaw, 0.97, 0);
     this.line.turnRate = 0;
@@ -95,20 +95,27 @@ export class HubHaunt {
       this.reeds = null;
     }
     if (stage < 1) return;
-    const reach = [0, 0.16, 0.3, 0.5, 0.85][Math.min(4, stage)];
+    const reach = [0, 0.16, 0.28, 0.44, 0.68][Math.min(4, stage)];
+    const keep = Math.max(0.28, 1 - stage * 0.16);
+    // Keep Hub reeds muted & dimly lit so they creep out of baseboards in chiaroscuro instead of glowing bright yellow-tan!
+    const darkMul = 0.24 * keep + 0.05;
     this.reeds = new ReedField({
-      count: [0, 16, 38, 80, 170][Math.min(4, stage)],
+      count: [0, 14, 30, 58, 92][Math.min(4, stage)],
       minX: -2.6, maxX: 2.6, minZ: -2.45, maxZ: 2.35,
       heightAt: () => 0,
-      stalkHeight: 1.1 + stage * 0.2,
+      stalkHeight: 0.52 + stage * 0.14,
       density: (x, z) => {
-        // Around the walls, thickest by the glass, never where you have to walk or read
-        const wall = Math.min(2.6 - Math.abs(x), 2.35 - z, (z + 2.45) * 0.8);
-        if (Math.hypot(x + 1.46, z + 2.3) < 0.75 || (x < -1.5 && Math.abs(z + 0.58) < 1)) return 0;
-        const glass = z < -1.5 && Math.abs(x) < 1.3 ? 0.35 : 0;
-        return wall < reach * 0.8 + glass * 0.5 ? 0.6 + 0.4 * Math.abs(Math.sin(x * 5 + z * 3)) : 0;
+        // Hug baseboards, corners, and mirror frame sides — never swallow pedestal, mirror center, spawn, or Stage 4 Watchers!
+        if (Math.hypot(x + 1.46, z + 2.3) < 0.75 || (x < -1.5 && Math.abs(z + 0.58) < 1.0)) return 0;
+        if (Math.hypot(x + 0.22, z + 1.39) < 0.88) return 0;
+        if (Math.abs(x + 0.22) < 0.82 && z < -0.95) return 0;
+        if (Math.hypot(x, z - 1.55) < 0.95) return 0;
+        if (stage >= 4 && z > 1.82) return 0;
+        const wall = Math.min(2.6 - Math.abs(x), 2.35 - z, (z + 2.45) * 0.85);
+        const glassFlank = z < -1.4 && Math.abs(x + 0.22) >= 0.82 && Math.abs(x + 0.22) < 1.55 ? 0.35 : 0;
+        return wall < reach * 0.78 + glassFlank * 0.45 ? 0.55 + 0.38 * Math.abs(Math.sin(x * 5 + z * 3)) : 0;
       },
-      tint: new THREE.Color(0.42, 0.4, 0.3),
+      tint: new THREE.Color(0.42 * darkMul, 0.40 * darkMul, 0.28 * darkMul),
       fogColor: new THREE.Color(0x050606),
       fogDensity: 0.045,
     });
@@ -233,7 +240,8 @@ export class HubHaunt {
     } else if (this.behindState === 'there') {
       b.face(this.eye, 0.3);
       b.update(elapsed);
-      const seen = this.facing(b.group.position) > 0.75;
+      // Test facing toward eye/head height (y = 1.48), NOT boots (y = 0) — looking into its face reliably triggers the scare!
+      const seen = this.facing(new THREE.Vector3(b.group.position.x, 1.48, b.group.position.z)) > 0.72;
       if (seen && this.behindAge < 90) {
         this.behindAge = 90;
         this.voices.sting(0.9);

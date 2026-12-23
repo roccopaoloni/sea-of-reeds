@@ -19,7 +19,7 @@ export class Figure {
   private clips = new Map<string, THREE.AnimationAction>();
   private playing = '';
 
-  constructor(path: './models/player.glb' | './models/violet_escort.glb', opts: { hide?: string[]; glow?: number } = {}) {
+  constructor(path: './models/player.glb' | './models/violet_escort.glb', opts: { hide?: string[]; glow?: number; tint?: Record<string, number> } = {}) {
     void loadGLBWithAnimations(path, true).then(({ scene, animations }) => {
       scene.traverse((o) => {
         if (o.name === 'Head') {
@@ -36,11 +36,19 @@ export class Figure {
         if (!m.isMesh) return;
         m.frustumCulled = false;
         if (opts.hide?.some((h) => m.name.includes(h))) m.visible = false;
+        const tintKey = opts.tint ? Object.keys(opts.tint).find((k) => m.name.includes(k)) : undefined;
         const lift = (src: THREE.Material): THREE.Material => {
           const c = src.clone();
-          if (c instanceof THREE.MeshStandardMaterial && c.emissiveIntensity < 0.05) {
-            c.emissive.setHex(0x181414);
-            c.emissiveIntensity = opts.glow ?? 0.6;
+          if (c instanceof THREE.MeshStandardMaterial) {
+            if (tintKey && opts.tint) {
+              c.color.setHex(opts.tint[tintKey]);
+              c.roughness = 0.94;
+              c.metalness = 0.0;
+            }
+            if (c.emissiveIntensity < 0.05) {
+              c.emissive.setHex(0x181414);
+              c.emissiveIntensity = opts.glow ?? 0.6;
+            }
           }
           return c;
         };

@@ -311,8 +311,8 @@ export class TheAuditor {
     }
 
     this.lamp.intensity = reeling
-      ? 1.65 * (Math.sin(elapsed * 44) > 0 ? 1 : 0.25)
-      : (res.alerted ? 1.1 : 0.72) + Math.sin(elapsed * 19) * (res.alerted ? 0.18 : 0.09);
+      ? 2.2 * (Math.sin(elapsed * 44) > 0 ? 1 : 0.25)
+      : (res.alerted ? 1.85 : 1.35) + Math.sin(elapsed * 19) * (res.alerted ? 0.22 : 0.12);
 
     this.scrapeTimer -= dt;
     if (!reeling && this.scrapeTimer <= 0 && dist < 17) {
@@ -341,6 +341,7 @@ export interface MimicUpdateResult {
   dist: number;
   caught: boolean;
   frozen: boolean;
+  stepTick: boolean;
   dread: number;
 }
 
@@ -359,6 +360,7 @@ export class TheMimic {
   private headCock = 0;
   private steerSign = 1;
   private steerTimer = 0;
+  private stepAccum = 0;
 
   constructor() {
     // Same model as the player; the carried disc is the only thing it doesn't have.
@@ -376,6 +378,7 @@ export class TheMimic {
     if (!on) {
       this.headCock = 0;
       this.steerTimer = 0;
+      this.stepAccum = 0;
     }
   }
 
@@ -448,7 +451,7 @@ export class TheMimic {
     valid: (x: number, z: number) => boolean,
     walls?: BoxCollider[]
   ): MimicUpdateResult {
-    const res: MimicUpdateResult = { dist: 999, caught: false, frozen: true, dread: 0 };
+    const res: MimicUpdateResult = { dist: 999, caught: false, frozen: true, stepTick: false, dread: 0 };
     if (!this.active) return res;
     const g = this.group.position;
     const dx = playerPos.x - g.x;
@@ -542,6 +545,11 @@ export class TheMimic {
       this.figure.play('Walk', 1.35);
       this.headCock = THREE.MathUtils.lerp(this.headCock, 0, Math.min(1, dt * 6));
       this.figure.headTurn.set(0.08, Math.PI - 0.18, 0.06);
+      this.stepAccum += dt;
+      if (this.stepAccum >= 0.46) {
+        this.stepAccum = 0;
+        res.stepTick = true;
+      }
     }
     this.figure.update(dt);
 
@@ -919,14 +927,18 @@ export class HimApparition {
   private core: THREE.Object3D | null = null;
   private coreBaseY = 0;
   private rimLight: THREE.PointLight;
+  private frontRim: THREE.PointLight;
 
-  constructor(pos: THREE.Vector3, scale = 1.65) {
+  constructor(pos: THREE.Vector3, scale = 0.72) {
     this.group.position.copy(pos);
     this.group.scale.setScalar(scale);
 
-    this.rimLight = new THREE.PointLight(0xb82418, 0, 46, 1.35);
-    this.rimLight.position.set(-2.5, 9.5, -2.5);
-    this.group.add(this.rimLight);
+    // Dramatic crimson backlight behind upper torso/crowned skull so HIM silhouettes starkly through Act 2 glass!
+    this.rimLight = new THREE.PointLight(0xc82214, 0, 48, 1.25);
+    this.rimLight.position.set(0.0, 11.0, -3.2);
+    this.frontRim = new THREE.PointLight(0x8a1a12, 0, 32, 1.4);
+    this.frontRim.position.set(0.0, 8.2, 4.4);
+    this.group.add(this.rimLight, this.frontRim);
 
     void this.load();
   }
@@ -972,6 +984,7 @@ export class HimApparition {
       a.rotation.z = r1 * 0.13 + Math.sin(i * 1.3) * 0.06;
       a.rotation.x = r2 * 0.10 - pressForward * 0.44;
     }
-    this.rimLight.intensity = 16 * strobePower;
+    this.rimLight.intensity = 24 + 22 * strobePower;
+    this.frontRim.intensity = 6 + 10 * strobePower;
   }
 }

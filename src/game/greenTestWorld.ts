@@ -68,11 +68,13 @@ export interface GreenTestCallbacks {
   onInspectRevolver: () => void;
   onInspectEthernet: () => void;
   onNeedEthernetFirst: () => void;
+  onNeedDocumentsFirst?: () => void;
   onTunnelFigureScare: () => void;
   onAscendBunker: () => void;
   onUncleanStealthStart: () => void;
   onUncleanStealthWarning: () => void;
   onUncleanAggroBellow: () => void;
+  onUncleanShotRecoil?: () => void;
   onUncleanKilledPlayer: () => void;
   onUncleanStealthComplete: () => void;
   /** It has put its face to the shelter door, and later, something says it has gone. */
@@ -185,7 +187,7 @@ export class GreenTestWorld {
 
   // Atmosphere & Lighting (Blue-parity verdant palette + oppressive window gloom!)
   private surfaceFogColor = new THREE.Color(0x1d3424);
-  private windowGloomFogColor = new THREE.Color(0x0b180e);
+  private windowGloomFogColor = new THREE.Color(0x14261a);
   private interiorFogColor = new THREE.Color(0x040805);
   private bunkerFogColor = new THREE.Color(0x09110b);
   private fog: THREE.FogExp2;
@@ -391,32 +393,31 @@ export class GreenTestWorld {
 
   /** Dead standing crop, taller than the player, on both sides of the cable from the mirror to the house. */
   private buildCrop(): void {
-    const ax = 0;
-    const az = 26;
-    const bx = 15;
-    const bz = 2;
-    const len2 = (bx - ax) ** 2 + (bz - az) ** 2;
     this.crop = new ReedField({
       count: 4200,
       minX: -44, maxX: 48, minZ: -40, maxZ: 52,
       heightAt: greenTerrainHeight,
-      tint: new THREE.Color(0.3, 0.36, 0.22),
+      tint: new THREE.Color(0.27, 0.34, 0.21),
       fogColor: this.surfaceFogColor,
       fogDensity: 0.021,
       density: (x, z) => {
-        const t = THREE.MathUtils.clamp(((x - ax) * (bx - ax) + (z - az) * (bz - az)) / len2, 0, 1);
-        const off = Math.hypot(x - (ax + (bx - ax) * t), z - (az + (bz - az) * t));
-        // The way to the house, the yard around it, and a round clearing where the scarecrow stands
+        // Canon: NOTHING grows in the barren plowed tilled field (X in [-25.5..8.5], Z in [-17.5..19.5])!
+        if (x > -25.2 && x < 8.4 && z > -17.2 && z < 19.2) return 0;
+        // Align cleared path to the EXACT quadratic curve of the steel tether cable (pathX = lerp(0, 17.5, t*t))!
+        const t = THREE.MathUtils.clamp((26 - z) / 24, 0, 1);
+        const cableX = THREE.MathUtils.lerp(0, 17.5, t * t);
+        const cableDist = z >= 0 && z <= 29 ? Math.abs(x - cableX) : 99;
+        // Yard around the farmhouse & a round clearing where the scarecrow stands
         const yard = Math.hypot(Math.max(0, 9 - x, x - 32), Math.max(0, -25 - z, z - 2.5));
-        // ...and a trodden line off the path to it, so that it can be seen, and so that somebody must have walked there
-        const k = THREE.MathUtils.clamp(((x + 2.5) * 7 + (z - 2) * 16) / 305, 0, 1);
-        const clearing = Math.min(Math.hypot(x + 2.5, z - 2), Math.hypot(x + 2.5 - 7 * k, z - 2 - 16 * k) + 1.9);
-        const way = THREE.MathUtils.smoothstep(off, 2.3 + Math.sin(t * 9) * 0.7, 5);
-        return way * THREE.MathUtils.smoothstep(yard, 2, 7) * THREE.MathUtils.smoothstep(clearing, 3.4, 5.5);
+        const clearing = Math.hypot(x + 2.5, z - 2);
+        const way = THREE.MathUtils.smoothstep(cableDist, 2.1 + Math.sin(t * 9) * 0.5, 4.4);
+        return way * THREE.MathUtils.smoothstep(yard, 2, 7) * THREE.MathUtils.smoothstep(clearing, 3.2, 5.2);
       },
     });
     this.scene.add(this.crop.mesh);
   }
+
+  private scarecrowMovedToYard = false;
 
   private gatherScarecrow(props: THREE.Object3D): void {
     const parts: THREE.Object3D[] = [];
@@ -425,25 +426,30 @@ export class GreenTestWorld {
     });
     if (parts.length === 0) return;
     const g = new THREE.Group();
-    g.position.set(-2.5, 0, 2);
+    const baseY = greenTerrainHeight(-2.5, 2) - 0.05;
+    g.position.set(-2.5, baseY, 2);
     this.scene.add(g);
     g.updateMatrixWorld(true);
-    parts.forEach((p) => g.attach(p));
+    parts.forEach((p) => {
+      p.position.y += baseY;
+      g.attach(p);
+    });
     this.scarecrow = g;
-    // As built it looks toward the house
+    this.scarecrowMovedToYard = false;
     this.scarecrowFacing = 0;
   }
 
-  private updateScarecrow(playerPos: THREE.Vector3, camera: THREE.Camera): void {
+  private updateScarecrow(playerPos: THREE.Vector3, camera: THREE.Camera, zone: GreenZone): void {
     const g = this.scarecrow;
-    if (!g) return;
-    this._scareTo.set(g.position.x - camera.position.x, 1.6 - camera.position.y, g.position.z - camera.position.z);
+    if (!g || zone !== 'exterior') return;
+    this._scareTo.set(g.position.x - camera.position.x, g.position.y + 1.6 - camera.position.y, g.position.z - camera.position.z);
     const dist = this._scareTo.length();
     camera.getWorldDirection(this._scareDir);
     const seen = dist > 0.01 && this._scareTo.divideScalar(dist).dot(this._scareDir) > 0.55;
     if (!seen) {
-      if (this.hatchClosedAfterBunker) {
-        // Down from the field, and waiting in the yard — keep collider synced to new position!
+      if (this.hatchClosedAfterBunker && !this.scarecrowMovedToYard) {
+        this.scarecrowMovedToYard = true;
+        // Down from the field, and waiting in the yard — update collider once!
         const sy = greenTerrainHeight(13.2, 3.6);
         g.position.set(13.2, sy, 3.6);
         if (this.scarecrowColliderIdx >= 0) {
@@ -527,6 +533,39 @@ export class GreenTestWorld {
       this.ethernetPlateOriginPos.copy(this.ethernetPlateObj.position);
       this.ethernetPlateOriginRot.copy(this.ethernetPlateObj.rotation);
     }
+
+    // 1. Sync loaded meshes to current state flags (prevents async load() race leaving G_DustyWindowGlass opaque!)
+    if (this.bookMesh) this.bookMesh.visible = !this.diaryTaken;
+    if (this.clippingsMesh) this.clippingsMesh.visible = !this.clippingsTaken;
+    if (this.dustyWindowMesh) {
+      this.dustyWindowMesh.visible = !this.windowWiped;
+      // Make dusty window glass single-sided & semi-translucent (not a 97.8% opaque double-sided green wall!)
+      this.dustyWindowMesh.traverse((c) => {
+        const m = c as THREE.Mesh;
+        if (!m.isMesh) return;
+        const fixGlass = (mat: THREE.Material) => {
+          const cl = mat.clone() as THREE.MeshStandardMaterial;
+          cl.side = THREE.FrontSide;
+          cl.transparent = true;
+          cl.opacity = 0.66;
+          cl.depthWrite = false;
+          return cl;
+        };
+        m.material = Array.isArray(m.material) ? m.material.map(fixGlass) : fixGlass(m.material);
+      });
+    }
+    // 2. Remove G_TrashBag_2 which clipped directly through WallBlob's drip curtain & arms, and raise buried Harrow/Wheel!
+    const trashClip = farmhouse.getObjectByName('G_TrashBag_2') ?? props.getObjectByName('G_TrashBag_2');
+    if (trashClip) trashClip.visible = false;
+    const harrowLift = greenTerrainHeight(-10, -9);
+    props.traverse((o) => {
+      if (o.name.startsWith('G_Harrow') || o.name.startsWith('G_BrokenWheel')) {
+        o.position.y += harrowLift;
+      }
+    });
+    // 3. Raise eye-level horizontal mullion on Children's Window so it doesn't cross directly over the 300 Watchers!
+    const kidsMullH = farmhouse.getObjectByName('G_KidsWin_MullionH');
+    if (kidsMullH) kidsMullH.position.y = 5.34;
 
     this.buildSingleCrawlingUnclean(giantProto);
     batchStatic(this.scene, this);
@@ -1036,29 +1075,33 @@ export class GreenTestWorld {
     this.bunkerTetherDrop.visible = false;
     this.scene.add(this.bunkerTetherDrop);
 
-    // Subtle dirty condensation/grime glass perimeter vignette on the Children's Bedroom West window
-    // Remains even after wiping the center with the curtain so looking out into the dark foggy yard feels oppressive!
+    // Subtle corner-only condensation border flush against the Children's window glass (alpha = 0 in center 75% + preserves otherFilm B&W Watchers!)
     const grimeC = document.createElement('canvas');
     grimeC.width = 128;
     grimeC.height = 128;
     const gctx = grimeC.getContext('2d')!;
-    const gr = gctx.createRadialGradient(64, 64, 18, 64, 64, 76);
-    gr.addColorStop(0, 'rgba(6, 14, 8, 0.14)');
-    gr.addColorStop(0.55, 'rgba(8, 18, 10, 0.42)');
-    gr.addColorStop(1, 'rgba(3, 8, 5, 0.86)');
+    const gr = gctx.createRadialGradient(64, 64, 42, 64, 64, 82);
+    gr.addColorStop(0, 'rgba(6, 14, 8, 0.0)');
+    gr.addColorStop(0.68, 'rgba(6, 14, 8, 0.0)');
+    gr.addColorStop(1, 'rgba(3, 8, 5, 0.58)');
     gctx.fillStyle = gr;
     gctx.fillRect(0, 0, 128, 128);
-    // Subtle vertical rain/dust streaks
-    gctx.fillStyle = 'rgba(14, 24, 16, 0.25)';
-    for (let sx = 6; sx < 124; sx += 11) {
-      gctx.fillRect(sx, 0, 2, 128);
-    }
     const grimeTex = new THREE.CanvasTexture(grimeC);
-    this.windowGrimeFrame = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.72, 1.56),
-      new THREE.MeshBasicMaterial({ map: grimeTex, transparent: true, depthWrite: false, side: THREE.DoubleSide })
-    );
-    this.windowGrimeFrame.position.set(14.48, GREEN_HOUSE2_Y + 1.48, -11.5);
+    const grimeMat = new THREE.MeshBasicMaterial({
+      map: grimeTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.SrcAlphaFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      // Never overwrite destination alpha (preserves otherFilm = 0.0 B&W mask on Watchers!)
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
+    });
+    this.windowGrimeFrame = new THREE.Mesh(new THREE.PlaneGeometry(2.14, 1.50), grimeMat);
+    this.windowGrimeFrame.position.set(14.23, GREEN_HOUSE2_Y + 1.48, -11.5);
     this.windowGrimeFrame.rotation.y = Math.PI * 0.5;
     this.windowGrimeFrame.visible = false;
     this.scene.add(this.windowGrimeFrame);
@@ -1074,37 +1117,36 @@ export class GreenTestWorld {
     };
 
     // 1. Cellar: slanted green daylight spill down shelter stairs onto boy's clothes + dim dying cellar bulb!
-    addPt(0x7cd48c, 3.2, 9.5, 18.0, -0.5, -4.6);
+    addPt(0x7cd48c, 2.8, 9.0, 18.0, -0.5, -4.6);
     this.faceLight.position.set(18, -1.5, -3.6);
     this.shelterFace.material.uniforms.uKey.value.set(0.5, -0.1, -0.8);
-    this.shelterFace.material.uniforms.uBright.value = 3.4;
+    this.shelterFace.material.uniforms.uBright.value = 1.9;
     this.shelterFace.group.visible = false;
     this.scene.add(this.faceLight, this.shelterFace.group);
-    this.buildVolumetricCone(0x78c884, 0.075, 1.5, 4.4, new THREE.Vector3(18.0, -1.35, -5.2), new THREE.Euler(0.42, 0, 0));
-    this.cellarFlickerLight = addPt(0x98ad8a, 1.55, 9.5, 20.5, -1.35, -14.5);
+    this.buildVolumetricCone(0x78c884, 0.065, 1.4, 4.2, new THREE.Vector3(18.0, -1.35, -5.2), new THREE.Euler(0.42, 0, 0));
+    this.cellarFlickerLight = addPt(0x98ad8a, 1.45, 9.0, 20.5, -1.35, -14.5);
 
-    // 2. White Concrete Bunker: stark clinical overhead bulb cone + WARM tungsten desk lamp pool (echoing Blue Room 2!)
-    this.bunkerOverheadLight = addPt(0xd2f0d8, 4.6, 12.0, 21.0, -11.9, -16.2);
-    this.buildVolumetricCone(0xb2dec0, 0.075, 2.0, 2.8, new THREE.Vector3(21.0, -13.0, -16.2));
-    this.bunkerDeskLight = addPt(0xffb45c, 4.4, 6.8, 24.15, -13.25, -14.35);
-    addPt(0xb8d4be, 1.4, 8.5, 20.5, -8.5, -14.5); // white shaft bounce
+    // 2. White Concrete Bunker: stark clinical overhead bulb cone + WARM tungsten desk lamp positioned inside actual lamp!
+    this.bunkerOverheadLight = addPt(0xcbe8d2, 2.3, 10.5, 21.0, -11.9, -16.2);
+    this.buildVolumetricCone(0xb2dec0, 0.055, 1.8, 2.6, new THREE.Vector3(21.0, -13.0, -16.2));
+    this.bunkerDeskLight = addPt(0xffb45c, 2.8, 6.2, 24.42, -13.36, -14.76);
+    addPt(0xb8d4be, 1.2, 8.0, 20.5, -8.5, -14.5); // white shaft bounce
 
-    // 3. 1st Floor Kitchen & Living Room: moody dusty 1950s twilight + warm floor lamp pool near recliner!
-    addPt(0x98b89c, 2.7, 11.5, 24.8, 2.5, -11.5);
-    addPt(0xa4bea6, 2.6, 12.0, 17.8, 2.5, -13.0);
-    addPt(0xffcc84, 2.2, 7.2, 16.2, 2.0, -10.8); // warm dusty living-room floor lamp spill
-    addPt(0x7e9e82, 1.5, 8.5, 22.8, 2.6, -17.2);
+    // 3. 1st Floor Kitchen & Living Room: restrained window moonlight pools (lantern carves shadows!)
+    addPt(0x88aa8e, 1.15, 8.5, 24.8, 2.5, -11.5);
+    addPt(0x8fa892, 1.15, 8.5, 17.8, 2.5, -13.0);
+    addPt(0xffcc84, 0.85, 5.2, 15.35, 1.72, -8.55); // subtle dusty floor-lamp shade spill
 
-    // 4. 2nd Floor Hallway, Master Bedroom & Children's Bedroom + Hero Window Sunbeam!
-    addPt(0x88aa8e, 1.9, 9.5, 21.0, 5.6, -12.0);
-    addPt(0xb4b89c, 2.4, 10.0, 25.0, 5.5, -10.6);
-    addPt(0xa2e2ad, 3.8, 12.0, 16.0, 5.35, -11.5);
+    // 4. 2nd Floor Hallway, Master Bedroom & Children's Bedroom (restrained moonlight — zero blown-out green drywall!)
+    addPt(0x7d9e82, 0.95, 7.8, 21.0, 5.6, -12.0);
+    addPt(0x9ba68e, 1.1, 8.0, 25.0, 5.5, -10.6);
+    addPt(0x8ac494, 1.45, 8.2, 16.0, 5.35, -11.5);
     this.windowBeamMat = this.buildVolumetricCone(
       0x86da94,
-      0.06,
-      1.65,
-      4.2,
-      new THREE.Vector3(16.1, 4.6, -11.5),
+      0.04,
+      1.35,
+      3.6,
+      new THREE.Vector3(15.6, 4.6, -11.5),
       new THREE.Euler(0, 0, -0.78)
     );
   }
@@ -1168,13 +1210,15 @@ export class GreenTestWorld {
       metalness: 0.08,
     });
 
-    // ONE colossal dark fog-shrouded Unclean crawling across the South/South-West dead farmland
-    const cfg = { baseX: -48, baseZ: 52, phaseOffset: 0.0, speed: 0.96, scale: 2.45 };
+    // Grounded colossal crawling Unclean (1.28x = ~27m prone across the dead field — torso, head & arms stay cleanly framed!)
+    const cfg = { baseX: -36, baseZ: 34, phaseOffset: 0.0, speed: 0.92, scale: 1.28 };
     const uRig = instantiateUncleanGiant(proto, this.uncleanMistMat, viscMat, this.surfaceFogColor, {
       facePlusZ: false,
     });
     const root = uRig.root;
     root.scale.setScalar(cfg.scale);
+    // Pitch bodyPivot forward into a true prone earth-hugging crawl so arms sweep low over the field (never pointing up!)
+    uRig.bodyPivot.rotation.x = -0.52;
     const startYaw = -Math.PI * 0.44;
     root.rotation.y = startYaw;
     root.position.set(cfg.baseX, greenTerrainHeight(cfg.baseX, cfg.baseZ) - 0.5, cfg.baseZ);
@@ -1345,17 +1389,19 @@ export class GreenTestWorld {
       this.cb.onShelterFace(id);
     };
     cue('arrive', u > 0.24);
-    cue('ghost', u > 0.78 && !this.uncleanHunting);
+    cue('ghost', u > 0.68 && !this.uncleanHunting);
     const flinchMask = 1 - THREE.MathUtils.clamp(this.faceFlinchTimer / 1.2, 0, 1);
     const here =
-      THREE.MathUtils.smoothstep(u, 0.22, 0.36) *
-      (1 - THREE.MathUtils.smoothstep(u, 0.72, 0.84)) *
+      THREE.MathUtils.smoothstep(u, 0.22, 0.34) *
+      (1 - THREE.MathUtils.smoothstep(u, 0.62, 0.72)) *
       flinchMask;
     const nearSteps = playerPos.z > -7.8 && playerPos.x > 15 && playerPos.x < 21;
-    // Safe to watch crouched in darkness from cellar steps (z <= -5.2, lantern OFF, still)!
-    const exposedToDoor = playerPos.z > -5.2 || lanternOn || (nearSteps && (playerSpeed > 0.16 || crouch < 0.28));
-    if (!isSpectating && this.faceFlinchTimer <= 0 && u > 0.78 && u < 1 && playerPos.z > -3.4 && nearSteps && !safe) {
-      this.faceNoise += dt * 1.4;
+    // Safe to watch crouched in darkness from cellar steps (z <= -4.0, lantern OFF, still) + 1.5s start grace (u < 0.06)!
+    const exposedToDoor =
+      u >= 0.06 && (playerPos.z > -4.0 || lanternOn || (nearSteps && (playerSpeed > 0.18 || crouch < 0.28)));
+    // D-064 ghost-voice trap: obeying the tone-less "come up" voice between u=0.68..0.98 springs an immediate ambush lunge!
+    if (!isSpectating && this.faceFlinchTimer <= 0 && u > 0.68 && u < 0.98 && playerPos.z > -3.6 && nearSteps && !safe) {
+      this.faceNoise += dt * 2.4;
     }
     if (!isSpectating && this.faceFlinchTimer <= 0 && here > 0.65 && nearSteps && !safe && exposedToDoor) {
       this.faceNoise += dt;
@@ -1363,7 +1409,7 @@ export class GreenTestWorld {
       this.faceNoise = Math.max(0, this.faceNoise - dt * 0.75);
     }
 
-    if (this.faceNoise > 1.45 && this.faceLunge === 0) this.faceLunge = 0.02;
+    if (this.faceNoise > 1.35 && this.faceLunge === 0) this.faceLunge = 0.02;
     if (this.faceLunge > 0) {
       if ((safe || isSpectating || this.faceFlinchTimer > 0) && this.faceLunge < 0.45) {
         this.faceLunge = Math.max(0, this.faceLunge - dt * 1.4);
@@ -1372,12 +1418,13 @@ export class GreenTestWorld {
       }
     }
     cue('lunge', this.faceLunge > 0);
-    const go = THREE.MathUtils.clamp(this.faceLunge / 0.75, 0, 1);
+    const go = THREE.MathUtils.clamp(this.faceLunge / 0.65, 0, 1);
     const show = Math.max(here, go);
     c.group.visible = show > 0.01;
-    // Dimmed from blinding 9.0 down to eerie moonlit 2.6!
-    this.faceLight.intensity = 2.6 * show;
+    this.faceLight.intensity = 2.2 * show;
     if (!c.group.visible) return;
+    // Sync shelterFace fog color every frame so it never glows brighter than the dark exterior fog!
+    (c.material.uniforms.uFogColor.value as THREE.Color).copy(this.fog.color);
     c.mode = 'peer';
     c.lunge = go;
     c.headYaw = Math.sin(elapsed * 0.5) * 0.22 * (1 - go);
@@ -1392,12 +1439,12 @@ export class GreenTestWorld {
     c.group.updateMatrixWorld(true);
     this.faceCentre ??= new THREE.Box3().setFromObject(head).getCenter(new THREE.Vector3()).sub(head.getWorldPosition(new THREE.Vector3()));
     const w = head.getWorldPosition(new THREE.Vector3()).add(this.faceCentre);
-    const rest = new THREE.Vector3(18 + Math.sin(elapsed * 0.31) * 0.2, -0.15 + Math.sin(elapsed * 0.6) * 0.1, -1.6 - here * 0.7 - THREE.MathUtils.smoothstep(u, 0.46, 0.64) * 0.5);
+    const rest = new THREE.Vector3(18 + Math.sin(elapsed * 0.31) * 0.2, -0.05 + Math.sin(elapsed * 0.6) * 0.08, -1.8 - here * 0.45 - THREE.MathUtils.smoothstep(u, 0.44, 0.60) * 0.35);
     const away = new THREE.Vector3(19.5, 3.6, 7);
     const want = away.lerp(rest, THREE.MathUtils.smoothstep(show, 0, 1));
     if (go > 0) want.lerp(new THREE.Vector3(playerPos.x, playerPos.y + 1.3, playerPos.z + 1.5), go * go);
     c.group.position.add(want.sub(w));
-    if (!isSpectating && this.faceLunge > 0.85 && !this.uncleanKilledPlayer) {
+    if (!isSpectating && this.faceLunge > 0.72 && !this.uncleanKilledPlayer) {
       this.uncleanKilledPlayer = true;
       this.cb.onUncleanKilledPlayer();
     }
@@ -1706,7 +1753,7 @@ export class GreenTestWorld {
       onInteract: () => {
         // Diary + clippings suffice; Ethernet socket is an optional horror discovery (never hard-blocks exit!)
         if (!this.diaryTaken || !this.clippingsTaken) {
-          this.cb.onNeedEthernetFirst();
+          (this.cb.onNeedDocumentsFirst ?? this.cb.onNeedEthernetFirst)();
           return;
         }
         if (!this.tunnelFigureSeen) {
@@ -1806,7 +1853,7 @@ export class GreenTestWorld {
 
     this.interactables.push({
       id: 'green_jewelry',
-      position: new THREE.Vector3(25.62, 4.09, -10.58),
+      position: new THREE.Vector3(25.95, 4.09, -10.58),
       size: [0.52, 0.16, 0.85],
       radius: 1.9,
       enabled: () => this.masterDoorOpened && !this.jewelryInspected,
@@ -1883,7 +1930,11 @@ export class GreenTestWorld {
     this.uncleanAggro = Math.max(0, this.uncleanAggro - 0.55);
     this.uncleanHunting = false;
     this.uncleanStealthProgress = Math.min(0.96, this.uncleanStealthProgress + 0.24);
-    this.cb.onUncleanAggroBellow();
+    if (this.cb.onUncleanShotRecoil) {
+      this.cb.onUncleanShotRecoil();
+    } else {
+      this.cb.onUncleanAggroBellow();
+    }
   }
 
   public applyAction(action: GreenActionType): void {
@@ -1923,7 +1974,7 @@ export class GreenTestWorld {
         this.tunnelPeeringFigure.visible = true;
         this.tunnelPeeringFigure.position.set(20.5, GREEN_CELLAR_Y, -13.18);
         this.tunnelVoidLight.intensity = 4.6;
-        this.tunnelFigureTimer = 3.4;
+        this.tunnelFigureTimer = 3.8;
         this.tunnelFigureWithdrawing = false;
         this.cb.onTunnelFigureScare();
         break;
@@ -2013,10 +2064,12 @@ export class GreenTestWorld {
         this.crowdRevealed = true;
         if (this.dustyWindowMesh) this.dustyWindowMesh.visible = false;
         if (this.windowGrimeFrame) this.windowGrimeFrame.visible = true;
-        if (this.windowBeamMat) this.windowBeamMat.uniforms.uOpacity.value = 0.04;
+        if (this.windowBeamMat) this.windowBeamMat.uniforms.uOpacity.value = 0.0;
         if (this.entryRiftMesh) (this.entryRiftMesh.material as THREE.ShaderMaterial).uniforms.uUrgent.value = 1.0;
         if (this.grassMat) this.grassMat.uniforms.uWindBoost.value = 1.95;
-        (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.96;
+        this.crop.flatten = 0.92;
+        (this.skyDome.material as THREE.ShaderMaterial).uniforms.uThreat.value = 0.56;
+        this.crowd.material.uniforms.uExposure.value = 0.54;
         this.crowdGroup.visible = true;
         this.crowd.update(new THREE.Vector3(14.3, 4.8, -11.5), 0, true);
         this.cb.onWipeWindowReveal300();
@@ -2158,8 +2211,13 @@ export class GreenTestWorld {
     let nearestZ = goalZ;
     for (let i = 0; i < this.crowd.members.length; i++) {
       const m = this.crowd.members[i];
-      const dx = goalX - m.x;
-      const dz = goalZ - m.z;
+      // Slight deterministic angular spread so Watchers encircle instead of collapsing into a single point!
+      const spreadAngle = ((i * 2.39996) % (Math.PI * 2));
+      const ringR = 1.8 + (i % 7) * 0.45;
+      const tx = goalX + Math.cos(spreadAngle) * ringR;
+      const tz = goalZ + Math.sin(spreadAngle) * ringR;
+      const dx = tx - m.x;
+      const dz = tz - m.z;
       const d = Math.hypot(dx, dz);
       if (d > 1.15) {
         const step = Math.min(Math.max(0, d - 1.1), stepMin + (((i * 37) % 11) / 10) * (stepMax - stepMin));
@@ -2225,10 +2283,20 @@ export class GreenTestWorld {
       this.ethernetPortObj.visible = true;
     }
     this.restoreCrowdPositions();
+    this.crop.flatten = 0;
+    this.crowdStepTimer = 1.2;
     this.scarecrowTurned = false;
-    this.scarecrow?.position.set(-2.5, 0, 2);
+    this.scarecrowMovedToYard = false;
+    this.scarecrowFacing = 0;
+    if (this.scarecrow) {
+      const baseY = greenTerrainHeight(-2.5, 2) - 0.05;
+      this.scarecrow.position.set(-2.5, baseY, 2);
+      this.scarecrow.rotation.y = 0;
+      this.scarecrow.userData.moved = false;
+    }
     if (this.scarecrowColliderIdx >= 0) {
-      this.exteriorColliders[this.scarecrowColliderIdx] = makeBoxFromCenter(-2.5, 1.2, 2.0, 0.6, 2.8, 0.6);
+      const baseY = greenTerrainHeight(-2.5, 2);
+      this.exteriorColliders[this.scarecrowColliderIdx] = makeBoxFromCenter(-2.5, baseY + 1.2, 2.0, 0.6, 2.8, 0.6);
     }
     this.hatchOpened = false;
     this.bunkerEntered = false;
@@ -2335,8 +2403,8 @@ export class GreenTestWorld {
     if (this.grassMat) {
       this.grassMat.uniforms.uTime.value = elapsed;
     }
-    this.updateScarecrow(playerPos, camera);
-    const showFoliage = zone === 'exterior' || zone === 'house1' || zone === 'house2';
+    this.updateScarecrow(playerPos, camera, zone);
+    const showFoliage = zone === 'exterior' || zone === 'cellar' || zone === 'house1' || zone === 'house2';
     this.crop.mesh.visible = showFoliage;
     if (this.grassInst) this.grassInst.visible = showFoliage;
     this.crop.update(elapsed, this.fog.color, this.fog.density);
@@ -2389,23 +2457,23 @@ export class GreenTestWorld {
       this.cellarFlickerLight.intensity = f > 0.58 ? 0.42 : 1.55 + Math.sin(elapsed * 5.0) * 0.12;
     }
     if (this.bunkerDeskLight) {
-      this.bunkerDeskLight.intensity = 4.35 + Math.sin(elapsed * 6.5) * 0.18;
+      this.bunkerDeskLight.intensity = 2.8 + Math.sin(elapsed * 6.5) * 0.14;
     }
 
-    // 4. Smoothly adapt fog & daylight — thickening dark storm fog during Giant crossing & 300 Watchers!
+    // 4. Smoothly adapt fog & daylight — keep post-wipe window skyline readable so Silver Feathers & 300 Watchers stand out!
     const windowNightmare = this.windowWiped && (zone === 'house2' || zone === 'exterior');
     const giantFog = this.uncleanStealthActive;
     const outdoorVis =
       zone === 'exterior'
         ? windowNightmare
-          ? 0.48
+          ? 0.56
           : giantFog
-            ? 0.56
+            ? 0.58
             : 1.0
         : zone === 'house2'
           ? windowNightmare
-            ? 0.30
-            : 0.55
+            ? 0.68
+            : 0.62
           : 0.18;
     const targetFogColor =
       windowNightmare
@@ -2420,12 +2488,12 @@ export class GreenTestWorld {
     const targetFogDensity =
       zone === 'exterior'
         ? windowNightmare || giantFog
-          ? 0.022
-          : 0.0205
+          ? 0.020
+          : 0.0195
         : zone === 'house2'
           ? windowNightmare
-            ? 0.014
-            : 0.018
+            ? 0.0095
+            : 0.0155
           : zone === 'bunker'
             ? 0.022
             : 0.030;
@@ -2445,7 +2513,7 @@ export class GreenTestWorld {
     this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, 0.82 * outdoorVis, Math.min(1, dt * 4.0));
     this.hemi.intensity = THREE.MathUtils.lerp(
       this.hemi.intensity,
-      zone === 'exterior' ? (windowNightmare ? 0.4 : 0.74) : zone === 'house2' && windowNightmare ? 0.24 : 0.28,
+      zone === 'exterior' ? (windowNightmare ? 0.48 : 0.74) : zone === 'house2' && windowNightmare ? 0.44 : 0.28,
       Math.min(1, dt * 4.0)
     );
     this.skyDome.visible = zone === 'exterior' || zone === 'house2';
@@ -2496,11 +2564,12 @@ export class GreenTestWorld {
       }
       if (this.bunkerOverheadLight) {
         if (blobRes.pain > 0.15) {
-          const flick = Math.sin(elapsed * 41.0) * Math.sin(elapsed * 19.0) > 0.25 ? 0.9 : 4.6;
+          const flick = Math.sin(elapsed * 41.0) * Math.sin(elapsed * 19.0) > 0.25 ? 0.45 : 2.3;
           this.bunkerOverheadLight.intensity = flick;
         } else {
-          this.bunkerOverheadLight.intensity = 4.6;
+          this.bunkerOverheadLight.intensity = 2.3;
         }
+        this.bunkerBlob.setRoomLight(this.bunkerOverheadLight.intensity / 2.3);
       }
       if (blobRes.proximity > 0.2) {
         dreadBoost = Math.max(dreadBoost, blobRes.proximity * 0.36 + blobRes.pain * 0.45);
@@ -2591,9 +2660,9 @@ export class GreenTestWorld {
         this.tunnelFigureWithdrawing = true;
       }
       if (this.tunnelFigureWithdrawing) {
-        // Pull back South onto the cellar floor & rise out of the hatch rim cleanly
+        // Pull back South along the cellar floor (never floating up into midair!)
         this.tunnelPeeringFigure.position.z += dt * 1.45;
-        this.tunnelPeeringFigure.position.y += dt * 0.45;
+        this.tunnelPeeringFigure.position.y = GREEN_CELLAR_Y;
         this.tunnelVoidLight.intensity = Math.max(0, this.tunnelVoidLight.intensity - dt * 5.5);
       }
       if (this.tunnelFigureTimer <= 0) {
@@ -2633,16 +2702,16 @@ export class GreenTestWorld {
       !this.uncleanStealthCompleted &&
       playerPos.x > 16.5 &&
       playerPos.x < 19.6 &&
-      playerPos.z > -6.5 &&
-      playerPos.z < -2.4
+      playerPos.z > -6.8 &&
+      playerPos.z < -4.2
     ) {
       this.dispatchOrApply('start_unclean_stealth');
     }
 
-    // 10. Unified 16-second Doorway Stealth Setpiece + Displacement-Synced Colossal Unclean!
+    // 10. Unified 26-second Doorway Stealth Setpiece (allows the D-064 ghost-voice trap at u=0.68 to play out!)
     if (this.uncleanStealthActive && (!this.uncleanKilledPlayer || isSpectating)) {
       dreadBoost = Math.max(dreadBoost, this.uncleanHunting ? 0.96 : 0.68);
-      const stealthDurationSec = 16.0;
+      const stealthDurationSec = 26.0;
       if (isHostOrSolo && !this.uncleanHunting) {
         this.uncleanStealthProgress = Math.min(1.0, this.uncleanStealthProgress + dt / stealthDurationSec);
       }
@@ -2660,11 +2729,11 @@ export class GreenTestWorld {
       ) => {
         const outOpen = pZone === 'exterior' && pPos.z > -2.4;
         const crouchedSafeOnSteps =
-          pZone === 'cellar' && pPos.z <= -5.2 && !pLantern && pCrouch >= 0.28 && pSpeed < 0.16;
+          pZone === 'cellar' && pPos.z <= -4.0 && !pLantern && pCrouch >= 0.28 && pSpeed < 0.16;
         const deepDark = pZone === 'cellar' && pPos.z < -7.5 && !pLantern;
         const safe = deepDark || crouchedSafeOnSteps;
         const lightExposed = pLantern && (pZone === 'exterior' || pPos.z > -7.2);
-        const stepExposed = (pZone === 'exterior' || pPos.z > -5.2) && (pSpeed > 0.34 || pCrouch < 0.28);
+        const stepExposed = (pZone === 'exterior' || pPos.z > -4.0) && (pSpeed > 0.34 || pCrouch < 0.28);
         const noisy = outOpen || lightExposed || (!safe && stepExposed);
         return { outOpen, lightExposed, safe, noisy };
       };
@@ -2798,7 +2867,7 @@ export class GreenTestWorld {
           staggerT: staggerNorm,
           headYaw: headYawTarget,
           headPitch: headPitchTarget,
-          elasticStretch: isHunter ? 0.62 : 0.44,
+          elasticStretch: isHunter ? 0.26 : 0.18,
           seed: 3.1 + i * 2.7,
         });
       }
@@ -2820,7 +2889,7 @@ export class GreenTestWorld {
 
     // 11. Update ~300 Sculpted Nightmare Watchers + Post-Window Closing-In Escape
     if (this.crowdRevealed) {
-      const lookUp = zone === 'house2' || zone === 'house1';
+      const lookUp = zone !== 'exterior';
       const target = lookUp
         ? new THREE.Vector3(14.3, 4.85, -11.5)
         : new THREE.Vector3(playerPos.x, playerPos.y + 1.55, playerPos.z);
@@ -2828,8 +2897,8 @@ export class GreenTestWorld {
 
       if (!this.signalLostReason || isSpectating) {
         this.lingerElapsed += dt;
-        // Tighter, urgent rift collapse: 52s outdoors / 80s indoors!
-        const closeRate = zone === 'exterior' ? 1 / 52 : 1 / 80;
+        // Tighter, urgent rift collapse: 34s outdoors / 52s indoors!
+        const closeRate = zone === 'exterior' ? 1 / 34 : 1 / 52;
         this.riftCloseProgress = Math.min(1, this.riftCloseProgress + dt * closeRate);
 
         const p = this.riftCloseProgress;
@@ -2876,7 +2945,7 @@ export class GreenTestWorld {
             this.cb.onLingerHouseCue(3);
           }
         } else if (zone === 'exterior') {
-          if (!isSpectating && isHostOrSolo && !this.groanTriggered && playerPos.z > 10.5) {
+          if (!isSpectating && isHostOrSolo && !this.groanTriggered && playerPos.z > 3.5) {
             this.dispatchOrApply('groaning_vibration');
           }
 
@@ -2887,11 +2956,11 @@ export class GreenTestWorld {
             return { dreadBoost };
           }
 
-          // Unsettling dead-still statues that VHS blink-step 1.6..2.4m closer every 2.8s (NO slow 0.48 m/s sliding!)
+          // Unsettling dead-still statues that VHS blink-step 1.6..2.4m closer every 2.1s (first step at 1.2s!)
           let closest = this.nearestCrowdMember(playerPos.x, playerPos.z);
           this.crowdStepTimer -= dt;
           if (this.crowdStepTimer <= 0) {
-            this.crowdStepTimer = 2.8;
+            this.crowdStepTimer = 2.1;
             closest = this.advanceCrowdToward(playerPos.x, playerPos.z, 1.6, 2.4, false);
             this.crowd.update(target, elapsed, true);
             this.cb.onCrowdBlinkStep(closest.nearest);

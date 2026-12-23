@@ -6,6 +6,7 @@ import { BoxCollider, WalkBounds, makeBoxFromCenter } from './collision';
 import { HubHaunt, HubVoices } from './hubHaunt';
 import { Interactable } from './interactable';
 import { Photograph } from './photoSystem';
+import { createBluePS1Textures } from './ps1Textures';
 
 export interface HubCallbacks {
   onTakeDisc: () => void;
@@ -113,9 +114,10 @@ export class HubScene {
 
     // 4 stark Cold War bunker lights (fits within Potato Mode 4-point budget — zero light popping!)
     addPt(0xb8d4c4, 3.4, 7.2, 0.85, 2.95, -0.7); // 1. dim flickering cool overhead fluorescent
-    addPt(0xf2a44c, 7.2, 7.8, 0.11, 2.08, -0.3); // 2. bare hanging warm tungsten work-lamp
-    this.mirrorLight = addPt(0x527a96, 2.8, 5.4, -0.22, 1.55, -1.8); // 3. eerie dim mirror bounce
-    this.discLight = addPt(0xc22414, 1.35, 3.2, -0.22, 1.12, -1.3); // 4. subtle disc / CRT practical
+    addPt(0xf2a44c, 6.8, 7.8, 0.11, 2.08, -0.3); // 2. bare hanging warm tungsten work-lamp
+    // Pull mirrorLight back from the mirror plane (z=-1.35 instead of -1.8) so it doesn't paint a circular specular dot!
+    this.mirrorLight = addPt(0x527a96, 1.85, 5.4, -0.22, 1.55, -1.35); // 3. eerie dim mirror bounce
+    this.discLight = addPt(0xc22414, 1.25, 3.2, -0.22, 1.12, -1.25); // 4. subtle disc / CRT practical
 
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(60, 60),
@@ -127,7 +129,25 @@ export class HubScene {
   }
 
   private buildEnclosure(): void {
-    const concrete = new THREE.MeshStandardMaterial({ color: 0x191b18, roughness: 0.96, flatShading: true });
+    const tex = createBluePS1Textures();
+    const wallMap = tex.concreteWall.clone();
+    wallMap.repeat.set(2.4, 1.4);
+    wallMap.needsUpdate = true;
+    const ceilMap = tex.concreteCeiling.clone();
+    ceilMap.repeat.set(2.4, 2.4);
+    ceilMap.needsUpdate = true;
+    const concrete = new THREE.MeshStandardMaterial({
+      map: wallMap,
+      color: 0x52574d,
+      roughness: 0.96,
+      flatShading: true,
+    });
+    const ceilMat = new THREE.MeshStandardMaterial({
+      map: ceilMap,
+      color: 0x3b3e38,
+      roughness: 0.98,
+      flatShading: true,
+    });
     const frontWall = new THREE.Mesh(new THREE.BoxGeometry(5.88, 3.5, 0.24), concrete);
     frontWall.position.set(0, 1.75, 2.74);
     this.enclosureGroup.add(frontWall);
@@ -140,7 +160,7 @@ export class HubScene {
     rightTop.position.set(2.82, 2.22, 1.38);
     this.enclosureGroup.add(rightTop);
 
-    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(5.9, 0.24, 5.75), concrete);
+    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(5.9, 0.24, 5.75), ceilMat);
     ceiling.position.set(0, 3.52, 0.0);
     this.enclosureGroup.add(ceiling);
 
@@ -332,6 +352,20 @@ export class HubScene {
     }
 
     hub.traverse((obj) => {
+      // Soften tarnished mirror glass roughness/metalness so point lights never paint glossy circular dots onto the glass!
+      if ((obj as THREE.Mesh).isMesh && /MirrorGlass|SmallMirror/i.test(obj.name)) {
+        const m = obj as THREE.Mesh;
+        const soften = (mat: THREE.Material) => {
+          const c = mat.clone();
+          if (c instanceof THREE.MeshStandardMaterial) {
+            c.roughness = 0.72;
+            c.metalness = 0.14;
+            c.emissiveIntensity = Math.min(c.emissiveIntensity ?? 0.06, 0.08);
+          }
+          return c;
+        };
+        m.material = Array.isArray(m.material) ? m.material.map(soften) : soften(m.material);
+      }
       if (obj.name.includes('AC_SCP093_Disc')) {
         this.pedestalDisc = obj;
         obj.traverse((child) => {
@@ -481,7 +515,7 @@ export class HubScene {
       this.playerMixer.update(dt);
     }
     if (this.mirrorLight && this.portalActivation <= 0.001) {
-      this.mirrorLight.intensity = 2.6 + Math.sin(elapsed * 1.4) * 0.32;
+      this.mirrorLight.intensity = 1.85 + Math.sin(elapsed * 1.4) * 0.22;
     }
     if (this.discLight && this.pedestalDisc?.visible) {
       this.discLight.intensity = 1.35 + Math.sin(elapsed * 2.2) * 0.20;

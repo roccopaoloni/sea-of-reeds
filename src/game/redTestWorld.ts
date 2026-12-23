@@ -47,7 +47,7 @@ interface Memory {
 type Choice = 'home' | 'stay' | 'photographs';
 
 const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
-const PILLAR = new THREE.Color(0xffd9c4);
+const PILLAR_EMISSIVE = new THREE.Color(0xc83a1a);
 
 /**
  * RED TEST (Overhauled 4-Act Masterpiece) — The Crucible of Lord's Tears & "Him":
@@ -77,8 +77,9 @@ export class RedTestWorld extends LevelWorld {
   private shadowWedges: THREE.Mesh[] = [];
   private beamAngle = 1.2;
   private beamSpeed = 0.34;
-  private pillarMat = new THREE.MeshBasicMaterial({ color: 0xffd9c4, fog: false });
-  private pillarLight = new THREE.PointLight(0xffd8cc, 12, 20, 1.5);
+  private pillarMat: THREE.MeshStandardMaterial;
+  private pillarLight = new THREE.PointLight(0xd85832, 9.5, 22, 1.5);
+  private shadowMat!: THREE.MeshBasicMaterial;
   private hits = 0;
   private touched = 0;
   private crowd = new WatcherCrowd({ farFadeStart: 60, farFadeEnd: 120 });
@@ -117,7 +118,7 @@ export class RedTestWorld extends LevelWorld {
 
   // Act 3 Tank Hall + Red Harvester Chase + 2 Bulkhead Purification Steam Valves
   private tankLights: THREE.PointLight[] = [];
-  private tankGlow: THREE.MeshBasicMaterial[] = [];
+  private tankGlow: THREE.ShaderMaterial[] = [];
   private tanked = new WatcherCrowd({ farFadeStart: 40, farFadeEnd: 80 });
   private twinInTank = new Figure('./models/player.glb', { glow: 1.6 });
   private tube10Glass: THREE.Mesh | null = null;
@@ -188,10 +189,30 @@ export class RedTestWorld extends LevelWorld {
     this.act1Root.add(this.rift.group, this.ember);
     this.ember.position.set(0, 2.4, 0);
 
+    this.pillarMat = surface(
+      swatch(64, 64, 20, (c, w, h, r) => {
+        speckle('#261310', ['#180a08', '#341a15', '#1e0d0a'], 1.1)(c, w, h, r);
+        // Incandescent vertical fissures pulsing inside the dark scorched monolith pillar (no blinding pastel-pink pole!)
+        for (let i = 0; i < 6; i++) {
+          const x = 6 + i * 10 + ((r() * 3) | 0);
+          c.fillStyle = '#c84a22';
+          c.fillRect(x, 0, 2, h);
+          c.fillStyle = '#ff9852';
+          c.fillRect(x, ((r() * 14) | 0), 1, h - 10);
+        }
+      }),
+      {
+        roughness: 0.78,
+        metalness: 0.14,
+        emissive: PILLAR_EMISSIVE.clone(),
+        emissiveIntensity: 0.72,
+      }
+    );
+    this.pillarMat.emissiveMap = this.pillarMat.map;
     this.door = this.buildDiscRoom();
     this.hallDoor = this.buildComputerRoom();
-    // Place HIM close outside the East glass (15.8m -> surges right up to x = 11.2 pressing against x = 8.4 glass!)
-    this.him = new HimApparition(new THREE.Vector3(15.8, DEEP - 7.8, -28), 1.85);
+    // Scale & frame HIM (0.72x at DEEP - 6.6) so its crowned skull & 6 cathedral arms loom dead-center through Act 2's East window!
+    this.him = new HimApparition(new THREE.Vector3(14.5, DEEP - 6.6, -28), 0.72);
     this.him.group.rotation.y = -Math.PI * 0.5;
     this.act2Root.add(this.him.group);
 
@@ -282,7 +303,7 @@ export class RedTestWorld extends LevelWorld {
     s.add(pillar, this.pillarLight);
     this.boxes.push(boxCollider(0, 0, 1.4, 1.4, 0, 4));
 
-    // 3 spinning volumetric light beams with fragment-shader monolith-fin shadow clipping!
+    // 3 spinning volumetric burnt-ember dust shafts with monolith-fin shadow clipping (zero candy-stripe zebra bands!)
     for (let i = 0; i < 3; i++) {
       const g = new THREE.PlaneGeometry(R - 0.6, 4.4, 1, 1);
       g.translate((R - 0.6) / 2 + 0.6, 2.2, 0);
@@ -292,8 +313,15 @@ export class RedTestWorld extends LevelWorld {
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
         uniforms: { uPower: { value: 1 }, uTime: { value: 0 }, uBeamAngle: { value: 0 } },
-        vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-        fragmentShader: `varying vec2 vUv; uniform float uPower; uniform float uTime; uniform float uBeamAngle;
+        vertexShader: `varying vec2 vUv; varying float vViewDot;
+          void main(){
+            vUv = uv;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vec3 nV = normalize(normalMatrix * normal);
+            vViewDot = abs(dot(nV, normalize(-mv.xyz)));
+            gl_Position = projectionMatrix * mv;
+          }`,
+        fragmentShader: `varying vec2 vUv; varying float vViewDot; uniform float uPower; uniform float uTime; uniform float uBeamAngle;
           void main(){
             float r = 0.6 + vUv.x * 8.4;
             float occ = 1.0;
@@ -304,10 +332,13 @@ export class RedTestWorld extends LevelWorld {
               occ *= (1.0 - inShadow);
             }
             if (occ < 0.02) discard;
-            float top = smoothstep(1.0, 0.55, vUv.y);
-            float d = fract(vUv.x * 9.0 - uTime * 0.8 + vUv.y * 2.0);
-            float a = uPower * occ * top * (0.24 - 0.11 * vUv.x) * (0.82 + 0.18 * step(0.5, d));
-            gl_FragColor = vec4(vec3(1.0, 0.48, 0.34), a);
+            float top = smoothstep(1.0, 0.45, vUv.y) * smoothstep(0.0, 0.14, vUv.y);
+            float tip = smoothstep(1.0, 0.72, vUv.x);
+            float haze = 0.84 + 0.16 * sin(vUv.x * 5.0 - uTime * 0.9 + vUv.y * 3.0);
+            float edge = smoothstep(0.08, 0.55, vViewDot);
+            float a = uPower * occ * top * tip * edge * (0.14 - 0.05 * vUv.x) * haze;
+            if (a < 0.003) discard;
+            gl_FragColor = vec4(vec3(0.92, 0.30, 0.16), a);
           }`,
       });
       const b = new THREE.Mesh(g, mat);
@@ -321,7 +352,8 @@ export class RedTestWorld extends LevelWorld {
       c.fillStyle = '#1a0a08';
       for (let y = 6; y < h; y += 9) c.fillRect(5, y, 4 + ((r() * 18) | 0), 2);
     }));
-    const shadowMat = new THREE.MeshBasicMaterial({ color: 0x050101, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide });
+    this.shadowMat = new THREE.MeshBasicMaterial({ color: 0x050101, transparent: true, opacity: 0.76, depthWrite: false, side: THREE.DoubleSide });
+    const shadowMat = this.shadowMat;
     const outerR = R - 0.14;
     const innerHalf = FIN_HALF;
     const outerHalf = FIN_HALF * (outerR / FIN_R);
@@ -426,18 +458,18 @@ export class RedTestWorld extends LevelWorld {
     s.add(slab(wall, -8, DEEP + 1.7, cz, 0.2, 3.5, d, 2.5));
     this.boxes.push(boxCollider(-8, cz, 0.2, d, -5, 0));
 
-    // EAST OBSERVATION WINDOW (Canon Red Test!): overlooks the colossal Energy Pipe & Broken Vat Cavern + "HIM"!
-    s.add(slab(wall, 8, DEEP + 0.48, cz, 0.2, 0.96, d, 2.5)); // Knee wall
-    s.add(slab(wall, 8, DEEP + 3.18, cz, 0.2, 0.72, d, 2.5)); // Upper header
+    // EAST OBSERVATION WINDOW (Canon Red Test!): enlarged clear glass overlooking the colossal Energy Pipe & Broken Vat Cavern + "HIM"!
+    s.add(slab(wall, 8, DEEP + 0.40, cz, 0.2, 0.80, d, 2.5)); // Knee wall
+    s.add(slab(wall, 8, DEEP + 3.30, cz, 0.2, 0.44, d, 2.5)); // Upper header
     for (const wz of [-20.5, -24.5, -28.5, -32.5, -35.5]) {
-      s.add(slab(wall, 8, DEEP + 1.85, wz, 0.26, 2.1, 0.26, 1.5)); // Mullions
+      s.add(slab(wall, 8, DEEP + 1.98, wz, 0.24, 2.38, 0.22, 1.5)); // Mullions
     }
     const obsGlass = new THREE.Mesh(
-      new THREE.PlaneGeometry(d - 0.4, 2.0),
-      new THREE.MeshBasicMaterial({ color: 0x6ba6cc, transparent: true, opacity: 0.10, depthWrite: false, side: THREE.DoubleSide })
+      new THREE.PlaneGeometry(d - 0.4, 2.35),
+      new THREE.MeshBasicMaterial({ color: 0x28363e, transparent: true, opacity: 0.035, depthWrite: false, fog: false, side: THREE.DoubleSide })
     );
     obsGlass.rotation.y = -Math.PI / 2;
-    obsGlass.position.set(7.92, DEEP + 1.9, cz);
+    obsGlass.position.set(7.92, DEEP + 1.98, cz);
     s.add(obsGlass);
     this.boxes.push(boxCollider(8, cz, 0.24, d, -5, 0));
 
@@ -488,15 +520,15 @@ export class RedTestWorld extends LevelWorld {
       hstrip.position.set(17.18, py, cz);
       s.add(hstrip);
     }
-    // 5 shattered colossal containment vats far below in the cavern!
+    // 5 shattered colossal containment vats visible below in the crimson-lit cavern!
     for (let i = 0; i < 5; i++) {
       const vat = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 1.8, 7.5, 10, 1, true), steelMat);
-      vat.position.set(18.5 + (i % 2) * 4.5, DEEP - 10.5, -20 - i * 4.2);
+      vat.position.set(18.5 + (i % 2) * 4.5, DEEP - 5.5, -20 - i * 4.2);
       vat.rotation.z = (i % 2 ? 1 : -1) * 0.14;
       s.add(vat);
     }
-    const abyssGlow = new THREE.PointLight(0x246b94, 6.0, 28, 1.35);
-    abyssGlow.position.set(14.0, DEEP + 1.5, cz);
+    const abyssGlow = new THREE.PointLight(0x882018, 9.0, 32, 1.3);
+    abyssGlow.position.set(14.5, DEEP + 2.0, cz);
     s.add(abyssGlow);
 
     // North & South computer room walls
@@ -611,8 +643,8 @@ export class RedTestWorld extends LevelWorld {
     const pillarMat = surface(swatch(16, 16, 63, speckle('#3a2c28', ['#261b18', '#4c3a34'], 0.9)), { metalness: 0.35 });
     const cageMat = new THREE.MeshStandardMaterial({ color: 0x3b261c, roughness: 0.86, metalness: 0.55 });
     const valveGeo = new THREE.TorusGeometry(0.30, 0.048, 6, 12);
-    const valveMatA = new THREE.MeshStandardMaterial({ color: 0x7a2a20, roughness: 0.58, metalness: 0.32 });
-    const valveMatB = new THREE.MeshStandardMaterial({ color: 0x7a2a20, roughness: 0.58, metalness: 0.32 });
+    const valveMatA = new THREE.MeshStandardMaterial({ color: 0xa83220, roughness: 0.52, metalness: 0.28 });
+    const valveMatB = new THREE.MeshStandardMaterial({ color: 0xa83220, roughness: 0.52, metalness: 0.28 });
 
     // Soft radial steam-puff sprite texture (replaces giant cartoon ConeGeometry megaphones!)
     const puffCanvas = document.createElement('canvas');
@@ -640,7 +672,7 @@ export class RedTestWorld extends LevelWorld {
       });
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), bulbMat);
       bulb.position.set(x, DEEP + 1.88, z);
-      const light = new THREE.PointLight(0xd98436, 1.8, 5.5, 1.8);
+      const light = new THREE.PointLight(0xe88a28, 2.4, 7.0, 1.65);
       light.position.set(x, DEEP + 1.82, z);
       s.add(stem, hood, bulb, light);
       return { bulbMat, light };
@@ -830,7 +862,8 @@ export class RedTestWorld extends LevelWorld {
     const photoCardMat = new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.85 });
     for (let i = 0; i < 3; i++) {
       const card = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.006, 0.21), photoCardMat);
-      card.position.set(-3.1 + (i - 1) * 0.14, DEEP + 1.03 + i * 0.005, Z.mirror + 1.3 + (i % 2) * 0.06);
+      // Sit cleanly ON TOP of P_Plinth (top = DEEP + 1.10) instead of buried 7cm inside it!
+      card.position.set(-3.1 + (i - 1) * 0.14, DEEP + 1.106 + i * 0.006, Z.mirror + 1.3 + (i % 2) * 0.06);
       card.rotation.y = (i - 1) * 0.32;
       const fallbackTex = makeWeatheredHalideTex(i);
       const printTex = storedPrints[i] ? texLoader.load(storedPrints[i]) : fallbackTex;
@@ -983,14 +1016,54 @@ export class RedTestWorld extends LevelWorld {
           this.act3Root.add(baseCap, topCap, glass);
         }
 
-        const mat = new THREE.MeshBasicMaterial({
-          color: isTube10 ? 0x5c9640 : 0x2f7fb0,
+        // Fresnel glass-vat specimen liquid shader (replaces flat additive cartoon-blue soda cans!)
+        const vatColor = isTube10 ? new THREE.Color(0x3a5422) : new THREE.Color(0x1b4658);
+        const rimColor = isTube10 ? new THREE.Color(0x6b8c3c) : new THREE.Color(0x4b8ea4);
+        const mat = new THREE.ShaderMaterial({
           transparent: true,
-          opacity: isTube10 ? 0.46 : 0.34,
           depthWrite: false,
-          blending: THREE.AdditiveBlending,
+          side: THREE.FrontSide,
+          uniforms: {
+            uColor: { value: vatColor },
+            uRimColor: { value: rimColor },
+            uPower: { value: 1.0 },
+            uTime: { value: 0 },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            varying vec3 vN;
+            varying vec3 vV;
+            void main() {
+              vUv = uv;
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              vN = normalize(normalMatrix * normal);
+              vV = normalize(-mv.xyz);
+              gl_Position = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            uniform vec3 uRimColor;
+            uniform float uPower;
+            uniform float uTime;
+            varying vec2 vUv;
+            varying vec3 vN;
+            varying vec3 vV;
+            void main() {
+              if (uPower < 0.01) discard;
+              float ndv = abs(dot(normalize(vN), normalize(vV)));
+              float fres = pow(1.0 - ndv, 2.2);
+              float sediment = smoothstep(0.28, 0.0, vUv.y);
+              float meniscus = smoothstep(0.92, 0.985, vUv.y) * smoothstep(1.0, 0.985, vUv.y);
+              float drift = 0.88 + 0.12 * sin(vUv.y * 18.0 - uTime * 0.9 + vUv.x * 12.0);
+              vec3 col = mix(uColor * 0.72, uRimColor, fres * 0.82 + meniscus * 0.65) * drift;
+              col = mix(col, uColor * 0.35, sediment * 0.65);
+              float alpha = (0.09 + fres * 0.34 + sediment * 0.22 + meniscus * 0.28) * uPower;
+              gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.68));
+            }
+          `,
         });
-        const fluid = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 0.98, 4.0, 12), mat);
+        const fluid = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 0.98, 4.0, 14, 1, true), mat);
         fluid.position.set(x, DEEP + 2.5, z);
         this.tankGlow.push(mat);
         this.act3Root.add(fluid);
@@ -1261,6 +1334,7 @@ export class RedTestWorld extends LevelWorld {
       this.facing(cam, new THREE.Vector3(0, DEEP + 1.4, Z.mirror)) > 0.65
     ) {
       this.mirrorAnomalySnapped = true;
+      this.plinthPhotosRefreshed = false;
     }
     return 'photo_mirror';
   }
@@ -1385,7 +1459,10 @@ export class RedTestWorld extends LevelWorld {
       if (this.valveLightB) this.valveLightB.intensity = 0;
       if (this.valveA && this.valveB) this.onBothValvesOpen();
     } else if (action === 'harvester_shot' && this.harvester.active) {
-      this.harvester.steamStagger(2.8);
+      // Avoid double-staggering when local fire() already applied tryShoot() stagger before broadcasting!
+      if (this.harvester.getSyncState().stagger < 1.0) {
+        this.harvester.steamStagger(2.8);
+      }
       h.horror.harvesterRoar(this.harvester.group.position, true);
       h.flash(0.32);
       h.shake(0.03);
@@ -1584,9 +1661,9 @@ export class RedTestWorld extends LevelWorld {
         this.word++;
         this.paintScreens();
       }
-      // Bring HIM close to x = 11.2 so cathedral limbs press right up against x = 8.4 glass!
-      this.him.group.position.x = THREE.MathUtils.lerp(15.8, 11.2, this.himSurge);
-      this.him.group.position.y = THREE.MathUtils.lerp(DEEP - 7.8, DEEP - 4.8, this.himSurge);
+      // Bring HIM close to x = 11.6 so crowned skull & 6 cathedral limbs press right up against x = 8.4 glass!
+      this.him.group.position.x = THREE.MathUtils.lerp(14.5, 11.6, this.himSurge);
+      this.him.group.position.y = THREE.MathUtils.lerp(DEEP - 6.6, DEEP - 5.2, this.himSurge);
       const strobe = this.himSurge > 0.15 ? 0.95 : Math.sin(elapsed * 2.1) > 0.65 ? 0.85 : 0.20;
       this.him.update(elapsed, strobe, this.himSurge);
       const pulse = 0.65 + Math.sin(elapsed * 3.8) * 0.25;
@@ -1668,8 +1745,10 @@ export class RedTestWorld extends LevelWorld {
       const next = wrap(a - pa);
       if (prev < 0 && next >= 0 && next - prev < 1 && pr > 0.9 && !this.shaded(pa, pr) && this.ready) this.lit();
     });
-    this.pillarLight.intensity = THREE.MathUtils.lerp(this.pillarLight.intensity, 12, dt * 2);
-    this.pillarMat.color.lerp(PILLAR, dt * 2);
+    this.pillarLight.intensity = THREE.MathUtils.lerp(this.pillarLight.intensity, 9.5, dt * 2);
+    this.pillarMat.emissive.lerp(PILLAR_EMISSIVE, dt * 2);
+    this.pillarMat.emissiveIntensity = THREE.MathUtils.lerp(this.pillarMat.emissiveIntensity, 0.72, dt * 2);
+    if (this.shadowMat) this.shadowMat.opacity = THREE.MathUtils.lerp(this.shadowMat.opacity, 0.76, dt * 2);
     this.ember.intensity = THREE.MathUtils.lerp(this.ember.intensity, 0, dt * 2);
     for (const m of this.memories) {
       const mat = (m.mesh?.children[0] as THREE.Mesh | undefined)?.material ?? (m.mesh as THREE.Mesh | null)?.material;
@@ -1735,8 +1814,10 @@ export class RedTestWorld extends LevelWorld {
     this.dread = 0.92;
     this.proximity = 0.88;
     this.beams.forEach((b) => ((b.material as THREE.ShaderMaterial).uniforms.uPower.value = 0));
-    this.pillarLight.intensity = idx === 2 ? 4.5 + Math.sin(elapsed * 22) * 2.0 : 0.5;
-    this.pillarMat.color.setRGB(idx === 2 ? 0.85 : 0.22, idx === 2 ? 0.22 : 0.05, 0.02);
+    if (this.shadowMat) this.shadowMat.opacity = 0.14;
+    this.pillarLight.intensity = idx === 2 ? 4.5 + Math.sin(elapsed * 22) * 2.0 : 0.6;
+    this.pillarMat.emissive.setRGB(idx === 2 ? 0.85 : 0.28, idx === 2 ? 0.20 : 0.05, 0.02);
+    this.pillarMat.emissiveIntensity = idx === 2 ? 0.95 : 0.25;
     this.ember.intensity = (idx === 0 ? 14 : idx === 1 ? 10 : 22) + Math.sin(elapsed * 17) * 4 + Math.sin(elapsed * 29) * 3;
     this.ember.position.set(Math.sin(elapsed * 3) * 0.6, 1.4 + Math.sin(elapsed * 11) * 0.3, idx === 0 ? -6.5 : -2);
 
@@ -1847,10 +1928,11 @@ export class RedTestWorld extends LevelWorld {
     this.tanked.headLead = 1;
     this.tanked.turnRate = 0;
     this.tanked.update(h.camera.position, elapsed);
+    // Always keep Tube #09 twin bobbing eerily even after Tube #10 shatters!
+    this.twinInTank.group.position.y = DEEP + 1.25 + Math.sin(elapsed * 0.7) * 0.07;
+    this.twinInTank.update(dt);
 
     if (!this.breachTriggered) {
-      this.twinInTank.group.position.y = DEEP + 1.25 + Math.sin(elapsed * 0.7) * 0.07;
-      this.twinInTank.update(dt);
       this.dread = THREE.MathUtils.lerp(this.dread, 0.62, dt * 0.6);
       this.proximity = THREE.MathUtils.lerp(this.proximity, 0.28, dt * 2);
 
@@ -1860,7 +1942,7 @@ export class RedTestWorld extends LevelWorld {
         // Tube #09 keeps `twinInTank` (matching SITUATION X-549!); Tube #10 (index 9, East end) visibly shatters!
         if (this.tube10Glass) this.tube10Glass.visible = false;
         this.tube10Shards.visible = true;
-        if (this.tankGlow[9]) this.tankGlow[9].opacity = 0.0;
+        if (this.tankGlow[9]) this.tankGlow[9].uniforms.uPower.value = 0.0;
         this.harvester.spawn(new THREE.Vector3(4.1, DEEP, Z.hall - 25.6));
         // Equip 6-round Strange Revolver so the player can stagger it in sprays of green-brown Tears fluid!
         h.rig.setStrangeGun(true, 6);
@@ -1877,7 +1959,7 @@ export class RedTestWorld extends LevelWorld {
     } else {
       // Rotating ceiling red klaxon beacon anchored above the blast door (NEVER glued to player's forehead!)
       const sweep = Math.pow(Math.max(0, Math.sin(elapsed * 4.2)), 2);
-      this.klaxonLight.intensity = 10.5 * (0.18 + 0.82 * sweep);
+      this.klaxonLight.intensity = 14.0 * (0.22 + 0.78 * sweep);
       if (this.klaxonBeaconHead) {
         this.klaxonBeaconHead.rotation.y += dt * 4.2;
         const bm = (this.klaxonBeaconHead as THREE.Mesh).material as THREE.MeshStandardMaterial;
@@ -1921,10 +2003,10 @@ export class RedTestWorld extends LevelWorld {
     if (this.valveAMesh && this.valveA) this.valveAMesh.rotation.x += dt * 1.4;
     if (this.valveBMesh && this.valveB) this.valveBMesh.rotation.x -= dt * 1.4;
     if (this.valveLightA) {
-      this.valveLightA.intensity = this.valveA ? 0 : this.breachTriggered ? 2.2 + Math.sin(elapsed * 7) * 0.25 : 1.1;
+      this.valveLightA.intensity = this.valveA ? 0 : this.breachTriggered ? 3.6 + Math.sin(elapsed * 7) * 0.35 : 1.6;
     }
     if (this.valveLightB) {
-      this.valveLightB.intensity = this.valveB ? 0 : this.breachTriggered ? 2.2 + Math.sin(elapsed * 7 + 2) * 0.25 : 1.1;
+      this.valveLightB.intensity = this.valveB ? 0 : this.breachTriggered ? 3.6 + Math.sin(elapsed * 7 + 2) * 0.35 : 1.6;
     }
 
     // Cold clinical 3.2 tankLights pre-breach; KILL 3 of 5 lights on Tube 10 breach for tense chiaroscuro stalking!
@@ -1935,9 +2017,17 @@ export class RedTestWorld extends LevelWorld {
         targetI = deadOnBreach ? 0.0 : Math.sin(elapsed * 19 + i * 3) > 0.35 ? 2.8 : 0.9;
       }
       l.intensity = THREE.MathUtils.lerp(l.intensity, targetI, Math.min(1, dt * 8));
-      const o = 0.04 + (l.intensity / 4.2) * 0.24;
-      if (this.tankGlow[i * 2]) this.tankGlow[i * 2].opacity = o;
-      if (this.tankGlow[i * 2 + 1] && !(this.breachTriggered && i === 4)) this.tankGlow[i * 2 + 1].opacity = o;
+      const pwr = 0.35 + (l.intensity / 3.4) * 0.65;
+      const gL = this.tankGlow[i * 2];
+      const gR = this.tankGlow[i * 2 + 1];
+      if (gL) {
+        gL.uniforms.uPower.value = pwr;
+        gL.uniforms.uTime.value = elapsed;
+      }
+      if (gR) {
+        gR.uniforms.uPower.value = this.breachTriggered && i === 4 ? 0.0 : pwr;
+        gR.uniforms.uTime.value = elapsed;
+      }
     });
   }
 
@@ -2133,7 +2223,7 @@ export class RedTestWorld extends LevelWorld {
       this.breachTriggered = true;
       if (this.tube10Glass) this.tube10Glass.visible = false;
       this.tube10Shards.visible = true;
-      if (this.tankGlow[9]) this.tankGlow[9].opacity = 0.0;
+      if (this.tankGlow[9]) this.tankGlow[9].uniforms.uPower.value = 0.0;
     }
     this.harvester.applySyncState(sync.harvester);
   }

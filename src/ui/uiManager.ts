@@ -300,16 +300,17 @@ export class UIManager {
       this.promptEl.classList.add('hidden');
       return;
     }
-    this.reticleEl.classList.add('focused');
-    // Style leading "[E]" / "E ·" as a crisp tactile keycap badge
+    // Style leading "[E]" / "E ·" as a crisp tactile keycap badge; only expand reticle brackets on real keycap prompts
     const m = label.match(/^(?:\[([A-Z0-9]+)\]|([A-Z0-9]+)\s*[·:-])\s*(.+)$/i);
     if (m) {
+      this.reticleEl.classList.add('focused');
       const key = m[1] || m[2];
       const text = m[3];
       const upper = key.toUpperCase();
       const shown = this.touchMode ? (TOUCH_KEY_LABELS[upper] ?? upper) : upper;
       this.promptEl.innerHTML = `<kbd>${this.esc(shown)}</kbd><span>${this.esc(text)}</span>`;
     } else {
+      this.reticleEl.classList.remove('focused');
       this.promptEl.innerHTML = `<span>${this.esc(label)}</span>`;
     }
     this.promptEl.classList.remove('hidden');
@@ -344,7 +345,7 @@ export class UIManager {
     if (key === this.lastCableKey) return;
     this.lastCableKey = key;
     this.cableHasNoCarrier = Boolean(text && text.toUpperCase().includes('NO CARRIER'));
-    if (this.cableHasNoCarrier) {
+    if (this.cableHasNoCarrier || this.lastSignalLevel >= 3) {
       this.signalEl.classList.add('hidden');
     } else if (this.lastSignalLevel >= 0) {
       this.signalEl.classList.remove('hidden');
@@ -373,7 +374,8 @@ export class UIManager {
     const label = state === 'ok' ? 'CARRIER OK' : state === 'drift' ? 'DRIFT' : 'NO CARRIER';
     this.signalEl.textContent = label;
     this.signalEl.dataset.state = state;
-    this.signalEl.classList.toggle('hidden', this.cableHasNoCarrier);
+    // Stay unobtrusive when carrier is nominal — surface DRIFT / NO CARRIER only when the link actually degrades!
+    this.signalEl.classList.toggle('hidden', this.cableHasNoCarrier || state === 'ok');
   }
 
   public setObjectiveHint(text: string | null): void {
@@ -538,11 +540,13 @@ export class UIManager {
       : this.touchMode
         ? `<span class="kit-chip ${kit.film > 0 ? '' : 'empty'}">FILM ${kit.film}</span>`
         : `<span class="kit-chip ${kit.film > 0 ? '' : 'empty'}"><kbd>RMB</kbd>FILM ${kit.film}</span>`;
-    const gunHtml = kit.inHub
-      ? ''
-      : this.touchMode
-        ? `<span class="kit-chip ${kit.pistolDrawn ? 'on' : ''} ${kit.ammo === 0 ? 'empty' : ''}">${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`
-        : `<span class="kit-chip ${kit.pistolDrawn ? 'on' : ''} ${kit.ammo === 0 ? 'empty' : ''}"><kbd>R</kbd>${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`;
+    // Hide redundant R .38 chip when pistol is drawn (since #u-ammo is already displayed right above it!)
+    const gunHtml =
+      kit.inHub || kit.pistolDrawn
+        ? ''
+        : this.touchMode
+          ? `<span class="kit-chip ${kit.ammo === 0 ? 'empty' : ''}">${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`
+          : `<span class="kit-chip ${kit.ammo === 0 ? 'empty' : ''}"><kbd>R</kbd>${kit.strange ? 'RAIL' : '.38'} ${kit.ammo}/${kit.maxAmmo}</span>`;
 
     this.kitEl.innerHTML = `${discHtml}${lampHtml}${filmHtml}${gunHtml}`;
     this.kitVisible = true;
@@ -564,11 +568,11 @@ export class UIManager {
     }
     const label = strange
       ? this.touchMode
-        ? 'RECOVERED RAIL · FIRE'
-        : 'RECOVERED RAIL · LMB'
+        ? 'RECOVERED RAIL'
+        : 'RECOVERED RAIL'
       : this.touchMode
-        ? '.38 SERVICE · FIRE'
-        : '.38 SERVICE · LMB';
+        ? '.38 SERVICE'
+        : '.38 SERVICE';
     this.ammoEl.innerHTML = `<span class="ammo-lbl">${label}</span><div class="ammo-pips">${pips}</div>`;
     this.ammoEl.classList.remove('hidden');
   }

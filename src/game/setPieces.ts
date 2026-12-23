@@ -3,7 +3,7 @@ import { AudioEngine } from '../engine/audio';
 import { HorrorAudio } from '../engine/horrorAudio';
 import { invalidateLightCache } from '../engine/lightBudget';
 import { RadioVoiceEngine } from '../engine/radioVoice';
-import type { BlueTestWorld } from './blueTestWorld';
+import { BLUE_CORRIDOR_START_Z, BLUE_SHAFT_BOTTOM_Y, type BlueTestWorld } from './blueTestWorld';
 import type { VioletTestWorld } from './violetTestWorld';
 import { SoloWatcher } from './watchers';
 
@@ -73,7 +73,7 @@ export class BlueHall {
       a.t -= dt;
       if (a.t > 0 || !below) continue;
       if (a.door === 'R1') {
-        const at = new THREE.Vector3(1.6, pos.y + 1.1, -142);
+        const at = new THREE.Vector3(1.6, BLUE_SHAFT_BOTTOM_Y + 1.1, BLUE_CORRIDOR_START_Z - 10);
         for (let i = 0; i < 5; i++) {
           this.later(i * 170 + (i > 2 ? 420 : 0), () =>
             k.audio.playOneShot('sfx_clasp', { volume: 0.75, rate: 0.7 + (i % 2) * 0.14, maxDuration: 0.3, position: at })
@@ -85,8 +85,8 @@ export class BlueHall {
         k.horror.breath(-0.6, 1);
         this.later(1900, () => k.horror.breath(-0.6, 0.9, true));
         this.later(900, () => k.voice.line('blue_l2_air'));
-      } else {
-        k.horror.childHum(new THREE.Vector3(2.4, pos.y + 0.9, -162), 1.5);
+      } else if (a.door === 'R3') {
+        k.horror.childHum(new THREE.Vector3(2.4, BLUE_SHAFT_BOTTOM_Y + 0.9, BLUE_CORRIDOR_START_Z - 30), 1.5);
       }
     }
     this.answers = this.answers.filter((a) => a.t > 0);
@@ -102,14 +102,13 @@ export class BlueHall {
     this.t += dt;
     this.busy = this.act !== 'idle';
     this.figure.update(elapsed);
-    const floor = pos.y;
+    const floor = BLUE_SHAFT_BOTTOM_Y;
 
     switch (this.act) {
       case 'idle':
-        // One of the dead lamps, ahead, with somebody under it who has their back to you
-        // (Do NOT gate on !k.voice.busy — blue_all_doors_done plays right as the player walks out!)
-        if (this.t > 1.8 && pos.z < -133) {
-          const z = pos.z < -150 ? -141.5 : -136;
+        // One of the dead lamps, ahead of the player on the walk back, with somebody under it facing away
+        if (this.t > 1.8 && pos.z < BLUE_CORRIDOR_START_Z - 10) {
+          const z = pos.z < BLUE_CORRIDOR_START_Z - 24 ? BLUE_CORRIDOR_START_Z - 20 : BLUE_CORRIDOR_START_Z - 4;
           w.relight(z, 1);
           this.figure.group.position.set(0.15, floor, z - 0.3);
           this.figure.group.rotation.y = 0;
@@ -151,7 +150,7 @@ export class BlueHall {
       case 'walk':
         // Somebody in step with you, not quite. Behind, as far as you can tell.
         this.footfall(dt, pos, moving, cam.getWorldDirection(new THREE.Vector3()).setY(0).normalize().multiplyScalar(-2.4));
-        if (pos.z > -131.5 || this.t > 14) {
+        if (pos.z > BLUE_CORRIDOR_START_Z + 0.5 || this.t > 14) {
           // Brief <=0.22s lamp flicker + cold breath right behind your neck as the corridor ends.
           this.cut(0.18);
           k.horror.breath(0.28, 1.05, true);
@@ -166,7 +165,6 @@ export class BlueHall {
     const dur = Math.min(0.22, Math.max(0.08, sec));
     const k = this.kit;
     k.dark(dur);
-    k.lantern(true);
     k.audio.playOneShot('sfx_switch', { volume: 0.7, rate: 0.6 });
     this.later(Math.max(40, Math.round(dur * 1000) - 40), () =>
       k.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.85 })
@@ -182,8 +180,8 @@ export class BlueHall {
   }
 
   private finish(w: BlueTestWorld): void {
-    w.relight(-136, 0);
-    w.relight(-141.5, 0);
+    w.relight(BLUE_CORRIDOR_START_Z - 4, 0);
+    w.relight(BLUE_CORRIDOR_START_Z - 20, 0);
     this.figure.group.removeFromParent();
     this.kit.glitch(0.3);
     this.to('done');
@@ -235,8 +233,13 @@ export class WetFeet {
     this.mesh.count = 0;
   }
 
+  public setVisible(visible: boolean): void {
+    this.mesh.visible = visible;
+  }
+
   public reset(): void {
     this.mesh.removeFromParent();
+    this.mesh.visible = true;
     this.mesh.count = 0;
     this.n = 0;
     this.on = false;
@@ -261,12 +264,18 @@ export class WetFeet {
     if (!this.on) {
       this.on = true;
       scene.add(this.mesh);
-      // They have already walked up to you by the time you can look down
-      const d = Math.hypot(pos.x - from.x, pos.z - from.z);
-      const yaw = Math.atan2(-(pos.x - from.x), -(pos.z - from.z));
+      // Stamp only a short realistic lead-in behind the player (max 4.2m) so prints never cut across walls!
+      const rawDx = pos.x - from.x;
+      const rawDz = pos.z - from.z;
+      const rawD = Math.hypot(rawDx, rawDz);
+      const startDist = Math.min(rawD, 4.2);
+      const sx = rawD > 0.01 ? pos.x - (rawDx / rawD) * startDist : from.x;
+      const sz = rawD > 0.01 ? pos.z - (rawDz / rawD) * startDist : from.z;
+      const d = Math.hypot(pos.x - sx, pos.z - sz);
+      const yaw = Math.atan2(-(pos.x - sx), -(pos.z - sz));
       for (let i = 0; i < Math.floor((d - 1.3) / 0.62); i++) {
-        const t = (i * 0.62) / d;
-        this.stamp(THREE.MathUtils.lerp(from.x, pos.x, t), pos.y, THREE.MathUtils.lerp(from.z, pos.z, t), yaw);
+        const t = (i * 0.62) / Math.max(0.01, d);
+        this.stamp(THREE.MathUtils.lerp(sx, pos.x, t), pos.y, THREE.MathUtils.lerp(sz, pos.z, t), yaw);
       }
       this.last.copy(pos);
     }
@@ -492,8 +501,9 @@ export class ThirteenthFloor {
       this.corridor.visible = false;
       this.hallLight.removeFromParent();
       invalidateLightCache(w.scene);
-      // Place her prominently near the front-right side of the spacious cab so EVERY player sees her immediately!
-      g.position.set(cab.centerX + 0.92, cab.floorY, cab.doorZ - out * 1.15);
+      // Place her on the opposite side of the cab from the player so she NEVER spawns inside the camera!
+      const side = cam.position.x > cab.centerX ? -0.96 : 0.96;
+      g.position.set(cab.centerX + side, cab.floorY, cab.doorZ - out * 1.18);
       g.rotation.set(0, out > 0 ? 0 : Math.PI, 0);
       this.figure.rig?.head.rotation.set(0, 0, 0);
       this.figure.material.uniforms.uExposure.value = 0.64;
