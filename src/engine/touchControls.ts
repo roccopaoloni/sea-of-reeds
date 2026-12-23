@@ -77,6 +77,7 @@ export class TouchControls {
       <div class="tc-cluster" id="tc-cluster">
         <div class="tc-row tc-row-minor">
           <button type="button" class="tc-btn tc-small" id="tc-mic" aria-label="Hold to talk">MIC</button>
+          <button type="button" class="tc-btn tc-small" id="tc-tug" aria-label="Tug the cable">TUG</button>
           <button type="button" class="tc-btn tc-small" id="tc-run" aria-label="Toggle sprint">RUN</button>
           <button type="button" class="tc-btn tc-small" id="tc-crouch" aria-label="Toggle crouch">CROUCH</button>
           <button type="button" class="tc-btn tc-small" id="tc-lamp" aria-label="Toggle lantern">LAMP</button>
@@ -93,6 +94,7 @@ export class TouchControls {
       </div>
       <div class="tc-spectate hidden" id="tc-spectate">
         <button type="button" class="tc-btn tc-small" id="tc-prev" aria-label="Previous target">&#9664; PREV</button>
+        <button type="button" class="tc-btn tc-small" id="tc-knock" aria-label="Knock">KNOCK</button>
         <button type="button" class="tc-btn tc-small" id="tc-next" aria-label="Next target">NEXT &#9654;</button>
       </div>
     `;
@@ -123,6 +125,13 @@ export class TouchControls {
       this.opts.onPause();
     });
     this.bindButton(q('#tc-use'), () => {
+      this.input.setVirtualKey('KeyE', true);
+      return () => this.input.setVirtualKey('KeyE', false);
+    });
+    this.bindButton(q('#tc-tug'), () => {
+      this.input.tapVirtual('KeyT');
+    });
+    this.bindButton(q('#tc-knock'), () => {
       this.input.tapVirtual('KeyE');
     });
     this.bindButton(q('#tc-lamp'), () => {
@@ -254,6 +263,7 @@ export class TouchControls {
     this.spectate.classList.toggle('hidden', !this.spectating);
     this.stick.classList.toggle('hidden', this.spectating);
     this.micBtn.classList.toggle('hidden', !this.online);
+    this.root.querySelector('#tc-tug')?.classList.toggle('hidden', !this.online);
     this.syncContextualButtons();
   }
 

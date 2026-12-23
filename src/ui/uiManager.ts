@@ -56,8 +56,8 @@ export interface UIActions {
   onStartYellowDirect: () => void;
   onStartRedDirect: () => void;
   onNewSubject: () => void;
-  getProgress: () => { stage: number; endings: string[]; started: boolean };
-  onHostLobby: () => Promise<void>;
+  getProgress: () => { stage: number; endings: string[]; started: boolean; coopStage: number };
+  onHostLobby: (stage?: number) => Promise<void>;
   onJoinLobby: (code: string) => Promise<void>;
   onCopyInviteLink: () => void;
   onLeaveLobby: () => void;
@@ -388,6 +388,11 @@ export class UIManager {
     }
     this.objectiveEl.textContent = shown;
     this.objectiveEl.classList.remove('hidden');
+  }
+
+  public clearToast(): void {
+    this.toastTimer = 0;
+    this.toastEl.classList.add('hidden');
   }
 
   public showToast(text: string, durationSec = 3.2): void {
@@ -774,71 +779,11 @@ export class UIManager {
     }, sec * 1000);
   }
 
-  public showLevelReport(title: string, o: { isHost: boolean; survivors: number; total: number; autoRetrySec?: number }): void {
-    this.beginModal('complete');
-    const wiped = o.survivors === 0;
-    const buttons = o.isHost
-      ? `${wiped ? '<button class="btn primary" id="r-retry">TRY AGAIN</button>' : ''}<button class="btn ${o.survivors ? 'primary' : ''}" id="r-hub">BACK TO THE ANNEX</button><button class="btn" id="r-leave">LEAVE LOBBY</button>`
-      : `<span class="dim">${wiped && o.autoRetrySec ? 'RECONNECTING SUBJECTS…' : 'WAITING FOR HOST'}</span><button class="btn" id="r-leave">LEAVE LOBBY</button>`;
-    const heading = wiped ? `${this.esc(title)} · SIGNAL LOST` : this.esc(title);
-    const body = o.survivors
-      ? `${o.total} went in. ${o.survivors} came out.`
-      : o.autoRetrySec
-        ? 'All carrier signals lost. Retrying checkpoint…'
-        : 'No carrier signal.';
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:420px;">
-        <div class="modal-title">${heading}</div>
-        <p style="margin-bottom:18px;">${body}</p>
-        <div class="modal-actions">${buttons}</div>
-      </div></div>`;
-    for (const [id, fn] of [
-      ['r-retry', this.actions.onRetryReturnSprint],
-      ['r-hub', this.actions.onReturnToHub],
-      ['r-leave', this.actions.onLeaveLobby],
-    ] as const) {
-      this.modalEl.querySelector(`#${id}`)?.addEventListener('click', () => {
-        this.actions.onClickSound();
-        fn();
-      });
-    }
-  }
-
-  /** Hard VHS/tether carrier loss screen with direct retry for Blue & Green end-of-level deaths. */
-  public showSignalLost(reason: 'watchers' | 'rift_closed' | 'giant_stare' | 'giant_close'): void {
-    this.cancelCard();
-    this.beginModal('complete');
-    const detail =
-      reason === 'giant_stare'
-        ? 'OPTICAL OVERLOAD. FEED TERMINATED.'
-        : reason === 'giant_close'
-          ? 'TETHER SEVERED. NO CARRIER.'
-          : reason === 'watchers'
-            ? 'CARRIER LOST. THIRTY-SEVEN FIGURES ON FINAL FRAME.'
-            : 'APERTURE CLOSED. TETHER SLACK.';
-    this.modalEl.innerHTML = `
-      <div class="modal-backdrop interactive"><div class="modal-box" style="max-width:440px;">
-        <div class="modal-title" style="letter-spacing:0.18em;">SIGNAL LOST</div>
-        <p style="margin-bottom:18px;opacity:0.86;">${this.esc(detail)}</p>
-        <div class="modal-actions">
-          <button class="btn primary" id="r-retry">TRY AGAIN</button>
-          <button class="btn" id="r-hub">BACK TO THE ANNEX</button>
-        </div>
-      </div></div>`;
-    for (const [id, fn] of [
-      ['r-retry', this.actions.onRetryReturnSprint],
-      ['r-hub', this.actions.onReturnToHub],
-    ] as const) {
-      this.modalEl.querySelector(`#${id}`)?.addEventListener('click', () => {
-        this.actions.onClickSound();
-        fn();
-      });
-    }
-  }
 
   public showLobbyModal(prefillCode = '', initialError = ''): void {
     this.cancelCard();
     this.beginModal('lobby');
+    const resume = this.actions.getProgress().coopStage;
     this.modalEl.innerHTML = `
       <div class="modal-backdrop interactive">
         <div class="modal-box" style="max-width: 480px;">
@@ -846,7 +791,10 @@ export class UIManager {
 
           <div class="lobby-section">
             <div class="lobby-label">OPEN AN ANNEX ROOM</div>
-            <button class="btn primary" id="mp-host">HOST SESSION</button>
+            <div class="lobby-join-row">
+              ${resume > 0 ? `<button class="btn primary" id="mp-resume">CONTINUE · ${DISC_COLORS[getRequiredCanonColor(resume)].shortLabel}</button>` : ''}
+              <button class="btn ${resume > 0 ? '' : 'primary'}" id="mp-host">${resume > 0 ? 'FROM THE START' : 'HOST SESSION'}</button>
+            </div>
           </div>
 
           <div class="lobby-section">
@@ -859,7 +807,7 @@ export class UIManager {
           </div>
 
           <div class="lobby-note">
-            Two to five subjects. ${this.hint('Hold <strong>V</strong> to talk', 'Hold <strong>MIC</strong> to talk')}: nearby it is your voice, far off it bleeds through the tether radio. ${this.hint('<strong>M</strong> mutes.', 'Mute from Settings.')} Count heads now and then.
+            Two to five subjects. ${this.hint('Hold <strong>V</strong> to talk', 'Hold <strong>MIC</strong> to talk')}: nearby it is your voice, far off it bleeds through the tether radio. ${this.hint('<strong>M</strong> mutes.', 'Mute from Settings.')} ${this.hint('<strong>T</strong> tugs the cable.', '<strong>TUG</strong> pulls the cable.')} If one of you goes down, their lantern stays lit: go back and pull.
           </div>
 
           <div class="modal-actions">
@@ -873,24 +821,28 @@ export class UIManager {
     const codeInp = this.modalEl.querySelector('#mp-code') as HTMLInputElement;
     const hostBtn = this.modalEl.querySelector('#mp-host') as HTMLButtonElement;
     const joinBtn = this.modalEl.querySelector('#mp-join') as HTMLButtonElement;
+    const resumeBtn = this.modalEl.querySelector<HTMLButtonElement>('#mp-resume');
 
     const setBusy = (busy: boolean, msg: string, isErr = false) => {
       hostBtn.disabled = busy;
+      if (resumeBtn) resumeBtn.disabled = busy;
       joinBtn.disabled = busy;
       codeInp.disabled = busy;
       statusEl.textContent = msg;
       statusEl.classList.toggle('err', isErr);
     };
 
-    hostBtn.addEventListener('click', async () => {
+    const host = async (stage: number) => {
       this.actions.onClickSound();
       setBusy(true, 'OPENING THE ROOM...');
       try {
-        await this.actions.onHostLobby();
+        await this.actions.onHostLobby(stage);
       } catch (err) {
         setBusy(false, (err as Error).message || 'Could not host lobby.', true);
       }
-    });
+    };
+    hostBtn.addEventListener('click', () => void host(0));
+    resumeBtn?.addEventListener('click', () => void host(resume));
 
     const triggerJoin = async () => {
       const code = codeInp.value.trim();

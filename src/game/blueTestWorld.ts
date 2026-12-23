@@ -211,6 +211,12 @@ export class BlueTestWorld {
   private giantAdvanceStep = 0;
   private giantKillCooldown = 0;
   private killedTargetIds = new Set<string>();
+
+  /** Hauled back out: it may be hunted again. */
+  public spareTarget(id: string): void {
+    this.killedTargetIds.delete(id);
+  }
+
   private watcherCloseTimer = 0;
   private watcherStaggerTimer = 0;
   private watcherBlinkTimer = 2.8;
@@ -361,6 +367,8 @@ export class BlueTestWorld {
     }
     if (!underground) return 'FOLLOW THE CABLE';
     const missing = this.getMissingBunkerDoorLabels();
+    // The last one is often a door that refused you before. Say which.
+    if (missing.length === 1) return `3/4 DOORS · ${missing[0]}`;
     return missing.length > 0 ? `${4 - missing.length}/4 DOORS` : 'BACK TO THE CABLE';
   }
 

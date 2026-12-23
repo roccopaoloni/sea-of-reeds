@@ -24,41 +24,48 @@ let reedTex: THREE.CanvasTexture | null = null;
 function makeReedTexture(): THREE.CanvasTexture {
   if (reedTex) return reedTex;
   const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 128;
+  c.width = 128;
+  c.height = 256;
   const g = c.getContext('2d')!;
   let s = 4021;
   const r = (): number => {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 4294967296;
   };
-  for (let i = 0; i < 17; i++) {
-    const x0 = 4 + r() * 56;
-    const lean = (r() - 0.5) * 18;
-    const top = 6 + r() * 46;
-    const v = 105 + Math.floor(r() * 80);
-    g.fillStyle = `rgb(${v},${Math.floor(v * 0.93)},${Math.floor(v * 0.7)})`;
-    for (let y = 127; y > top; y--) {
-      const t = (127 - y) / 121;
-      g.fillRect(Math.round(x0 + lean * t * t), y, t < 0.55 && r() > 0.25 ? 2 : 1, 1);
+  for (let i = 0; i < 21; i++) {
+    const x0 = 8 + r() * 112;
+    const lean = (r() - 0.5) * 34;
+    const top = 14 + r() * 92;
+    const v = 92 + Math.floor(r() * 80);
+    for (let y = 255; y > top; y--) {
+      const t = (255 - y) / 242;
+      const k = 0.55 + 0.45 * t;
+      g.fillStyle = `rgb(${Math.floor(v * k)},${Math.floor(v * 0.93 * k)},${Math.floor(v * 0.7 * k)})`;
+      g.fillRect(Math.round(x0 + lean * t * t), y, t < 0.4 ? 3 : t < 0.8 ? 2 : 1, 1);
     }
-    if (i % 3 !== 0) {
-      const hv = 62 + Math.floor(r() * 36);
-      g.fillStyle = `rgb(${hv},${Math.floor(hv * 0.78)},${Math.floor(hv * 0.6)})`;
-      const hx = Math.round(x0 + lean);
-      g.fillRect(hx - 1, Math.floor(top) - 4, 3, 14);
+    if (i % 5 < 2) {
+      // Seed head: a ragged brown spindle with the bare tip of the stalk standing out of it
+      const hv = 74 + Math.floor(r() * 34);
+      const hx = Math.round(x0 + lean * 0.96);
+      const len = 15 + Math.floor(r() * 9);
+      for (let k = 0; k < len; k++) {
+        const w = k < 2 || k > len - 3 ? 2 : 4;
+        const j = 0.9 + r() * 0.14;
+        g.fillStyle = `rgb(${Math.floor(hv * j)},${Math.floor(hv * 0.72 * j)},${Math.floor(hv * 0.5 * j)})`;
+        g.fillRect(hx - (w >> 1) + (r() > 0.8 ? 1 : 0), Math.floor(top) + 2 + k, w, 1);
+      }
     }
   }
   // Long dry blades folding over
-  for (let i = 0; i < 12; i++) {
-    const x0 = 6 + r() * 52;
-    const y0 = 34 + r() * 66;
+  for (let i = 0; i < 20; i++) {
+    const x0 = 12 + r() * 104;
+    const y0 = 68 + r() * 150;
     const dir = r() > 0.5 ? 1 : -1;
-    const v = 92 + Math.floor(r() * 70);
+    const v = 78 + Math.floor(r() * 66);
     g.fillStyle = `rgb(${v},${v},${Math.floor(v * 0.72)})`;
-    const len = 12 + r() * 16;
+    const len = 18 + r() * 26;
     for (let k = 0; k < len; k++) {
-      g.fillRect(Math.round(x0 + dir * k), Math.round(y0 - k * 0.8 + (k * k) / len), 2, 1);
+      g.fillRect(Math.round(x0 + dir * k), Math.round(y0 - k * 1.1 + (k * k * 1.3) / len), 2, k < len * 0.6 ? 2 : 1);
     }
   }
   reedTex = new THREE.CanvasTexture(c);

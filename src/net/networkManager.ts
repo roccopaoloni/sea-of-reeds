@@ -1,3 +1,4 @@
+import { wireSafe } from './wire';
 import Peer, { DataConnection, MediaConnection } from 'peerjs';
 import {
   DiscColor,
@@ -9,6 +10,7 @@ import {
 import {
   BlueActionPayload,
   BlueWorldSnapshot,
+  CoopEvent,
   DirectorHauntKind,
   GameArea,
   GiantSyncEvent,
@@ -139,6 +141,7 @@ export interface NetworkCallbacks {
   onDirectorHaunt: (targetId: string, kind: DirectorHauntKind) => void;
   onCameraFlash?: (peerId: string, pos: [number, number, number]) => void;
   onRemoteShot?: (peerId: string, pos: [number, number, number]) => void;
+  onCoop?: (ev: CoopEvent) => void;
   onPeerDisconnected: (peerId: string) => void;
   onHostDisconnected: (reason: string) => void;
   getBlueSnapshotForJoiner: () => BlueWorldSnapshot | undefined;
@@ -190,6 +193,7 @@ export class NetworkManager {
 
   private latestPoses: Map<string, PlayerPose> = new Map();
   private poseBroadcastAccum = 0;
+  private readonly sendErrorsSeen = new Set<string>();
   private nextDirectorHauntAt = 0;
   private lastDirectorHauntTarget = '';
 
@@ -227,7 +231,7 @@ export class NetworkManager {
     ]);
   }
 
-  public async hostLobby(preferredCode?: string): Promise<LobbySnapshot> {
+  public async hostLobby(preferredCode?: string, stage = 0): Promise<LobbySnapshot> {
     this.disconnect();
     const code = sanitizeRoomCode(preferredCode || generateRoomCode()) || generateRoomCode();
     const peerId = `${PEER_PREFIX}${code}`;
@@ -256,11 +260,11 @@ export class NetworkManager {
         this.myId = id;
         this.roomCode = code;
 
-        const required = getRequiredCanonColor(0);
+        const required = getRequiredCanonColor(stage);
         this.lobby = {
           roomCode: code,
           hostId: id,
-          canonStageIndex: 0,
+          canonStageIndex: stage,
           activeArea: 'hub',
           crossingColor: required,
           players: [
@@ -833,7 +837,7 @@ export class NetworkManager {
         const violetState = this.lobby.activeArea === 'violet' ? this.cb.getVioletSnapshotForJoiner() : undefined;
         const yellowState = this.lobby.activeArea === 'yellow' ? this.cb.getYellowSnapshotForJoiner?.() : undefined;
         const redState = this.lobby.activeArea === 'red' ? this.cb.getRedSnapshotForJoiner() : undefined;
-        conn.send({
+        conn.send(wireSafe({
           type: 'welcome',
           yourId: peerId,
           lobby: this.lobby,
@@ -843,7 +847,7 @@ export class NetworkManager {
           yellowState,
           redState,
           levelActions: this.levelLog,
-        } satisfies NetMessage);
+        } satisfies NetMessage));
 
         this.broadcastLobbyState();
         break;
@@ -908,6 +912,12 @@ export class NetworkManager {
         const fwd: NetMessage = { type: 'remote_shot', peerId: conn.peer, pos: msg.pos };
         this.broadcast(fwd);
         this.cb.onRemoteShot?.(conn.peer, msg.pos);
+        break;
+      }
+
+      case 'coop': {
+        const ev = msg.ev;
+        this.handleHostCoop('peerId' in ev ? { ...ev, peerId: conn.peer } : ev);
         break;
       }
 
@@ -1063,6 +1073,10 @@ export class NetworkManager {
 
       case 'remote_shot':
         if (msg.peerId !== this.myId) this.cb.onRemoteShot?.(msg.peerId, msg.pos);
+        break;
+
+      case 'coop':
+        this.cb.onCoop?.(msg.ev);
         break;
 
       default:
@@ -1335,6 +1349,30 @@ export class NetworkManager {
     }
   }
 
+  public sendCoop(ev: CoopEvent): void {
+    if (!this.isOnline()) return;
+    if (this.isHost()) this.handleHostCoop(ev);
+    else this.sendToHost({ type: 'coop', ev });
+  }
+
+  private handleHostCoop(ev: CoopEvent): void {
+    if (!this.lobby || this.lobby.activeArea === 'hub') return;
+    if (ev.kind === 'revive_req') {
+      const { targetId, peerId } = ev;
+      const dead = this.lobby.players.find((p) => p.id === targetId);
+      const puller = this.lobby.players.find((p) => p.id === peerId);
+      if (!dead || dead.alive || !puller?.alive || puller.extracted) return;
+      dead.alive = true;
+      dead.extracted = false;
+      this.broadcastLobbyState();
+      ev = { kind: 'revived', targetId: ev.targetId, pos: ev.pos };
+    } else if (ev.kind === 'revived') {
+      return;
+    }
+    this.broadcast({ type: 'coop', ev });
+    this.cb.onCoop?.(ev);
+  }
+
   public sendBlueAction(payload: Omit<BlueActionPayload, 'actorId'>): void {
     if (!this.isOnline()) return;
     const full: BlueActionPayload = { ...payload, actorId: this.myId };
@@ -1493,12 +1531,13 @@ export class NetworkManager {
   }
 
   private broadcast(msg: NetMessage): void {
+    const safe = wireSafe(msg);
     for (const conn of this.clientConns.values()) {
       if (conn.open) {
         try {
-          conn.send(msg);
-        } catch {
-          // ignore send errors on closing peer
+          conn.send(safe);
+        } catch (err) {
+          this.reportSendError(msg.type, err);
         }
       }
     }
@@ -1507,11 +1546,18 @@ export class NetworkManager {
   private sendToHost(msg: NetMessage): void {
     if (this.hostConn && this.hostConn.open) {
       try {
-        this.hostConn.send(msg);
-      } catch {
-        // ignore
+        this.hostConn.send(wireSafe(msg));
+      } catch (err) {
+        this.reportSendError(msg.type, err);
       }
     }
+  }
+
+  /** A closing peer may throw here, but so does a message that cannot be packed: say so once per type. */
+  private reportSendError(type: string, err: unknown): void {
+    if (this.sendErrorsSeen.has(type)) return;
+    this.sendErrorsSeen.add(type);
+    console.warn(`[net] could not send ${type}`, err);
   }
 
   public disconnect(): void {

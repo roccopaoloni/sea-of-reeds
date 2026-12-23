@@ -24,6 +24,8 @@ A first-person horror adventure set in E-093: an alternate Earth that ended deca
 5. **Lo-fi is the horror language.** The PS1 look is not nostalgia for its own sake; it is the texture of recovered footage, bad video and things seen at the edge of resolution.
 6. **The file is the game.** The source is a dossier. Documents, terminals and the journal are the interface, not decoration.
 
+7. **Someone else is on the cable.** Co-op is the main way to play. Each player sees something the others do not, a lost teammate can be pulled back, and the group's own voices are a danger (D-065 to D-068).
+
 ## Experience goals
 
 - Long stretches of quiet, wind and scale, punctured by short, legible danger.

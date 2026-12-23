@@ -467,3 +467,51 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
   - **Red, the mirror:** the reflection stops copying you when you move. If you stand still for long enough, it moves first.
 - Rationale: Quiet is only frightening when it pays off. Each of these uses something the player is already doing: walking, hiding, looking.
 - Consequences: Figures on these walks must be placed where the player is facing. The first version of the Blue walk put one behind a player who had no reason to turn, and nobody would have seen it.
+
+## D-065 - Co-op is the main way to play
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Every scene is judged first by what it is like with somebody else there. Solo stays complete.
+- Rationale: Until now co-op was the solo game with company. Nothing needed a second person.
+
+## D-066 - The dead can be pulled back (`coop.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: A dead player's lantern stays lit where they fell. Holding E hauls them out. It takes longer each time and is loud. Replaces spectating until the round ends.
+- Rationale: Spectating punished whoever died first. Going back for someone is the best decision a co-op horror game can offer.
+
+## D-067 - Players do not all see the same thing (`coop.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: The rider is hidden from its victim only. The double is seen by its victim only. Some cable tugs come from nobody.
+- Rationale: It makes players talk to each other, and doubt what they are told.
+
+## D-068 - Violet ends on a silent walk, not a chase (`violetFinale.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: A blind giant listens over the avenue. Walk while it breathes; stand still and stay silent when it stops. One escort is lost each silence. A fifth lamp waits at the glass. **Replaces the expressway bellow, chase and shooting.**
+- Rationale: The chase was wacky and only running and shooting. Violet's idea is a count that comes out wrong, and its ending should be that idea.
+
+## D-069 - Nothing in the city is a joke (`violetOuterCity.ts`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Pose gags, floating letters, gnomes, duck, toaster, cone, popcorn, coffee boost and joke toasts are gone. What stays reacts quietly and once.
+- Rationale: One laugh costs several minutes of dread.
+
+## D-070 - Groups can stop and come back (`coopStage`)
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: The host's furthest co-op stage is saved, and the lobby offers CONTINUE or FROM THE START.
+- Rationale: Few groups finish five crossings in one sitting.
+
+## D-071 - Failure is a black card
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Death and wipes show one line on black, then retry automatically. No menus or report screens. Only the person reading a document sees it.
+- Rationale: Menus let the player out of the game at its worst moment.
+
+## D-072 - Clean numbers at the network boundary
+- Date: 2026-12-23
+- Status: Accepted & Implemented
+- Decision: Every outgoing game message passes through `wireSafe`: tiny and non-finite numbers become 0. Send errors are logged once per message type.
+- Rationale: One easing value that never reached zero froze every teammate after about four minutes, and the error was swallowed.

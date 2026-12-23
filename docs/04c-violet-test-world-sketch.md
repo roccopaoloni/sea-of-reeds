@@ -63,6 +63,9 @@ Design principles:
 - Articulated low-poly squad model (`37 meshes`, `207 KB`) built strictly to `04a-art-direction-spec.md`: Cold War steel M1 helmet, khaki rubber hood-mask with brass eyepieces & side filter canister, dark waxed-canvas parka, leather ammo webbing, wireless video transmitter backpack + whip antenna, red-LED shoulder camera, and 1960s wood-and-steel automatic battle rifle.
 
 ### 8. Expressway Climax — Colossal Crawling Torso Unclean (`violet_unclean_torso.glb`)
+
+> **Superseded by D-068.** The bellowing expressway chase was removed. The walk home is now the listening walk; see `10-second-audit-coop-and-violet.md`. The render is kept as reference.
+
 ![Expressway Unclean Climax](reference/violet-test/08_expressway_unclean_climax.png)
 - Looking back down the avenue toward the raised South expressway (`Y = -36, Z = 13.5m`): the colossal faceless half-body torso Unclean tilts its blank oval head skyward to bellow, drips glossy brown gel (`V_Unclean_GelDrip_0..5`), and stretches its connected 3-segment elastic arm (`V_Unclean_Arm{Left,Right}_{Upper,Fore,Hand}`) straight down toward the asphalt street!
 

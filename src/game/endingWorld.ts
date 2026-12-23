@@ -119,7 +119,7 @@ export class EndingWorld extends LevelWorld {
 
     ps1ifyStatic(s);
     for (const x of [-1.5, 1.5]) {
-      const g = new Figure('./models/violet_escort.glb');
+      const g = new Figure('./models/violet_escort.glb', { hide: ['ShoulderCam', 'CamLens', 'CamREC'] });
       g.group.position.set(x, 0, -2.55);
       g.group.rotation.y = -x * 0.28;
       this.people.push(g);

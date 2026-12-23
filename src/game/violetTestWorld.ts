@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FinaleCallbacks, FinaleSync, VioletFinale } from './violetFinale';
 import { DISC_COLORS } from '../content/intake';
 import { loadGLBModel, loadGLBWithAnimations } from '../engine/assetLoader';
 import { batchStatic } from '../engine/batchStatic';
@@ -19,7 +20,7 @@ import {
   loadAllWatcherProtos,
   watcherKindFor,
 } from './horrorModels';
-import { animateGiantCrawl, animateGiantExpresswayClimax } from './giantAnimator';
+import { animateGiantCrawl } from './giantAnimator';
 
 export type VioletZone = 'street' | 'lobby' | 'floor114' | 'floor74';
 
@@ -63,7 +64,6 @@ export interface VioletTestCallbacks {
   onTakeLordsTearsBinder: () => void;
   onExpresswayBellow: () => void;
   onUncleanCaughtPlayer: () => void;
-  onClimaxPlayerGrazed?: () => void;
   onReturnTooEarly: () => void;
   onReturnThroughRift: () => void;
   onDiscoverBlankHouse?: () => void;
@@ -77,9 +77,7 @@ export interface VioletTestCallbacks {
   onEnterDowntown?: () => void;
   onCityEvent?: (id: string, pos?: THREE.Vector3) => void;
   onBlankWallKnock?: (pos: THREE.Vector3) => void;
-  onClimaxGuardMauled?: (guardNum: 1 | 2 | 3 | 4, pos: THREE.Vector3) => void;
-  onClimaxSlamImpact?: (pos: THREE.Vector3, nearPlayer: boolean) => void;
-  onClimaxGuardShot?: (pos: THREE.Vector3) => void;
+  finale: Omit<FinaleCallbacks, 'onTaken'>;
   onSeepWhisper?: (pos: THREE.Vector3) => void;
   onSeepGrab?: (pos: THREE.Vector3) => void;
   onSeepShotHit?: (pos: THREE.Vector3) => void;
@@ -103,21 +101,13 @@ export interface VioletPlayerRef {
   id: string;
   slot: number;
   pos: THREE.Vector3;
+  running?: boolean;
 }
 
 export interface VioletClimaxSyncState {
   active: boolean;
-  stage: number;
   elapsed: number;
-  giantX: number;
-  giantY: number;
-  giantZ: number;
-  giantYaw: number;
-  crawlPhase: number;
-  stagger: number;
-  slamTimer: number;
-  slamTargetX: number;
-  slamTargetZ: number;
+  finale: FinaleSync;
 }
 
 export interface ElevatorCabInfo {
@@ -159,13 +149,6 @@ interface ElevatorDoorPair {
   rightBaseX: number;
 }
 
-interface GelDroplet {
-  mesh: THREE.Mesh;
-  velY: number;
-  life: number;
-  maxLife: number;
-}
-
 /**
  * Canon SCP-093 Violet Test World (Act 2 — "Downtown & X.E.A. Research Partners Inc."):
  * Combines our 6 Blender 5.3 authored GLBs with Level Blue's signature analog-horror
@@ -175,7 +158,7 @@ interface GelDroplet {
  * - 160 floating interior dust motes (intentionally absent in Floor 74's dust-free white hallway)
  * - Blue's exact 24-seg Lathe Achromatic Watchers (peering car face + 18 parting/closing chamber Watchers)
  * - Blue's exact Mist-Shroud Unclean Shader on the North & South expressway crawling torsos with elastic arms,
- *   evaporating brown gel drips, shootable face craters/liquid spray, and recovered found-footage epilogue!
+ *   the listening walk home (violetFinale.ts) and the recovered-camera epilogue.
  * - 4 articulated 1974 Foundation armed escort agents (co-op teammates replace NPC slots automatically)
  */
 export class VioletTestWorld {
@@ -191,6 +174,8 @@ export class VioletTestWorld {
   /** Emergency extraction rift opened by the retrieval team at the Arrival Block / Underpass edge during climax! */
   public readonly extractionRiftPos = new THREE.Vector3(0, 1.38, 78.0);
   public waitingForSquadOn74 = false;
+  /** Someone is still up in the tower. The walk home does not start without them. */
+  private squadUpstairs = false;
 
   private tex: BluePS1Textures;
   private cb: VioletTestCallbacks;
@@ -283,38 +268,13 @@ export class VioletTestWorld {
   private northUnclean: UncleanGiantRig | null = null;
   private northUncleanX = -46;
   private southUnclean: UncleanGiantRig | null = null;
-  private southUncleanReach = 0; // 0 = crouched on highway, 1 = arm slammed onto street!
-  private southUncleanStagger = 0;
-  private southUncleanBellowTimer = 0;
-  private southUncleanLungeTimer = 0;
-  private gelDroplets: GelDroplet[] = [];
-  private gelSharedGeo = new THREE.CylinderGeometry(0.024, 0.044, 0.46, 5);
-  private gelSpawnAccum = 0;
-  private brownSprayParticles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
 
   // Expanded Outer Blank-City Exploration + Climax FX
   private blankCity: VioletBlankCity;
   public playerSlowFactor = 1.0;
-  private caffeineBoostTimer = 0;
-
-  public grantCaffeineBoost(seconds = 20): void {
-    this.caffeineBoostTimer = Math.max(this.caffeineBoostTimer, seconds);
-  }
   private climaxElapsed = 0;
   private climaxStage = 0;
-  private climaxSlamTimer = 0;
-  private climaxSlamDustAccum = 0;
-  private climaxSlamTarget = new THREE.Vector3(0, 0.04, 4);
-  private climaxSlamShadow: THREE.Mesh;
-  private southUncleanCrawlPhase = 0;
-  private climaxBestPlayerZ = -22;
-  private climaxStallSec = 0;
-  private climaxWreckage = new THREE.Group();
-  private climaxDebris: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; rot: THREE.Vector3; life: number }> = [];
-  private climaxTracers: Array<{ mesh: THREE.Mesh; life: number; maxLife: number }> = [];
   private climaxAutoExtracted = false;
-  private climaxPlayerHits = 0;
-  private climaxHitInvuln = 0;
 
   // Functional sliding elevator doors + boarding state across all 3 floors (unified X = 3.5!)
   private elevatorDoors: Record<1 | 114 | 74, ElevatorDoorPair> = {
@@ -362,6 +322,9 @@ export class VioletTestWorld {
   public watchersPanicDone = false;
   public binderTaken = false;
   public climaxActive = false;
+  public readonly finale: VioletFinale;
+  private finaleDark = 0;
+  private finaleFogColor = new THREE.Color(0x0d0a14);
   public climaxKilledPlayer = false;
   public uncleanShotsHit = 0;
   public epilogueActive = false;
@@ -374,6 +337,13 @@ export class VioletTestWorld {
 
   constructor(cb: VioletTestCallbacks) {
     this.cb = cb;
+    this.finale = new VioletFinale(this.scene, {
+      ...cb.finale,
+      onTaken: () => {
+        this.climaxKilledPlayer = true;
+        this.cb.onUncleanCaughtPlayer();
+      },
+    });
     this.tex = createBluePS1Textures();
 
     this.fog = new THREE.FogExp2(0x2b223b, 0.0145);
@@ -433,20 +403,6 @@ export class VioletTestWorld {
     this.streetRoot.add(this.blankCity.root);
 
     // Diegetic darkening asphalt contact shadow under the Giant's looming slam arm (replaces arcade MMO floor ring!)
-    this.climaxSlamShadow = new THREE.Mesh(
-      new THREE.CircleGeometry(2.6, 18),
-      new THREE.MeshBasicMaterial({
-        color: 0x050408,
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
-      })
-    );
-    this.climaxSlamShadow.rotation.x = -Math.PI * 0.5;
-    this.climaxSlamShadow.position.set(0, 0.04, 0);
-    this.climaxSlamShadow.visible = false;
-    this.streetRoot.add(this.climaxSlamShadow);
-    this.streetRoot.add(this.climaxWreckage);
 
     this.buildColliders();
     this.setupInteractables();
@@ -614,6 +570,7 @@ export class VioletTestWorld {
       uniforms: {
         uTime: { value: 0 },
         uThreat: { value: 0 },
+        uDim: { value: 1 },
       },
       vertexShader: `
         varying vec3 vDir;
@@ -625,6 +582,7 @@ export class VioletTestWorld {
       fragmentShader: `
         uniform float uTime;
         uniform float uThreat;
+        uniform float uDim;
         varying vec3 vDir;
         float hash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -656,7 +614,7 @@ export class VioletTestWorld {
 
           float haze = smoothstep(0.18, -0.04, y);
           col = mix(col, vec3(0.169, 0.133, 0.231), haze);
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(col * uDim, 1.0);
         }
       `,
     });
@@ -1913,6 +1871,8 @@ export class VioletTestWorld {
         });
       }
 
+      await this.finale.load();
+
       // 6. Instantiate Unified Dark Fog-Shrouded Unclean Giants with DEDICATED materials
       //    so South Giant's dynamic uGroundY on the street NEVER half-dissolves it when shot or descending!
       this.uncleanMistMat = this.createUncleanMistMaterial();
@@ -1974,7 +1934,7 @@ export class VioletTestWorld {
 
       this.loaded = true;
       this.refreshEscortVisibility();
-      batchStatic(this.scene, this);
+      batchStatic(this.scene, this, 64, 1000); // a whole city: far fewer, larger pieces
       this.buildElevatorDisplays();
     } catch (err) {
       console.error('[VioletTestWorld] Failed to load Blender GLBs:', err);
@@ -2798,9 +2758,6 @@ export class VioletTestWorld {
       }
 
       case 'pistol_shot': {
-        if (hitUnclean) {
-          this.recordUncleanShotHit();
-        }
         break;
       }
 
@@ -3003,122 +2960,6 @@ export class VioletTestWorld {
     }
   }
 
-  /**
-   * Fire at the colossal South expressway Unclean OR any active Tears-Husk stalker:
-   * Leaves dark bullet craters on the Giant's smooth featureless face, sprays less-viscous brown fluid,
-   * and staggers either the Giant or a rushing Tears-Husk!
-   */
-  public fireAtUnclean(camera: THREE.Camera, applyLocally = true): boolean {
-    const camPos = new THREE.Vector3();
-    const camDir = new THREE.Vector3();
-    camera.getWorldPosition(camPos);
-    camera.getWorldDirection(camDir);
-
-    // 1. (Floor 74 seep removed — it went nowhere and just sat in the aisle.)
-
-    // 2. Check Colossal Unclean Giant (face, torso, or slamming hand) during Street Climax
-    if (!this.climaxActive || !this.southUnclean || !this.southUnclean.root.visible) return false;
-
-    const raycaster = new THREE.Raycaster(camPos, camDir, 1.0, 140.0);
-    const hits = raycaster.intersectObjects(this.southUnclean.hitMeshes, false);
-
-    const headWorld = new THREE.Vector3(0, 12, 22);
-    if (this.southUnclean.head) {
-      this.southUnclean.head.getWorldPosition(headWorld);
-    }
-    const toHead = headWorld.clone().sub(camPos);
-    const dot = toHead.normalize().dot(camDir);
-    if (hits.length === 0 && dot < 0.80) return false;
-
-    if (applyLocally) {
-      this.recordUncleanShotHit();
-    }
-    return true;
-  }
-
-  /** Spawn a crisp glowing tracer streak from an escort agent's rifle barrel straight into the Colossal Giant! */
-  private spawnGuardTracer(from: THREE.Vector3, to: THREE.Vector3): void {
-    const dir = to.clone().sub(from);
-    const len = dir.length();
-    if (len < 0.5) return;
-    const geo = new THREE.CylinderGeometry(0.025, 0.045, len, 4);
-    geo.rotateX(Math.PI * 0.5);
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffdf88,
-      transparent: true,
-      opacity: 0.92,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const beam = new THREE.Mesh(geo, mat);
-    beam.position.copy(from).addScaledVector(dir, 0.5);
-    beam.lookAt(to);
-    this.scene.add(beam);
-    this.climaxTracers.push({ mesh: beam, life: 0.09, maxLife: 0.09 });
-  }
-
-  private spawnIchorBurst(origin: THREE.Vector3, count: number, colorHex = 0x4b2810): void {
-    const sprayMat = new THREE.MeshBasicMaterial({ color: colorHex });
-    for (let i = 0; i < count; i++) {
-      const drop = new THREE.Mesh(new THREE.SphereGeometry(0.16 + Math.random() * 0.14, 6, 6), sprayMat);
-      drop.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 1.0, (Math.random() - 0.5) * 1.4));
-      this.scene.add(drop);
-      this.brownSprayParticles.push({
-        mesh: drop,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 7.5, 2.0 + Math.random() * 4.8, (Math.random() - 0.5) * 7.5),
-        life: 0.9 + Math.random() * 0.45,
-      });
-    }
-  }
-
-  private spawnConcreteDebris(origin: THREE.Vector3, count: number): void {
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b3644, roughness: 0.94 });
-    for (let i = 0; i < count; i++) {
-      const sz = 0.09 + Math.random() * 0.14;
-      const chunk = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMat);
-      chunk.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 6.5, Math.random() * 1.6, (Math.random() - 0.5) * 2.5));
-      this.scene.add(chunk);
-      this.climaxDebris.push({
-        mesh: chunk,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 5.0, -4.5 - Math.random() * 4.0, -3.0 - Math.random() * 4.5),
-        rot: new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8),
-        life: 1.4,
-      });
-    }
-  }
-
-  private dropGuardWreckage(pos: THREE.Vector3, absorbed = false): void {
-    const darkStain = new THREE.Mesh(
-      new THREE.CircleGeometry(absorbed ? 1.05 : 1.35, 12),
-      new THREE.MeshBasicMaterial({ color: absorbed ? 0x2b160a : 0x260908, transparent: true, opacity: 0.88 })
-    );
-    darkStain.rotation.x = -Math.PI * 0.5;
-    darkStain.position.set(pos.x, 0.03, pos.z);
-    this.climaxWreckage.add(darkStain);
-
-    // Dropped service rifle & helmet resting on the wet asphalt
-    const rifle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.08, 0.86),
-      new THREE.MeshStandardMaterial({ color: 0x2a221c, roughness: 0.7 })
-    );
-    rifle.position.set(pos.x + 0.35, 0.06, pos.z + 0.2);
-    rifle.rotation.y = Math.random() * Math.PI;
-    this.climaxWreckage.add(rifle);
-
-    const helmet = new THREE.Mesh(
-      new THREE.SphereGeometry(0.16, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
-      new THREE.MeshStandardMaterial({ color: 0x2c332d, roughness: 0.65 })
-    );
-    helmet.position.set(pos.x - 0.28, 0.08, pos.z - 0.18);
-    helmet.rotation.z = 0.85;
-    this.climaxWreckage.add(helmet);
-
-    // Rolling tactical flashlight casting a frantic dying beam across the road!
-    const lamp = new THREE.PointLight(0xffdca0, 3.2, 8.5, 1.5);
-    lamp.position.set(pos.x + 0.15, 0.22, pos.z + 0.45);
-    this.climaxWreckage.add(lamp);
-  }
-
   private repositionRiftVisuals(pos: THREE.Vector3): void {
     if (this.entryRiftMesh) this.entryRiftMesh.position.copy(pos);
     if (this.entryRiftGlow) this.entryRiftGlow.position.set(pos.x, pos.y + 0.2, pos.z - 0.8);
@@ -3135,227 +2976,66 @@ export class VioletTestWorld {
     this.climaxAutoExtracted = false;
     this.climaxElapsed = 0;
     this.climaxStage = 0;
-    this.climaxPlayerHits = 0;
-    this.climaxHitInvuln = 0;
-    this.climaxSlamTimer = 3.2;
-    this.climaxSlamDustAccum = 0;
-    this.southUncleanCrawlPhase = 0;
-    this.climaxBestPlayerZ = -22.0;
-    this.climaxStallSec = 0;
-    this.southUncleanReach = 0;
-    this.southUncleanBellowTimer = 2.0;
-    this.southUncleanLungeTimer = 0;
-    this.southUncleanStagger = 0;
-    this.climaxWreckage.clear();
-    this.climaxSlamShadow.visible = false;
-    (this.climaxSlamShadow.material as THREE.MeshBasicMaterial).opacity = 0;
 
-    // Retrieval team opens the emergency extraction rift right at the South Arrival Block (Z = 78.0):
-    // ~98m intense sprint with all 4 escort stages spanning Z = -5 to Z = 68 — zero 222m empty wasteland!
+    // The retrieval team opened a nearer glass on the arrival block. Nothing marks it but its own light.
     this.repositionRiftVisuals(this.extractionRiftPos);
-    if (this.entryRiftBeacon) this.entryRiftBeacon.visible = true;
-    if (this.entryRiftGlow) this.entryRiftGlow.intensity = 6.5;
+    if (this.entryRiftBeacon) this.entryRiftBeacon.visible = false;
+    if (this.entryRiftGlow) this.entryRiftGlow.intensity = 4.2;
 
-    if (this.southUnclean) {
-      this.southUnclean.root.visible = true;
-      // Perched cleanly atop the raised South Expressway (Z = +36, Y = 15.3) facing straight down the avenue!
-      this.southUnclean.root.position.set(0, 15.3, 36.0);
-      this.southUnclean.root.rotation.set(0, 0, 0);
-      this.syncSouthUncleanGroundY(14.35);
-      if (this.southUncleanMistMat) {
-        this.southUncleanMistMat.uniforms.uCloseKill.value = 0.94;
-        this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
-      }
-    }
-
-    // Stage all 4 armed guards right outside X.E.A. laying down fierce covering fire as they leapfrog back!
-    const startPositions = [
-      new THREE.Vector3(-1.2, 0, -14.5), // Escort-1: Point man clearing the lane
-      new THREE.Vector3(-2.6, 0, -16.8), // Escort-2: Left flank covering fire behind cars
-      new THREE.Vector3(2.4, 0, -16.5),  // Escort-3: Right flank covering fire past silver car
-      new THREE.Vector3(-1.5, 0, -18.5), // Escort-4: Rear guard sprinting beside you (knocked down near Z=58!)
+    const at: Array<[number, number]> = [
+      [-1.0, -11.5],
+      [1.4, -13.2],
+      [-2.3, -15.0],
+      [1.0, -20.6],
     ];
     this.escorts.forEach((e, i) => {
       e.active = true;
-      e.fate = 'alive';
-      e.maulTimer = 0;
-      e.shotAccum = 0.15 * i;
-      e.muzzleLight.intensity = 0;
       e.root.rotation.set(0, 0, 0);
-      e.root.position.copy(startPositions[i % startPositions.length]);
-      e.targetPos.set(startPositions[i % startPositions.length].x, 0, this.extractionRiftPos.z - 2.0);
+      e.root.position.set(at[i][0], 0, at[i][1]);
+      e.muzzleLight.position.set(0.24, 1.0, 0.4);
     });
     this.refreshEscortVisibility();
-    this.spawnConcreteDebris(new THREE.Vector3(0, 14.0, 30.0), 14);
+    this.finale.start();
   }
 
-  /** Export host-authoritative Giant & climax state for co-op synchronization (prevents local Giant clones!). */
   public getClimaxSyncState(): VioletClimaxSyncState {
-    const g = this.southUnclean?.root;
-    return {
-      active: this.climaxActive,
-      stage: this.climaxStage,
-      elapsed: this.climaxElapsed,
-      giantX: g ? g.position.x : 0,
-      giantY: g ? g.position.y : 14.5,
-      giantZ: g ? g.position.z : 36.0,
-      giantYaw: g ? g.rotation.y : 0,
-      crawlPhase: this.southUncleanCrawlPhase,
-      stagger: this.southUncleanStagger,
-      slamTimer: this.climaxSlamTimer,
-      slamTargetX: this.climaxSlamTarget.x,
-      slamTargetZ: this.climaxSlamTarget.z,
-    };
+    return { active: this.climaxActive, elapsed: this.climaxElapsed, finale: this.finale.getSync() };
   }
 
-  /** Apply host-authoritative Giant & climax state on co-op clients so every squad member sees ONE Giant! */
+  /** The host owns the clock of the walk; everyone else follows it. */
   public applyClimaxSyncState(s: VioletClimaxSyncState): void {
-    if (s.active && !this.climaxActive) {
-      this.startClimaxAssault();
-    }
-    this.climaxStage = Math.max(this.climaxStage, s.stage);
+    if (s.active && !this.climaxActive) this.applyAction('expressway_bellow', undefined, { remote: true, silent: s.elapsed >= 8 });
+    if (!s.active) return;
     this.climaxElapsed = s.elapsed;
-    this.southUncleanCrawlPhase = s.crawlPhase;
-    this.southUncleanStagger = s.stagger;
-    this.climaxSlamTimer = s.slamTimer;
-    this.climaxSlamTarget.set(s.slamTargetX, 0.04, s.slamTargetZ);
-    if (this.southUnclean) {
-      this.southUnclean.root.visible = s.active;
-      this.southUnclean.root.position.lerp(new THREE.Vector3(s.giantX, s.giantY, s.giantZ), 0.45);
-      let yd = s.giantYaw - this.southUnclean.root.rotation.y;
-      while (yd > Math.PI) yd -= Math.PI * 2;
-      while (yd < -Math.PI) yd += Math.PI * 2;
-      this.southUnclean.root.rotation.y += yd * 0.45;
-    }
+    this.climaxStage = s.finale.taken;
+    this.finale.applySync(s.finale);
   }
 
-  public recordUncleanShotHit(): void {
-    this.uncleanShotsHit++;
-    this.southUncleanStagger = 2.2;
-    this.southUncleanLungeTimer = Math.max(0, this.southUncleanLungeTimer - 2.6);
-    if (this.southUnclean) {
-      // Dark bullet crater on the smooth featureless face
-      const mark = new THREE.Mesh(
-        new THREE.SphereGeometry(0.38, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0x160a05 })
-      );
-      const ang = (this.uncleanShotsHit - 1) * 1.45;
-      mark.position.set(Math.cos(ang) * 0.95, 1.5 + Math.sin(ang) * 1.1, 2.15);
-      this.southUnclean.woundMarks.add(mark);
-
-      // Spray of less-viscous brown liquid pouring forth from the facial wound!
-      const headW = new THREE.Vector3();
-      if (this.southUnclean.head) {
-        this.southUnclean.head.getWorldPosition(headW);
-      } else {
-        headW.set(0, 27, 36);
-      }
-      const sprayMat = new THREE.MeshBasicMaterial({ color: 0x4b2810 });
-      for (let i = 0; i < 8; i++) {
-        const drop = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 6), sprayMat);
-        drop.position.copy(headW).add(new THREE.Vector3((Math.random() - 0.5) * 2.2, (Math.random() - 0.5) * 1.8, -1.5));
-        this.scene.add(drop);
-        this.brownSprayParticles.push({
-          mesh: drop,
-          vel: new THREE.Vector3((Math.random() - 0.5) * 6.5, 1.5 + Math.random() * 4.0, -5.0 - Math.random() * 6.5),
-          life: 1.1,
-        });
-      }
-    }
+  /** A gunshot, or a footstep in the silence. It turns toward it. */
+  public finaleNoise(pos: THREE.Vector3): void {
+    if (this.climaxActive) this.finale.hear(pos, !this.isNetworkClient);
   }
 
   public resetForExpresswaySprintRetry(): void {
     this.currentFloor = 1;
     this.startClimaxAssault();
-    this.southUncleanBellowTimer = 0.8;
   }
 
-  private syncSouthUncleanGroundY(groundY: number): void {
-    if (this.southUncleanMistMat) {
-      this.southUncleanMistMat.uniforms.uGroundY.value = groundY;
-    }
-    if (!this.southUnclean) return;
-    this.southUnclean.root.traverse((o) => {
-      if (!(o instanceof THREE.Mesh)) return;
-      const mat = o.material as THREE.ShaderMaterial | undefined;
-      if (mat && mat.isShaderMaterial && mat.uniforms?.uGroundY) {
-        mat.uniforms.uGroundY.value = groundY;
-      }
-    });
-  }
-
-  /**
-   * Position the South expressway Unclean descending over Escort-4 for the canon recovered-camera epilogue!
-   */
-  public setEpiloguePose(elapsed: number, _duration: number): void {
+  /** Recovered camera: an empty avenue, the glass, and the one who was never sent. */
+  public setEpiloguePose(elapsed: number, dt: number): void {
     this.epilogueActive = true;
     for (const e of this.escorts) {
       e.root.visible = false;
       e.muzzleLight.intensity = 0;
     }
-    this.climaxSlamShadow.visible = false;
-
-    const FIGHT_END = 3.6;
-    const KNOCK_END = 5.0;
-    const CARD_END = 7.8;
-
-    if (elapsed < KNOCK_END) {
-      const g = this.southUnclean;
-      if (g) {
-        // Colossal Unclean towering atop the raised expressway facing SOUTH (+Z, rotY = PI) toward Escort-4's camera!
-        g.root.visible = true;
-        const swipe = THREE.MathUtils.clamp((elapsed - 2.4) / 1.1, 0, 1);
-        g.root.position.set(
-          THREE.MathUtils.lerp(0, -1.4, swipe),
-          THREE.MathUtils.lerp(15.4, 15.0, swipe),
-          THREE.MathUtils.lerp(36.0, 38.5, swipe)
-        );
-        g.root.rotation.set(0.0, Math.PI, THREE.MathUtils.lerp(0, -0.14, swipe));
-        animateGiantExpresswayClimax(g, this.southUncleanMistMat, {
-          elapsed,
-          bellowNorm: THREE.MathUtils.clamp(1.0 - elapsed / 2.2, 0, 1),
-          reach: 0.35 + swipe * 0.65,
-          staggerT: 0,
-        });
-        this.syncSouthUncleanGroundY(14.35);
-        if (this.southUncleanMistMat) {
-          this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
-          this.southUncleanMistMat.uniforms.uAlert.value = 1.0;
-          this.southUncleanMistMat.uniforms.uCloseKill.value = 0.92;
-        }
-      }
-      // Escort-1..3 firing from cover between Escort-4's bodycam and the overpass.
-      const cover: Array<[number, number]> = [
-        [-2.2, 50.5],
-        [2.6, 48.0],
-        [0.4, 43.5],
-      ];
-      for (let i = 0; i < 3; i++) {
-        const e = this.escorts[i];
-        if (!e) continue;
-        e.root.visible = true;
-        e.root.position.set(cover[i][0], 0, cover[i][1]);
-        e.root.rotation.set(0, Math.PI, 0); // face the giant (-Z)
-        e.fate = 'alive';
-        this.setEscortClip(e, 'Idle');
-        if (e.mixer) e.mixer.update(1 / 60);
-      }
-    } else {
-      // Giant gone after the blackout.
-      if (this.southUnclean) this.southUnclean.root.visible = false;
-      if (this.southUncleanMistMat) this.southUncleanMistMat.uniforms.uVisibility.value = 0.0;
-
-      if (elapsed >= CARD_END) {
-        // 65 seconds later: keep the emergency rift at Z = 78.0 (zero 73m teleport!), empty silent street!
-        this.repositionRiftVisuals(this.extractionRiftPos);
-        if (this.entryRiftBeacon) this.entryRiftBeacon.visible = true;
-        if (this.entryRiftGlow) this.entryRiftGlow.intensity = 5.4;
-      }
-    }
+    if (this.southUnclean) this.southUnclean.root.visible = false;
+    if (this.entryRiftBeacon) this.entryRiftBeacon.visible = false;
+    if (this.entryRiftGlow) this.entryRiftGlow.intensity = elapsed > 11.0 ? Math.max(0, 5 - (elapsed - 11.0) * 9) : 5;
+    this.finale.epilogue(elapsed, dt);
   }
 
   public getCurrentObjectiveHint(): string {
-    if (this.climaxActive) return 'THE GLASS';
+    if (this.climaxActive) return this.finale.listening ? 'DO NOT MOVE' : this.finale.phase === 'after' ? 'THE GLASS' : 'WALK';
     if (this.currentFloor === 1) {
       if (this.insideCleanCar) {
         if (!this.dashboardInspected) return 'READ THE DASH';
@@ -3369,8 +3049,8 @@ export class VioletTestWorld {
         if (!this.blankCity.hasReachedXeaPlaza) return 'TOWARD THE TOWER';
         return this.dirtyCarWiped ? 'ONE OF THEM IS CLEAN' : 'CHECK THE CARS';
       }
-      if (!this.lobbyPcLockedOut) return 'INTO THE TOWER';
-      return this.f114SouthViewed ? 'THE GLASS' : '114';
+      if (this.binderTaken) return this.squadUpstairs ? 'WAIT FOR THE OTHERS' : 'THE GLASS';
+      return this.lobbyPcLockedOut || this.f114SouthViewed ? '114' : 'INTO THE TOWER';
     }
     if (this.currentFloor === 114) {
       if (!this.f114SouthViewed) return 'THE WINDOWS';
@@ -3379,7 +3059,7 @@ export class VioletTestWorld {
     if (!this.borisizkiDoorOpened) return 'THE DOCTOR\'S DOOR';
     if (!this.c4Blown) return 'THE LOCKED DOOR';
     if (!this.chartMcZirkaRead || !this.chartFarafanRead) return 'THE CHARTS';
-    if (this.waitingForSquadOn74) return 'WAIT FOR SQUAD IN CHAMBER';
+    if (this.waitingForSquadOn74) return 'WAIT FOR THE OTHERS';
     if (!this.watchersPanicDone) return 'DO NOT MOVE';
     return this.binderTaken ? 'DOWN. ALL OF YOU.' : 'THE BINDER';
   }
@@ -3489,7 +3169,10 @@ export class VioletTestWorld {
       this.panicPhase = 'done';
     }
 
-    if (snap.climaxActive && !this.climaxActive) this.applyAction('expressway_bellow', undefined, silent);
+    // The snapshot can beat the event here. Someone who just missed it still has to be told the rule.
+    if (snap.climaxActive && !this.climaxActive) {
+      this.applyAction('expressway_bellow', undefined, snap.climaxElapsed < 8 ? { ...silent, silent: false } : silent);
+    }
     if (snap.climaxActive) {
       if (snap.climaxStage > this.climaxStage) this.climaxStage = snap.climaxStage;
       this.climaxElapsed = Math.max(this.climaxElapsed, snap.climaxElapsed);
@@ -3542,15 +3225,7 @@ export class VioletTestWorld {
     }
     if (this.southUncleanMistMat) {
       this.southUncleanMistMat.uniforms.uTime.value = elapsed;
-      this.southUncleanMistMat.uniforms.uAlert.value = this.climaxActive ? 0.92 : 0.0;
       this.southUncleanMistMat.uniforms.uMistScale.value = 0.0052;
-      this.southUncleanMistMat.uniforms.uBright.value = 1.65;
-      this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
-      this.southUncleanMistMat.uniforms.uCloseKill.value = this.climaxActive ? 0.94 : 0.4;
-      // Keep uGroundY pinned to the overpass deck (14.35) while perched so viscera NEVER hang underneath into mid-air!
-      const gy = this.climaxStage <= 1 ? 14.35 : -0.3;
-      this.syncSouthUncleanGroundY(gy);
-      this.southUncleanMistMat.uniforms.uStagger.value = THREE.MathUtils.clamp(this.southUncleanStagger / 2.2, 0, 1);
     }
     if (this.northUnclean) {
       this.northUnclean.fogShroudMat.uniforms.uTime.value = elapsed;
@@ -3558,7 +3233,6 @@ export class VioletTestWorld {
     }
     if (this.southUnclean) {
       this.southUnclean.fogShroudMat.uniforms.uTime.value = elapsed;
-      this.southUnclean.fogShroudMat.uniforms.uIntensity.value = this.climaxActive ? 0.38 : 0.85;
     }
 
     // Flicker elevator emergency lighting during Floor 13 stop!
@@ -3575,7 +3249,7 @@ export class VioletTestWorld {
     skyMat.uniforms.uTime.value = elapsed;
     skyMat.uniforms.uThreat.value = THREE.MathUtils.lerp(
       skyMat.uniforms.uThreat.value,
-      this.climaxActive ? 0.92 : this.panicPhase !== 'idle' && this.panicPhase !== 'done' ? 0.65 : 0.18,
+      this.climaxActive ? 0.0 : this.panicPhase !== 'idle' && this.panicPhase !== 'done' ? 0.65 : 0.18,
       dt * 1.4
     );
 
@@ -3589,7 +3263,9 @@ export class VioletTestWorld {
     }
     const targetFog =
       zone === 'street'
-        ? this.streetFogColor
+        ? this.climaxActive
+          ? this.finaleFogColor
+          : this.streetFogColor
         : zone === 'lobby'
           ? this.lobbyFogColor
           : zone === 'floor114'
@@ -3599,7 +3275,7 @@ export class VioletTestWorld {
               : this.clinicFogColor;
     const targetDensity =
       zone === 'street'
-        ? 0.0145
+        ? 0.0145 + this.finaleDark * 0.012
         : zone === 'lobby'
           ? 0.019
           : zone === 'floor114'
@@ -3611,10 +3287,11 @@ export class VioletTestWorld {
     this.fog.color.lerp(targetFog, Math.min(1, dt * 3.5));
     this.fog.density = THREE.MathUtils.lerp(this.fog.density, targetDensity, Math.min(1, dt * 3.5));
     (this.scene.background as THREE.Color).copy(this.fog.color);
+    (this.skyDome.material as THREE.ShaderMaterial).uniforms.uDim.value = 1 - this.finaleDark * 0.72;
 
     const targetHemi =
       zone === 'street'
-        ? 1.15
+        ? 1.15 - this.finaleDark * 0.78
         : zone === 'floor114'
           ? 0.68
           : zone === 'lobby'
@@ -3622,7 +3299,7 @@ export class VioletTestWorld {
             : inChamber
               ? 0.34
               : 0.52;
-    const targetSun = zone === 'street' ? 1.35 : zone === 'floor114' ? 0.85 : 0.0;
+    const targetSun = zone === 'street' ? 1.35 - this.finaleDark * 1.12 : zone === 'floor114' ? 0.85 : 0.0;
     this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, targetHemi, dt * 3.5);
     this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, targetSun, dt * 3.5);
 
@@ -3774,6 +3451,7 @@ export class VioletTestWorld {
       playersOn74.length > 0
         ? playersOn74.every((p) => inP74Chamber(p.pos))
         : inP74Chamber(playerPos);
+    this.squadUpstairs = (allPlayers ?? []).some((q) => q.pos.y > 10);
     this.waitingForSquadOn74 = this.panicPhase === 'pending' && playersOn74.length > 1 && !allInChamber;
     if (this.panicPhase === 'pending' && isPlaying && allInChamber) {
       if (!this.isNetworkClient) {
@@ -3834,10 +3512,6 @@ export class VioletTestWorld {
     this.updateEscorts(dt, playerPos, zone, allPlayers);
 
     // Update Expanded Outer Blank-City Exploration (pure eerie liminal dread — no out-of-place monsters!)
-    if (this.caffeineBoostTimer > 0) {
-      this.caffeineBoostTimer = Math.max(0, this.caffeineBoostTimer - dt);
-    }
-    this.playerSlowFactor = this.caffeineBoostTimer > 0 ? 1.24 : 1.0;
     const cityDread = this.blankCity.update(dt, elapsed, playerPos, camera, {
       active: zone === 'street' && isPlaying,
       climaxActive: this.climaxActive,
@@ -3889,73 +3563,15 @@ export class VioletTestWorld {
       zone === 'street' &&
       this.watchersPanicDone &&
       !this.climaxActive &&
-      playerPos.z > -20.5
+      playerPos.z > -20.5 &&
+      !this.squadUpstairs
     ) {
       this.emitOrRun('expressway_bellow', () => this.applyAction('expressway_bellow'));
     }
 
-    // Terrifying Multi-Stage Street Climax: Guards Mauled One by One + Giant Drops onto Avenue + Pursuing Husk!
+    this.finaleDark = this.climaxActive ? this.finale.darkness : 0;
     if (isPlaying && !this.epilogueActive && this.climaxActive && this.southUnclean && (!this.climaxKilledPlayer || isSpectating)) {
-      this.updateClimaxAssault(dt, elapsed, playerPos, zone, isSpectating);
-    }
-
-    // Update evaporating brown gel droplets, concrete debris & facial wound liquid spray particles
-    for (let i = this.gelDroplets.length - 1; i >= 0; i--) {
-      const d = this.gelDroplets[i];
-      d.life -= dt;
-      d.velY -= 9.5 * dt;
-      d.mesh.position.y += d.velY * dt;
-      const t = Math.max(0, d.life / d.maxLife);
-      (d.mesh.material as THREE.MeshBasicMaterial).opacity = t * 0.92;
-      d.mesh.scale.setScalar(0.5 + t * 0.5);
-      if (d.life <= 0) {
-        this.scene.remove(d.mesh);
-        (d.mesh.material as THREE.Material).dispose();
-        this.gelDroplets.splice(i, 1);
-      }
-    }
-    for (let i = this.brownSprayParticles.length - 1; i >= 0; i--) {
-      const p = this.brownSprayParticles[i];
-      p.life -= dt;
-      p.vel.y -= 11.0 * dt;
-      p.mesh.position.addScaledVector(p.vel, dt);
-      if (p.life <= 0) {
-        this.scene.remove(p.mesh);
-        p.mesh.geometry.dispose();
-        (p.mesh.material as THREE.Material).dispose();
-        this.brownSprayParticles.splice(i, 1);
-      }
-    }
-    for (let i = this.climaxDebris.length - 1; i >= 0; i--) {
-      const c = this.climaxDebris[i];
-      c.life -= dt;
-      c.vel.y -= 16.0 * dt;
-      c.mesh.position.addScaledVector(c.vel, dt);
-      c.mesh.rotation.x += c.rot.x * dt;
-      c.mesh.rotation.y += c.rot.y * dt;
-      if (c.mesh.position.y < 0.18) {
-        c.mesh.position.y = 0.18;
-        c.vel.y *= -0.25;
-        c.vel.x *= 0.6;
-        c.vel.z *= 0.6;
-      }
-      if (c.life <= 0) {
-        this.scene.remove(c.mesh);
-        c.mesh.geometry.dispose();
-        (c.mesh.material as THREE.Material).dispose();
-        this.climaxDebris.splice(i, 1);
-      }
-    }
-    for (let i = this.climaxTracers.length - 1; i >= 0; i--) {
-      const tr = this.climaxTracers[i];
-      tr.life -= dt;
-      (tr.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (tr.life / tr.maxLife) * 0.92);
-      if (tr.life <= 0) {
-        this.scene.remove(tr.mesh);
-        tr.mesh.geometry.dispose();
-        (tr.mesh.material as THREE.Material).dispose();
-        this.climaxTracers.splice(i, 1);
-      }
+      this.updateClimaxAssault(dt, elapsed, playerPos, zone, isSpectating, allPlayers);
     }
 
     // Ambient baseline dread
@@ -3972,260 +3588,42 @@ export class VioletTestWorld {
     }
   }
 
-  /**
-   * Terrifying, cinematic, AND fair escape down bruised-violet Vesper Avenue:
-   * - Colossal 100%-solid Unclean Giant rears up on the Z=+36 Overpass, hurls concrete down, drops onto the
-   *   West flank (leaving the lane readable & escapable!), then drags its massive torso right behind your heels
-   *   past the overpass toward the glowing Violet Mirror Rift at Z=+69.5!
-   * - Active armed guards leapfrog behind cars firing visible tracer volleys into the Giant to stagger it;
-   *   Escort-4 gets slammed onto the asphalt near Z=+46 firing upward to set up the canon epilogue!
-   * - Fair 2-hit knockback resilience (no cheap 1-hit Husk/ring deaths!) and unmistakable glowing rift extraction!
-   */
-  private updateClimaxAssault(dt: number, elapsed: number, playerPos: THREE.Vector3, zone: VioletZone, isSpectating = false): void {
-    const giant = this.southUnclean!;
+  /** The walk home. See violetFinale.ts. */
+  private updateClimaxAssault(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    zone: VioletZone,
+    isSpectating: boolean,
+    allPlayers?: VioletPlayerRef[]
+  ): void {
     this.climaxElapsed += dt;
-    this.climaxHitInvuln = Math.max(0, this.climaxHitInvuln - dt);
-    this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, 0.98, dt * 2.2);
-
-    // Storm-dark yet legible oppressive fog & lighting shift during the final assault
-    this.fog.color.r = THREE.MathUtils.lerp(this.fog.color.r, 0x22 / 255, 1 - Math.exp(-1.4 * dt));
-    this.fog.color.g = THREE.MathUtils.lerp(this.fog.color.g, 0x18 / 255, 1 - Math.exp(-1.4 * dt));
-    this.fog.color.b = THREE.MathUtils.lerp(this.fog.color.b, 0x30 / 255, 1 - Math.exp(-1.4 * dt));
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, 0.016, 1 - Math.exp(-1.2 * dt));
-    (this.scene.background as THREE.Color).copy(this.fog.color);
-    this.hemi.intensity = THREE.MathUtils.lerp(this.hemi.intensity, 0.72, dt * 1.6);
-    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, 0.85, dt * 1.6);
-
-    if (this.southUncleanStagger > 0) {
-      this.southUncleanStagger = Math.max(0, this.southUncleanStagger - dt);
-    }
-    const staggerNorm = THREE.MathUtils.clamp(this.southUncleanStagger / 2.2, 0, 1);
-    const bellowNorm = THREE.MathUtils.clamp(this.southUncleanBellowTimer / 2.0, 0, 1);
-
-    if (this.southUncleanMistMat) {
-      this.southUncleanMistMat.uniforms.uAlert.value = Math.max(0.85, bellowNorm, this.southUncleanReach);
-      this.southUncleanMistMat.uniforms.uStagger.value = staggerNorm;
-      this.southUncleanMistMat.uniforms.uCloseKill.value = 0.94;
-      this.southUncleanMistMat.uniforms.uVisibility.value = 1.0;
-      this.syncSouthUncleanGroundY(this.climaxStage <= 1 ? 14.35 : -0.3);
-    }
-
-    const riftPos = this.extractionRiftPos;
-
-    // --- STAGE 0: Bellowing atop the Z=+36 Raised Expressway Overpass ---
-    if (this.southUncleanBellowTimer > 0) {
-      this.southUncleanBellowTimer = Math.max(0, this.southUncleanBellowTimer - dt);
-      giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, 15.4, dt * 1.6);
-      giant.root.position.z = THREE.MathUtils.lerp(giant.root.position.z, 34.5, dt * 1.4);
-      animateGiantExpresswayClimax(giant, this.southUncleanMistMat, {
-        elapsed,
-        bellowNorm,
-        reach: 0.28,
-        staggerT: staggerNorm,
-      });
-    } else {
-      const e1 = this.escorts[0];
-      const e2 = this.escorts[1];
-      const e3 = this.escorts[2];
-      const e4 = this.escorts[3];
-
-      // Tight 98m climax sprint (Z = -20 -> Extraction Rift at Z = 78.0) with all 4 escort stages spanning Z = -5..68!
-      // STAGE 1: Escort-1 breaks forward toward the overpass laying down tracers while concrete rains down!
-      if (this.climaxStage === 0 && (this.climaxElapsed > 2.0 || playerPos.z > -5.0)) {
-        this.climaxStage = 1;
-        this.spawnConcreteDebris(new THREE.Vector3(0, 13.0, 28.0), 10);
-        if (e1 && e1.root.visible) {
-          this.cb.onClimaxGuardMauled?.(1, e1.root.position.clone());
-        }
-      }
-
-      // STAGE 2: Giant HEAVES ITSELF OFF THE OVERPASS onto the West Flank (X=-7.2, Z=+22) with earth-shattering impact!
-      if (this.climaxStage === 1 && (this.climaxElapsed > 4.4 || playerPos.z > 10.0)) {
-        this.climaxStage = 2;
-        this.spawnConcreteDebris(new THREE.Vector3(-6.0, 9.0, 24.0), 14);
-        this.cb.onClimaxSlamImpact?.(new THREE.Vector3(-6.0, 0, 24.0), true);
-        if (e2 && e2.root.visible) {
-          this.cb.onClimaxGuardMauled?.(2, e2.root.position.clone());
-        }
-      }
-
-      // STAGE 3: Player passes under the overpass -> Giant turns & crawls RELENTLESSLY BEHIND YOU down Vesper Ave!
-      if (this.climaxStage === 2 && (this.climaxElapsed > 8.4 || playerPos.z > 32.0)) {
-        this.climaxStage = 3;
-        this.spawnConcreteDebris(new THREE.Vector3(0, 11.5, 36.0), 10);
-        this.cb.onClimaxSlamImpact?.(new THREE.Vector3(0, 0, 36.0), true);
-        if (e3 && e3.root.visible) {
-          this.cb.onClimaxGuardMauled?.(3, e3.root.position.clone());
-        }
-      }
-
-      // STAGE 4: Escort-4 (canon rear guard) gets clipped & knocked flat onto the asphalt near Z=+56..64 firing upward!
-      if (this.climaxStage === 3 && (this.climaxElapsed > 12.2 || playerPos.z > 50.0)) {
-        this.climaxStage = 4;
-        if (e4 && e4.root.visible && e4.fate === 'alive') {
-          e4.fate = 'pinned';
-          e4.maulTimer = 0;
-          e4.root.position.set(-1.4, 0.0, Math.max(52.0, Math.min(64.0, playerPos.z - 2.0)));
-          this.spawnConcreteDebris(e4.root.position.clone().add(new THREE.Vector3(0, 0.8, -1.5)), 8);
-          this.cb.onClimaxSlamImpact?.(e4.root.position.clone(), true);
-          this.cb.onClimaxGuardMauled?.(4, e4.root.position.clone());
-        }
-      }
-
-      // Drive the Colossal Unclean Giant's dramatic descent & terrifying street pursuit!
-      if (this.climaxStage <= 1) {
-        this.southUncleanReach = Math.min(1, this.southUncleanReach + dt * 0.65);
-        giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, 15.2, dt * 1.8);
-        giant.root.position.z = THREE.MathUtils.lerp(giant.root.position.z, 33.0, dt * 1.6);
-        animateGiantExpresswayClimax(giant, this.southUncleanMistMat, {
-          elapsed,
-          bellowNorm: 0,
-          reach: this.southUncleanReach,
-          staggerT: staggerNorm,
-        });
-      } else {
-        const prevGX = giant.root.position.x;
-        const prevGZ = giant.root.position.z;
-        const targetY = 0.0;
-        // Stage 2: Flanking on the West side of the plaza so the East/Center escape lane under the overpass is CLEAR!
-        // Stage 3+: Crawls right behind your heels down Vesper Avenue so glancing back fills the street with terror!
-        const desiredZ =
-          this.climaxStage === 2
-            ? Math.min(25.0, Math.max(12.0, playerPos.z + 10.0))
-            : Math.min(riftPos.z - 8.5, Math.max(24.0, playerPos.z - 9.5));
-        const desiredX =
-          this.climaxStage === 2
-            ? -3.2
-            : THREE.MathUtils.clamp(playerPos.x * 0.45, -3.2, 3.2);
-        const speedFactor = this.southUncleanStagger > 0 ? 0.45 : 2.15;
-
-        giant.root.position.y = THREE.MathUtils.lerp(giant.root.position.y, targetY, dt * 2.6);
-        giant.root.position.z = THREE.MathUtils.lerp(giant.root.position.z, desiredZ, dt * speedFactor);
-        giant.root.position.x = THREE.MathUtils.lerp(giant.root.position.x, desiredX, dt * 1.6);
-
-        // Advance crawl phase directly from actual world displacement (zero ice-skating!)
-        const displaced = Math.hypot(giant.root.position.x - prevGX, giant.root.position.z - prevGZ);
-        this.southUncleanCrawlPhase += displaced * 0.44 + dt * (this.southUncleanStagger > 0 ? 0.35 : 0.22);
-
-        const toP = Math.atan2(playerPos.x - giant.root.position.x, playerPos.z - giant.root.position.z);
-        const targetYaw = toP + Math.PI;
-        let yd = targetYaw - giant.root.rotation.y;
-        while (yd > Math.PI) yd -= Math.PI * 2;
-        while (yd < -Math.PI) yd += Math.PI * 2;
-        giant.root.rotation.y += yd * Math.min(1, dt * 3.4);
-
-        // Diegetic slam wind-up telegraph: Giant rears its colossal arm high blocking the dusk sky + darkening
-        // asphalt contact shadow + concrete dust bursts (ZERO tacky red MMO AoE floor ring!)
-        this.climaxSlamTimer -= dt * (this.southUncleanStagger > 0 ? 0.30 : 1.0);
-        let slamWindup = 0;
-        const shadowMat = this.climaxSlamShadow.material as THREE.MeshBasicMaterial;
-        if (this.climaxSlamTimer < 1.85 && this.climaxSlamTimer > 0) {
-          if (this.climaxSlamTimer > 1.75) {
-            const sideBias = (Math.random() < 0.5 ? -1 : 1) * (1.8 + Math.random() * 1.6);
-            this.climaxSlamTarget.set(
-              THREE.MathUtils.clamp(playerPos.x + sideBias, -5.8, 5.8),
-              0.04,
-              THREE.MathUtils.clamp(playerPos.z + 3.2, -10, riftPos.z - 5.5)
-            );
-            this.climaxSlamShadow.position.copy(this.climaxSlamTarget);
-          }
-          slamWindup = THREE.MathUtils.clamp(1.0 - this.climaxSlamTimer / 1.85, 0, 1);
-          this.climaxSlamShadow.visible = true;
-          shadowMat.opacity = 0.08 + slamWindup * 0.46;
-          this.climaxSlamShadow.scale.setScalar(1.35 - slamWindup * 0.35);
-          this.climaxSlamDustAccum += dt;
-          if (this.climaxSlamDustAccum > 0.24) {
-            this.climaxSlamDustAccum = 0;
-            this.spawnConcreteDebris(this.climaxSlamTarget.clone().add(new THREE.Vector3(0, 0.2, 0)), 2);
-          }
-        } else {
-          this.climaxSlamShadow.visible = false;
-          shadowMat.opacity = 0;
-        }
-
-        const baseRear = this.climaxStage >= 3 ? 0.42 : 0.22;
-        const { impact } = animateGiantCrawl(giant, this.southUncleanMistMat, {
-          elapsed,
-          phase: this.southUncleanCrawlPhase,
-          aggro: 1.0,
-          rear: Math.max(baseRear, slamWindup * 0.92),
-          staggerT: staggerNorm,
-          headYaw: THREE.MathUtils.clamp(yd, -0.6, 0.6),
-          headPitch: 0.24 + slamWindup * 0.32,
-          elasticStretch: 0.68 + slamWindup * 0.28,
-          seed: 9.3,
-        });
-        // Raise the Giant's colossal right arm high overhead blocking the twilight sky during slam wind-up! (+X = UP)
-        if (slamWindup > 0.02 && giant.armRU) {
-          giant.armRU.rotation.x += slamWindup * 0.92;
-          if (giant.armRF) giant.armRF.rotation.x += slamWindup * 0.35;
-        }
-
-        if (this.climaxSlamTimer <= 0) {
-          this.climaxSlamTimer = 4.2;
-          this.climaxSlamShadow.visible = false;
-          shadowMat.opacity = 0;
-          this.spawnIchorBurst(this.climaxSlamTarget.clone().add(new THREE.Vector3(0, 0.4, 0)), 12, 0x3b1f0b);
-          this.spawnConcreteDebris(this.climaxSlamTarget.clone().add(new THREE.Vector3(0, 0.6, 0)), 8);
-          const distToSlam = Math.hypot(playerPos.x - this.climaxSlamTarget.x, playerPos.z - this.climaxSlamTarget.z);
-          this.cb.onClimaxSlamImpact?.(this.climaxSlamTarget.clone(), distToSlam < 8.5);
-          if (!isSpectating && zone === 'street' && distToSlam < 1.75 && this.climaxHitInvuln <= 0 && playerPos.z < riftPos.z - 3.5) {
-            this.climaxPlayerHits++;
-            this.climaxHitInvuln = 2.8;
-            if (this.climaxPlayerHits >= 2) {
-              this.climaxKilledPlayer = true;
-              this.cb.onUncleanCaughtPlayer();
-              return;
-            } else {
-              this.cb.onClimaxPlayerGrazed?.();
-            }
-          }
-        } else if (impact > 0.85 && Math.random() < 0.35) {
-          this.cb.onClimaxSlamImpact?.(giant.root.position.clone(), Math.hypot(playerPos.x - giant.root.position.x, playerPos.z - giant.root.position.z) < 16.0);
-        }
-
-        // Fair progress-based stall check: ONLY catches players who stop moving south for 9s while Giant is within 14m!
-        const giantDist = Math.hypot(playerPos.x - giant.root.position.x, playerPos.z - giant.root.position.z);
-        if (playerPos.z > this.climaxBestPlayerZ + 0.6) {
-          this.climaxBestPlayerZ = playerPos.z;
-          this.climaxStallSec = 0;
-        } else if (giantDist < 14.0 && this.southUncleanStagger <= 0) {
-          this.climaxStallSec += dt;
-        } else {
-          this.climaxStallSec = Math.max(0, this.climaxStallSec - dt * 0.5);
-        }
-      }
-
-      // Fast-streaking wet ichor rain dripping off the Giant overhead (thin vertical streaks, NEVER floating spheres!)
-      this.gelSpawnAccum += dt;
-      if (this.gelSpawnAccum > 0.22 && this.gelDroplets.length < 16) {
-        this.gelSpawnAccum = 0;
-        const drop = new THREE.Mesh(
-          this.gelSharedGeo,
-          new THREE.MeshBasicMaterial({ color: 0x241208, transparent: true, opacity: 0.62 })
-        );
-        drop.position.set(
-          giant.root.position.x + (Math.random() - 0.5) * 9.0,
-          giant.root.position.y + 5.5 + Math.random() * 4.5,
-          giant.root.position.z + (Math.random() - 0.5) * 6.0
-        );
-        this.scene.add(drop);
-        this.gelDroplets.push({ mesh: drop, velY: -14.5, life: 0.85, maxLife: 0.85 });
-      }
-
-      // Generous auto-escape the instant the player reaches the emergency Violet Mirror Rift at Z = 78.0!
-      const distToRift = Math.hypot(playerPos.x - riftPos.x, playerPos.z - riftPos.z);
-      if (!isSpectating && !this.climaxAutoExtracted && zone === 'street' && distToRift < 3.4) {
-        this.climaxAutoExtracted = true;
-        this.cb.onReturnThroughRift();
-        return;
-      }
-
-      // Only hard-catch players who actually stall (no southward progress for 9s with Giant within 14m!)
-      if (!isSpectating && zone === 'street' && this.climaxStallSec >= 9.0 && distToRift > 4.0) {
-        this.climaxKilledPlayer = true;
-        this.cb.onUncleanCaughtPlayer();
-      }
+    const onFoot = !isSpectating && zone === 'street';
+    const squad = this.escorts
+      .filter((_, i) => i >= this.coopTeammateCount)
+      .map((e) => ({
+        root: e.root,
+        lamp: e.muzzleLight,
+        setClip: (c: 'Idle' | 'Walk') => this.setEscortClip(e, c),
+        tick: (d: number) => e.mixer?.update(d),
+      }));
+    const players = allPlayers?.length ? allPlayers : onFoot ? [{ id: 'local', slot: 1, pos: playerPos, running: this.finale.feet > 0.8 }] : [];
+    this.finale.update(
+      dt,
+      elapsed,
+      this.southUnclean!,
+      this.southUncleanMistMat,
+      squad,
+      players,
+      onFoot && !this.climaxKilledPlayer ? playerPos : null,
+      !this.isNetworkClient
+    );
+    this.climaxStage = this.finale.taken;
+    this.ambientDread = THREE.MathUtils.lerp(this.ambientDread, this.finale.phase === 'listen' ? 0.95 : 0.6, Math.min(1, dt * 1.6));
+    const rift = this.extractionRiftPos;
+    if (onFoot && !this.climaxAutoExtracted && Math.hypot(playerPos.x - rift.x, playerPos.z - rift.z) < 2.6) {
+      this.climaxAutoExtracted = true;
+      this.cb.onReturnThroughRift();
     }
   }
 
@@ -4345,7 +3743,7 @@ export class VioletTestWorld {
     allPlayers?: VioletPlayerRef[]
   ): void {
     if (!this.escortDeployed) return;
-    if (this.epilogueActive) return;
+    if (this.epilogueActive || this.climaxActive) return;
     const floorY =
       zone === 'floor114'
         ? VIOLET_F114_Y
@@ -4403,81 +3801,6 @@ export class VioletTestWorld {
       if (!e.root.visible) continue;
       e.muzzleLight.intensity = Math.max(0, e.muzzleLight.intensity - dt * 120);
 
-      // Active, heroic escort squad combat: visible rifle tracer volleys into the Giant + leapfrog cover + Escort-4 knockdown!
-      if (this.climaxActive) {
-        if (e.fate === 'dead') {
-          e.root.visible = false;
-          continue;
-        }
-        const giantTarget = new THREE.Vector3(0, 12, 34);
-        if (this.southUnclean) {
-          if (this.southUnclean.head) this.southUnclean.head.getWorldPosition(giantTarget);
-          else giantTarget.copy(this.southUnclean.root.position).add(new THREE.Vector3(0, 6.5, 0));
-        }
-
-        if (e.fate === 'pinned') {
-          // Escort-4 knocked flat onto the asphalt (YXZ Euler so yaw aligns cleanly with pitch!) firing desperate upward bursts!
-          this.setEscortClip(e, 'Idle');
-          e.root.rotation.order = 'YXZ';
-          e.root.position.y = THREE.MathUtils.lerp(e.root.position.y, 0.22, dt * 6);
-          e.root.rotation.x = THREE.MathUtils.lerp(e.root.rotation.x, -Math.PI * 0.42, dt * 6);
-          e.root.rotation.y = Math.atan2(giantTarget.x - e.root.position.x, giantTarget.z - e.root.position.z);
-          e.shotAccum += dt;
-          if (e.shotAccum > 0.26) {
-            e.shotAccum = 0;
-            e.muzzleLight.intensity = 34;
-            const muzzlePos = e.root.position.clone().add(new THREE.Vector3(0, 0.55, 0));
-            const aimPt = giantTarget.clone().add(new THREE.Vector3((Math.random() - 0.5) * 2.2, (Math.random() - 0.5) * 2.0, 0));
-            this.spawnGuardTracer(muzzlePos, aimPt);
-            this.spawnIchorBurst(aimPt, 2, 0x3b1f0b);
-            this.cb.onClimaxGuardShot?.(e.root.position.clone());
-          }
-          if (e.mixer) e.mixer.update(dt);
-          continue;
-        }
-
-        // Leapfrog tactical cover spots along Vesper Avenue (Z = 10..68) -> then fall back into the Emergency Rift (Z = 78.0)!
-        const holdSpots: Array<THREE.Vector3> = [
-          new THREE.Vector3(1.6, 0, 10.0),   // Escort-1 holds past clean car, then sprints through rift
-          new THREE.Vector3(-2.6, 0, 28.0),  // Escort-2 holds near overpass, covering player crossing under
-          new THREE.Vector3(3.2, 0, 48.0),   // Escort-3 holds south of overpass, covering final stretch
-          new THREE.Vector3(-1.4, 0, 62.0),  // Escort-4 stays rear guard near player until knocked down!
-        ];
-        const retreating = i < 3 && (this.climaxStage >= i + 1 && playerPos.z > holdSpots[i].z - 6.0);
-        if (retreating) {
-          e.targetPos.set(-1.2 + i * 1.2, 0, this.extractionRiftPos.z);
-          if (Math.hypot(e.root.position.x - e.targetPos.x, e.root.position.z - this.extractionRiftPos.z) < 1.6) {
-            e.fate = 'dead'; // Safely extracted through the violet mirror rift!
-            e.active = false;
-            e.root.visible = false;
-            continue;
-          }
-        } else {
-          e.targetPos.copy(holdSpots[i % holdSpots.length]);
-        }
-
-        // Only fire when planted & actually facing the Giant (never fire rifle tracers backwards out of their spines!)
-        const distToSpot = Math.hypot(e.targetPos.x - e.root.position.x, e.targetPos.z - e.root.position.z);
-        const toGx = giantTarget.x - e.root.position.x;
-        const toGz = giantTarget.z - e.root.position.z;
-        const toGLen = Math.hypot(toGx, toGz) || 1;
-        const faceDot = (Math.sin(e.root.rotation.y) * toGx + Math.cos(e.root.rotation.y) * toGz) / toGLen;
-        e.shotAccum += dt;
-        const fireRate = distToSpot < 2.2 ? 0.24 : 0.55;
-        if (e.shotAccum > fireRate && faceDot > 0.35 && !retreating) {
-          e.shotAccum = 0;
-          e.muzzleLight.intensity = 30;
-          const muzzlePos = e.root.position.clone().add(new THREE.Vector3(0, 1.38, 0));
-          const aimPt = giantTarget.clone().add(new THREE.Vector3((Math.random() - 0.5) * 2.6, (Math.random() - 0.5) * 2.4, 0));
-          this.spawnGuardTracer(muzzlePos, aimPt);
-          // Guards' rifle volleys visibly splatter brown ichor off the Giant & help keep it slightly off-balance!
-          if (Math.random() < 0.45) {
-            this.spawnIchorBurst(aimPt, 2, 0x3b1f0b);
-            this.southUncleanStagger = Math.max(this.southUncleanStagger, 0.35);
-          }
-          this.cb.onClimaxGuardShot?.(e.root.position.clone());
-        }
-      }
       const myVisibleIdx = visibleIdx++;
 
       // Pick which anchor position this escort follows (group centroid vs individual split teammate)
@@ -4490,7 +3813,6 @@ export class VioletTestWorld {
         e.targetPos.copy(this.getEscortCabSlot(boardingCab.floor, i));
       } else if (
         this.wirelessActive &&
-        !this.climaxActive &&
         (this.panicPhase === 'idle' || this.panicPhase === 'done')
       ) {
         const offsets = [
@@ -4535,11 +3857,7 @@ export class VioletTestWorld {
       const delta = steerGoal.clone().sub(e.root.position);
       delta.y = 0;
       const dist = delta.length();
-      const moveSpeed = this.climaxActive
-        ? e.isLeftBehindUnit
-          ? 5.0
-          : 6.4
-        : boardingCab
+      const moveSpeed = boardingCab
           ? 3.8
           : 3.4;
 
@@ -4590,10 +3908,7 @@ export class VioletTestWorld {
         if (boardingCab && this.isInsideElevatorCab(e.root.position, boardingCab.floor, 0.16)) {
           desiredYaw = boardingCab.faceYaw;
         } else {
-          const lookTarget =
-            this.climaxActive && this.southUnclean
-              ? this.southUnclean.root.position
-              : anchorPos;
+          const lookTarget = anchorPos;
           desiredYaw = Math.atan2(lookTarget.x - e.root.position.x, lookTarget.z - e.root.position.z);
         }
         let diff = desiredYaw - e.root.rotation.y;

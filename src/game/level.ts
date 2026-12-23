@@ -152,6 +152,9 @@ export abstract class LevelWorld {
     return false;
   }
   /** Back on your feet after being caught. */
+  /** This player was pulled back onto their feet by a teammate, mid-level. */
+  public revived(): void {}
+
   public retry(): void {}
   public enter(): void {}
 

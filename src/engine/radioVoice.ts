@@ -33,25 +33,13 @@ export class RadioVoiceEngine {
   private readonly captionOut: RadioCaption = { speaker: '', text: '', ghost: false };
 
   /**
-   * In multiplayer the tether-radio chatter gets in the way of voice chat and the group's
-   * own callouts, so only mechanically necessary Control lines are allowed through.
+   * Control talks to a squad as much as to one subject: the story, the warnings and the thing that is not
+   * Control all still speak. Only idle remarks about scenery are dropped, and nothing talks over a teammate.
    */
-  private static readonly MP_ESSENTIAL_PATTERNS: RegExp[] = [
-    /^hub_intro/,
-    /^hub_harness_ready/,
-    /ethernet/,
-    /keypad/,
-    /elevator/,
-    /retry/,
-    /incomplete/,
-    /harness/,
-    /charge/,
-    /c4/,
-    /vote/,
-    /stuck/,
-    /sprint_retry/,
-    /_wait$/,
-  ];
+  private static readonly MP_IDLE_PATTERNS: RegExp[] = [/_walk_\d/, /^violet_city_(?!mannequins|blank_house)/, /^photo_(first|nothing)$/];
+  /** Set by the app: is a teammate speaking right now? */
+  public busyWhile: (() => boolean) | null = null;
+  private holding = 0;
 
   private readonly radioSlices: Array<{ id: 'voice_nasa_1' | 'voice_nasa_2'; offset: number }> = [
     { id: 'voice_nasa_1', offset: 1.4 },
@@ -67,7 +55,7 @@ export class RadioVoiceEngine {
     });
   }
 
-  /** Suppress non-essential narration while playing with others. */
+  /** Drop idle remarks, and wait for people to finish talking, while playing with others. */
   public setMultiplayerMode(enabled: boolean): void {
     if (this.multiplayerMode === enabled) return;
     this.multiplayerMode = enabled;
@@ -75,7 +63,7 @@ export class RadioVoiceEngine {
   }
 
   private isAllowedInMultiplayer(id: string): boolean {
-    return RadioVoiceEngine.MP_ESSENTIAL_PATTERNS.some((re) => re.test(id));
+    return !RadioVoiceEngine.MP_IDLE_PATTERNS.some((re) => re.test(id));
   }
 
   /** Speak one line, or several in order. `interrupt` cuts off whatever is playing. */
@@ -114,11 +102,22 @@ export class RadioVoiceEngine {
   public clear(): void {
     this.queue = [];
     this.active = null;
+    this.holding = 0;
     this.nextNonce++;
     this.audio.stopActiveRadio();
   }
 
   private startNext(): void {
+    const next = this.queue[0];
+    if (next && this.multiplayerMode && this.busyWhile?.() && !SCRIPT[next]?.urgent) {
+      this.active = null;
+      this.holding = 4.5;
+      return;
+    }
+    this.playNext();
+  }
+
+  private playNext(): void {
     const id = this.queue.shift();
     if (!id) {
       this.active = null;
@@ -174,6 +173,13 @@ export class RadioVoiceEngine {
   }
 
   public update(dt: number): RadioCaption | null {
+    if (this.holding > 0 && !this.active) {
+      this.holding -= dt;
+      if (this.holding <= 0 || !this.busyWhile?.()) {
+        this.holding = 0;
+        this.playNext();
+      }
+    }
     if (!this.active) return null;
     // Pause countdown while fetching/decoding, with a 4.0s timeout so stalled fetches never freeze the queue
     if (this.active.loading) {

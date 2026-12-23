@@ -181,6 +181,7 @@ export type VioletActionType =
   | 'elevator_board_114'
   | 'elevator_board_74'
   | 'elevator_board_ground'
+  | 'elevator_depart'
   | 'elevator_go_114'
   | 'inspect_f114_tv'
   | 'view_f114_south'
@@ -201,6 +202,7 @@ export type VioletActionType =
   | 'take_lords_tears_binder'
   | 'elevator_go_ground'
   | 'expressway_bellow'
+  | 'finale_heard'
   | 'pistol_shot'
   | 'player_killed'
   | 'player_extracted';
@@ -209,6 +211,8 @@ export interface VioletActionPayload {
   action: VioletActionType;
   actorId: string;
   hitUnclean?: boolean;
+  /** Where a noise was made while something was listening for one. */
+  pos?: [number, number, number];
   /** Floor the actor stood on when pressing an elevator keypad (for rider-only elevator start). */
   fromFloor?: 1 | 114 | 74;
 }
@@ -320,6 +324,17 @@ export type NetMessage =
   | { type: 'director_haunt_req'; peerId: string; kind?: DirectorHauntKind }
   | { type: 'director_haunt'; targetId: string; kind?: DirectorHauntKind }
   | { type: 'camera_flash'; peerId: string; pos: [number, number, number] }
-  | { type: 'remote_shot'; peerId: string; pos: [number, number, number] };
+  | { type: 'remote_shot'; peerId: string; pos: [number, number, number] }
+  | { type: 'coop'; ev: CoopEvent };
+
+/** Everything that only happens because somebody else is on the cable. See game/coop.ts. */
+export type CoopEvent =
+  | { kind: 'tug'; peerId: string; pos: [number, number, number] }
+  | { kind: 'haul'; peerId: string; targetId: string; on: boolean }
+  | { kind: 'knock'; peerId: string; targetId: string; trick: 'knock' | 'lamp' }
+  | { kind: 'revive_req'; peerId: string; targetId: string; pos: [number, number, number] }
+  | { kind: 'revived'; targetId: string; pos: [number, number, number] }
+  | { kind: 'rider'; targetId: string; state: 'on' | 'seen' | 'caught' | 'gone' }
+  | { kind: 'double'; targetId: string };
 
 export type DirectorHauntKind = 'behind' | 'order' | 'silence';

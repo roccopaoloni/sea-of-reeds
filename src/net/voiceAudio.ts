@@ -1,3 +1,4 @@
+import { SpeechGate } from './speechGate';
 import * as THREE from 'three';
 import { AudioEngine } from '../engine/audio';
 import { GameSettings } from '../engine/settings';
@@ -66,6 +67,8 @@ export class VoiceAudioManager {
   private micState: MicState = 'idle';
   private pttHeld = false;
   private localSpeaking = false;
+  private gate = new SpeechGate();
+  private gateAt = 0;
 
   constructor(audio: AudioEngine, settings: GameSettings) {
     this.audio = audio;
@@ -184,8 +187,8 @@ export class VoiceAudioManager {
       this.localMicSource?.disconnect();
       this.localMicSource = ctx.createMediaStreamSource(stream);
       this.localAnalyser = ctx.createAnalyser();
-      this.localAnalyser.fftSize = 256;
-      this.localAnalyserData = new Uint8Array(new ArrayBuffer(this.localAnalyser.frequencyBinCount));
+      this.localAnalyser.fftSize = 1024;
+      this.localAnalyserData = new Uint8Array(new ArrayBuffer(this.localAnalyser.fftSize));
       this.localMicSource.connect(this.localAnalyser);
     } catch {
       // ignore analyser failure
@@ -474,13 +477,14 @@ export class VoiceAudioManager {
     // 1. Detect local voice activity
     if (this.isTransmitting() && this.localAnalyser && this.localAnalyserData) {
       this.localAnalyser.getByteTimeDomainData(this.localAnalyserData);
-      let peak = 0;
-      for (let i = 0; i < this.localAnalyserData.length; i++) {
-        const v = Math.abs(this.localAnalyserData[i] - 128) / 128;
-        if (v > peak) peak = v;
-      }
-      this.localSpeaking = peak > 0.045;
+      const t = performance.now();
+      const dt = Math.min(0.1, (t - this.gateAt) / 1000);
+      this.gateAt = t;
+      let echo = false;
+      for (const ch of this.remoteChannels.values()) echo ||= ch.isSpeaking;
+      this.localSpeaking = this.gate.update(this.localAnalyserData, dt, echo);
     } else {
+      this.gate.close();
       this.localSpeaking = false;
     }
 

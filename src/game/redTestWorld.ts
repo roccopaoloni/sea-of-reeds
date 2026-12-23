@@ -1367,6 +1367,11 @@ export class RedTestWorld extends LevelWorld {
     this.host.voice.line('red_intro');
   }
 
+  public override revived(): void {
+    this.over = false;
+    this.hits = 0;
+  }
+
   public override retry(): void {
     this.clearTimers();
     this.hits = 0;
@@ -1922,7 +1927,7 @@ export class RedTestWorld extends LevelWorld {
     this.objective = !this.breachTriggered
       ? 'THROUGH THE VAT HALL'
       : done < 2
-        ? `BLEED THE STEAM VALVES (${done}/2)`
+        ? `THE VALVES · ${done}/2`
         : 'SEAL THE BLAST DOOR';
 
     this.tanked.headLead = 1;
@@ -2082,8 +2087,8 @@ export class RedTestWorld extends LevelWorld {
     const voteStatus =
       this.voteTimer >= 0
         ? `VOTES ${this.votes.size}/${this.voteTotal()}`
-        : this.mpVote() && this.offered
-          ? `VOTE TOGETHER · ${this.voteTotal()} PLAYERS`
+        : this.mpVote() && this.offered && this.voteTotal() > 1
+          ? 'DECIDE TOGETHER'
           : '';
     this.objective = this.offered ? (voteStatus ? `${voteStatus} · THE GLASS · THE PLINTH` : 'THE GLASS · THE PLINTH · BEHIND YOU') : '';
     this.proximity = THREE.MathUtils.lerp(this.proximity, this.mimic ? 0.22 : 0.72, dt * 2);

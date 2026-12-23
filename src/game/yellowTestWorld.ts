@@ -114,6 +114,8 @@ export class YellowTestWorld extends LevelWorld {
   /** Vault armory Auditor on Floor −54 (not the office silence monster anymore). */
   private auditor: TheAuditor;
   private grace = 0;
+  /** Times it has had this player in the vault. It only lets go twice. */
+  private vaultCatches = 0;
   private timers: number[] = [];
 
   private terminalRead = false;
@@ -1357,7 +1359,7 @@ export class YellowTestWorld extends LevelWorld {
         const hz = s.along === 'z' ? s.halfLen + 0.12 : WALK_W / 2 - M;
         if (Math.abs(x - s.x) <= hx && Math.abs(z - s.z) <= hz) return true;
       }
-      return [PATH[1], PATH[2]].some(([cx, cz]) => Math.abs(x - cx) <= WALK_W / 2 - M + 0.12 && Math.abs(z - cz) <= WALK_W / 2 - M + 0.12);
+      return [PATH[1], PATH[2]].some(([cx, cz]) => Math.abs(x - cx) <= WALK_W / 2 && Math.abs(z - cz) <= WALK_W / 2);
     };
     if (solid(pos.x, pos.z)) return;
     if (solid(pos.x, prev.z)) pos.z = prev.z;
@@ -1406,6 +1408,7 @@ export class YellowTestWorld extends LevelWorld {
       const mp = this.auditor.group.position;
       const d = Math.hypot(mp.x - this._vA.x, mp.z - this._vA.z);
       const aim = this.facing(cam, new THREE.Vector3(mp.x, mp.y + 1.35, mp.z));
+      cam.getWorldPosition(this._vA); // facing() used it as scratch
       const clearLOS = hasLineOfSight(this._vA.x, this._vA.z, mp.x, mp.z, mp.y + 1.3, this.walls.safe, 0.04);
       if (d < 24 && aim > 0.9 && clearLOS) {
         this.host.act('auditor_shot');
@@ -1548,6 +1551,12 @@ export class YellowTestWorld extends LevelWorld {
     }
   }
 
+  public override revived(): void {
+    this.over = false;
+    this.falling = false;
+    this.grace = 4;
+  }
+
   public override retry(): void {
     const p = this.host.player;
     this.clearTimers();
@@ -1638,7 +1647,8 @@ export class YellowTestWorld extends LevelWorld {
       }
     }
 
-    if (this.auditor.active && !this.over) {
+    // After it lets you go it stands at the far end and waits. That is your moment to raise the gun.
+    if (this.auditor.active && !this.over && !(this.grace > 0 && this.vaultCatches > 0)) {
       const extra = (h.extraPlayers?.() ?? [])
         .filter((ep) => Math.abs(ep.pos.y - FLOORS.safe) < 3.0)
         .map((ep) => ({
@@ -1659,7 +1669,16 @@ export class YellowTestWorld extends LevelWorld {
         if (res.alerted) h.glitch(0.28);
       }
       if (res.caught) {
-        // Static catch, NOT an eaten-respawn loop: it flings you back to the safe end & refills revolver so zero-ammo never softlocks!
+        if (++this.vaultCatches >= 3) {
+          this.vaultCatches = 0;
+          this.over = true;
+          this.auditor.place(new THREE.Vector3(CAB.x, FLOORS.safe, z0 + 2.1), 0);
+          h.horror.auditorScrape(p.pos, true);
+          h.horror.stinger(1.2, 1.5);
+          h.taken();
+          return;
+        }
+        // It puts you back at the safe with a loaded gun, so running dry can never strand you.
         this.auditor.place(new THREE.Vector3(CAB.x, FLOORS.safe, z0 + 2.1), 0);
         p.pos.set(CAB.x, FLOORS.safe, z0 + 15.4);
         p.yaw = Math.PI;
@@ -2220,9 +2239,6 @@ export class YellowTestWorld extends LevelWorld {
             this.copyCrackMesh.visible = true;
             (this.copyCrackMesh.material as THREE.MeshBasicMaterial).opacity = 0.28 + pi * 0.26;
           }
-          if (pi === 0) {
-            h.ui.showToast('IT IS POUNDING ON THE GLASS. FIRE — OR HOLD YOUR NERVE.', 3.0);
-          }
         }
       }
     }
@@ -2312,7 +2328,6 @@ export class YellowTestWorld extends LevelWorld {
         h.shake(0.045);
       } else {
         h.audio.playSubDrop(0.95, 2.2);
-        h.ui.showToast('YOU HELD YOUR FIRE. THE GLASS GOES DARK. TURN AROUND — THE MIRROR IS OPEN.', 4.0);
       }
       h.horror.glassStress(this._vA.set(PATH[3][0], y + 1.6, zGlass), 1.0);
       void h.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.6 });
@@ -2409,7 +2424,7 @@ export class YellowTestWorld extends LevelWorld {
       this.proximity = THREE.MathUtils.clamp(1 - Math.abs(s - REVEAL_AT) / 48, 0, 0.4);
       if (s > COLLAPSE_AT) this.startCollapse(s);
     } else if (this.deckPhase === 'collapsing') {
-      this.objective = 'RUN · THE GANTRY IS SHEARING';
+      this.objective = 'RUN';
       if (s > REVEAL_AT) {
         this.startReveal(s);
       } else {
@@ -2435,11 +2450,11 @@ export class YellowTestWorld extends LevelWorld {
 
     if (this.deckPhase === 'reveal') {
       this.objective = this.exitReady
-        ? 'TURN AROUND · STEP THROUGH THE MIRROR'
+        ? 'BEHIND YOU · THE GLASS'
         : this.copyShot
           ? 'LOOK AT ITS HAND'
           : this.revealT > 3.6
-            ? 'LMB · FIRE REVOLVER  (OR HOLD FIRE)'
+            ? 'SHOOT IT · OR DO NOT'
             : 'THE GLASS';
       this.updateReveal(h, dt, elapsed);
     }

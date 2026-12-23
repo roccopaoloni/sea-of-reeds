@@ -32,7 +32,7 @@ const tmpCenter = new THREE.Vector3();
  * for potato PCs, while deferring geometry cloning until a bucket has >=2 meshes and disposing
  * both temporary buffers and replaced non-cached geometries cleanly.
  */
-export function batchStatic(scene: THREE.Object3D, owner: object): void {
+export function batchStatic(scene: THREE.Object3D, owner: object, cellSize = CELL, cellHeight = 12): void {
   const held = heldBy(owner, scene);
   scene.updateMatrixWorld(true);
   const buckets = new Map<
@@ -71,7 +71,7 @@ export function batchStatic(scene: THREE.Object3D, owner: object): void {
 
     if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
     tmpCenter.copy(mesh.geometry.boundingSphere!.center).applyMatrix4(tmpMat);
-    const cell = `${Math.floor(tmpCenter.x / CELL)},${Math.floor(tmpCenter.y / 12)},${Math.floor(tmpCenter.z / CELL)}`;
+    const cell = `${Math.floor(tmpCenter.x / cellSize)},${Math.floor(tmpCenter.y / cellHeight)},${Math.floor(tmpCenter.z / cellSize)}`;
 
     const attrKey = Object.keys(mesh.geometry.attributes)
       .filter((n) => n === 'position' || n === 'normal' || n === 'uv' || n === 'uv1' || n === 'color')

@@ -16,6 +16,8 @@ export interface SavedGameState {
   lastLocation: 'hub' | 'blue_prologue';
   /** Index into the five colours: which one the mirror wants next. */
   stage: number;
+  /** The same, for the squad this machine last hosted. */
+  coopStage: number;
   started: boolean;
   toldAboutTone: boolean;
   endings: string[];
@@ -39,6 +41,7 @@ export function createDefaultState(): SavedGameState {
     lanternBattery: 100,
     lastLocation: 'hub',
     stage: 0,
+    coopStage: 0,
     started: false,
     toldAboutTone: false,
     endings: [],
@@ -75,6 +78,7 @@ export class GameStateStore {
       if (!(merged.discColor in DISC_COLORS)) merged.discColor = 'blue';
       if (typeof merged.stage !== 'number' || !Number.isFinite(merged.stage)) merged.stage = 0;
       merged.stage = Math.max(0, Math.min(4, Math.floor(merged.stage)));
+      merged.coopStage = Math.max(0, Math.min(4, Math.floor(Number(merged.coopStage) || 0)));
       if (!Array.isArray(merged.endings)) merged.endings = [];
       merged.endings = merged.endings.filter((e): e is string => typeof e === 'string');
       if (!Array.isArray(merged.discoveredDocs)) merged.discoveredDocs = [];
@@ -103,8 +107,8 @@ export class GameStateStore {
 
   /** A new subject, for the same people. What they have already seen stays seen. */
   public beginAgain(): void {
-    const { endings, toldAboutTone } = this.data;
-    this.data = { ...createDefaultState(), endings, toldAboutTone };
+    const { endings, toldAboutTone, coopStage } = this.data;
+    this.data = { ...createDefaultState(), endings, toldAboutTone, coopStage };
     this.save();
   }
 

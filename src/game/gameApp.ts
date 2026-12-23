@@ -18,6 +18,7 @@ import { NetworkManager, buildInviteLink, sanitizeRoomCode } from '../net/networ
 import {
   BlueActionPayload,
   BlueWorldSnapshot,
+  CoopEvent,
   DirectorHauntKind,
   GiantSyncEvent,
   GreenActionPayload,
@@ -31,7 +32,6 @@ import {
   SharedLevelArea,
   VioletActionPayload,
   VioletActionType,
-  VioletClimaxSyncState,
   VioletWorldSnapshot,
   YellowWorldSnapshot,
 } from '../net/protocol';
@@ -54,6 +54,7 @@ import {
   hasOverheadClearance,
   moveWithHorizontalCollisions,
 } from './collision';
+import { CoopFrame, CoopLine } from './coop';
 import { HorrorDirector } from './director';
 import { EndingId, EndingWorld } from './endingWorld';
 import { FirstPersonRig } from './firstPersonRig';
@@ -81,7 +82,6 @@ import {
   VIOLET_F114_Y,
   VIOLET_F74_Y,
   VIOLET_LOBBY_Y,
-  VIOLET_RIFT_POS,
   VIOLET_SPAWN_POS,
   VioletPlayerRef,
   VioletTestWorld,
@@ -107,7 +107,7 @@ interface Place {
 const HOMECOMING: Record<DiscColor, string> = {
   blue: 'Subject returned. Thirty-seven handprints on the glass. All of them on the far side.',
   green: 'Subject returned. Cable paid out: 53 m. Cable recovered: 61 m.',
-  violet: 'Four escorts sent. Three returned. All three remember five.',
+  violet: 'Four escorts sent. None returned. Five signed back in.',
   yellow: 'Subject returned. Camera reel shows sixty-four desks occupied. Same harness at every desk.',
   red: '',
 };
@@ -129,14 +129,6 @@ interface VioletElevatorSequence {
 
 interface VioletEpilogueSequence {
   elapsed: number;
-  duration: number;
-  shotsFired: number;
-  darkCutPlayed: boolean;
-  knockPlayed: boolean;
-  staticPlayed: boolean;
-  cardPlayed: boolean;
-  radioPlayed: boolean;
-  laterPlayed: boolean;
 }
 
 interface GreenLadderSequence {
@@ -280,6 +272,10 @@ export class GameApp {
   private horror: HorrorAudio;
   private photos: PhotoSystem;
   private director: HorrorDirector;
+  private coop: CoopLine;
+  /** Hauled out a moment ago: nothing may take them again yet. */
+  private actingRemote: string | null = null;
+  private graceUntil = new Map<string, number>();
   private blueHall: BlueHall;
   private wetFeet: WetFeet;
   private thirteenth: ThirteenthFloor;
@@ -420,6 +416,7 @@ export class GameApp {
         }
       },
       onDirectorHaunt: (targetId, kind) => this.handleDirectorHaunt(targetId, kind),
+      onCoop: (ev) => this.handleCoop(ev),
       onCameraFlash: (peerId, pos) => {
         const av = this.remoteAvatars.get(peerId);
         if (av && av.currentArea === this.activeArea && av.alive && !av.extracted) {
@@ -492,8 +489,8 @@ export class GameApp {
         this.photos.forget();
         this.enterHub();
       },
-      getProgress: () => ({ stage: this.store.data.stage, endings: this.store.data.endings, started: this.store.data.started }),
-      onHostLobby: () => this.hostMultiplayerLobby(),
+      getProgress: () => ({ stage: this.store.data.stage, endings: this.store.data.endings, started: this.store.data.started, coopStage: this.store.data.coopStage }),
+      onHostLobby: (stage) => this.hostMultiplayerLobby(stage),
       onJoinLobby: (code) => this.joinMultiplayerLobby(code),
       onCopyInviteLink: () => this.copyInviteLink(),
       onLeaveLobby: () => this.leaveLobbyToTitle(),
@@ -544,6 +541,31 @@ export class GameApp {
       setLantern: (on) => this.fpRig.setLanternOn(on),
       onRequestHaunt: (kind) => this.net.requestDirectorHaunt(kind),
     });
+    this.coop = new CoopLine(this.audio, this.horror, this.voice, {
+      send: (ev) => this.net.sendCoop(ev),
+      glitch: (n) => (this.glitchLevel = Math.max(this.glitchLevel, n)),
+      shake: (n) => (this.shakeIntensity = Math.max(this.shakeIntensity, n)),
+      blackout: (sec) => (this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, sec)),
+      lampCut: (sec) => {
+        if (!this.fpRig.lanternOn) return;
+        this.fpRig.setLanternOn(false);
+        this.audio.playOneShot('sfx_switch', { volume: 0.3, rate: 0.8 });
+        window.setTimeout(() => {
+          if (!this.spectating && !this.localDead && this.fpRig.equipped) this.fpRig.setLanternOn(true);
+        }, sec * 1000);
+      },
+      whisper: (text, sec) => {
+        this.blobWhisperText = text;
+        this.blobWhisperTimer = sec;
+      },
+      onHauledOut: (pos) => this.hauledOut(pos),
+      hint: () => this.ui.showToast(this.input.touchMode ? 'TUG · PULL THE CABLE' : 'T · PULL THE CABLE', 5),
+      onGrace: (id) => {
+        this.graceUntil.set(id, performance.now() + 6500);
+        this.blueWorld.spareTarget(id);
+      },
+    });
+    this.voice.busyWhile = () => this.remoteAnyoneTalking();
     const kit = {
       audio: this.audio,
       horror: this.horror,
@@ -886,21 +908,13 @@ export class GameApp {
       onTakeDiary: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.45, maxDuration: 0.5 });
         this.store.discoverDoc('green_jakulsiv_diary');
-        if (!this.spectating && this.activeArea === 'green') {
-          this.ui.showDocument(DOCUMENTS.green_jakulsiv_diary);
-          this.input.exitPointerLock();
-          this.input.clearMouseDelta();
-        }
+        this.readDocument(DOCUMENTS.green_jakulsiv_diary);
         this.voice.line('green_diary_taken', true);
       },
       onTakeClippings: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.45, maxDuration: 0.5 });
         this.store.discoverDoc('green_silver_feathers_clippings');
-        if (!this.spectating && this.activeArea === 'green') {
-          this.ui.showDocument(DOCUMENTS.green_silver_feathers_clippings);
-          this.input.exitPointerLock();
-          this.input.clearMouseDelta();
-        }
+        this.readDocument(DOCUMENTS.green_silver_feathers_clippings);
         this.voice.line('green_clippings_taken', true);
       },
       onInspectRevolver: () => {
@@ -912,7 +926,7 @@ export class GameApp {
       },
       onNeedDocumentsFirst: () => {
         this.audio.playTouchKeyBeep(true);
-        this.ui.showToast('RECOVER THE BOOK AND NEWSPAPER CLIPPINGS FIRST', 3.4);
+        this.note('The book. The clippings. Not without them.');
       },
       onInspectEthernet: () => {
         const portPos = new THREE.Vector3(21.35, GREEN_BUNKER_Y + 1.26, -11.75);
@@ -1161,12 +1175,10 @@ export class GameApp {
           this.audio.playOneShot('sfx_wire_twang', { volume: 0.78, rate: 0.78 });
           this.glitchLevel = Math.max(this.glitchLevel, 0.58);
           this.shakeIntensity = Math.max(this.shakeIntensity, 0.022);
-          this.ui.showToast('CARRIER FAILING', 2.6);
         } else {
           this.horror.vacuumDrop(0.55);
           this.audio.playOneShot('sfx_static_burst', { volume: 0.62, lowpassHz: 2400, maxDuration: 0.42 });
           this.glitchLevel = Math.max(this.glitchLevel, 0.74);
-          this.ui.showToast('APERTURE CLOSING', 2.8);
         }
       },
       onGreenSignalLost: (reason, threatPos) => {
@@ -1174,7 +1186,7 @@ export class GameApp {
       },
       onReturnTooEarly: () => {
         this.audio.playTouchKeyBeep(true);
-        this.ui.showToast('SEARCH THE FARMHOUSE AND CELLAR FIRST', 3.4);
+        this.note('Not yet. There is still the house. There is still what is under it.');
         if (!this.voice.busy) this.voice.line('green_return_early');
       },
       onReturnThroughRift: () => this.triggerGreenExtractionSequence(),
@@ -1502,7 +1514,7 @@ export class GameApp {
           }
         }
         if (!isLocalTarget) return;
-        if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead) return;
+        if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead || this.graced()) return;
         // Whip camera straight toward the pale Watcher inches in front of you before SIGNAL LOST!
         const dx = watcherPos.x - this.playerPos.x;
         const dy = watcherPos.y - (this.playerPos.y + 1.56);
@@ -1524,7 +1536,7 @@ export class GameApp {
   }
 
   private beginLocalGiantSnapKill(reason: 'giant_stare' | 'giant_close' | 'watchers' = 'giant_close'): void {
-    if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead) return;
+    if (this.giantKillTimer >= 0 || this.extractionTriggered || this.localExtracted || this.localDead || this.graced()) return;
     this.blueKillReason = reason;
     this.localDead = true;
     this.giantKillTimer = 0;
@@ -1577,6 +1589,7 @@ export class GameApp {
   }
 
   private retryReturnSprint(): void {
+    this.coop.reset(this.activeArea);
     this.clearMpAutoRetry();
     this.spectateTargetId = null;
     if (this.level && (this.activeArea === 'yellow' || this.activeArea === 'red')) {
@@ -1678,11 +1691,11 @@ export class GameApp {
         this.violetWorld.resetForExpresswaySprintRetry();
         this.playerPos.set(xSpread, 0, -18.5);
         this.yaw = Math.PI;
-        this.pitch = 0.14;
-        this.fpRig.setPistolDrawn(true);
-        this.dreadLevel = 0.72;
+        this.pitch = 0.06;
+        this.fpRig.setPistolDrawn(false);
+        this.fpRig.setLanternOn(true);
+        this.dreadLevel = 0.6;
         this.glitchLevel = 0.35;
-        this.audio.playUncleanBellow(2.6);
         this.sayRetry('violet_sprint_retry');
       } else {
         this.playerPos.set(xSpread * 0.5, 0, 56.0);
@@ -1786,16 +1799,10 @@ export class GameApp {
         this.flashLevel = 0.22;
         this.glitchLevel = Math.max(this.glitchLevel, 0.44);
 
-        const isClient = this.net.isOnline() && !this.net.isHost();
-        const hit = this.violetWorld.fireAtUnclean(this.camera, !isClient);
-        if (hit) {
-          this.audio.playWetDrag(0.55, 0.75);
-          this.audio.playSubDrop(0.75, 1.1);
-          this.glitchLevel = Math.max(this.glitchLevel, 0.72);
-        }
-        if (this.net.isOnline()) {
-          this.net.sendVioletAction({ action: 'pistol_shot', hitUnclean: hit });
-        }
+        const at: [number, number, number] = [this.playerPos.x, this.playerPos.y, this.playerPos.z];
+        if (this.net.isOnline()) this.net.sendRemoteShot([at[0], at[1] + 1.3, at[2]]);
+        // There is nothing out here to hit. There is something out here to hear it.
+        if (this.violetWorld.climaxActive) this.makeFinaleNoise(at);
       }
       return;
     }
@@ -2721,6 +2728,10 @@ export class GameApp {
 
   private finishLocalGreenSignalLost(reason: 'watchers' | 'rift_closed', threatPos?: THREE.Vector3): void {
     if (this.localDead || this.localExtracted || this.extractionTriggered || this.spectating) return;
+    if (reason === 'watchers' && this.graced()) {
+      this.greenWorld.signalLostReason = null;
+      return;
+    }
     this.localDead = true;
     this.blobWhisperText = null;
     this.blobWhisperTimer = 0;
@@ -2752,18 +2763,13 @@ export class GameApp {
           this.greenWorld.signalLostReason = null;
           this.greenWorld.uncleanKilledPlayer = false;
           this.enterSpectatorMode('dead');
-          this.ui.showToast('SIGNAL LOST · WATCHING TEAM', 3.6);
           return;
         }
         this.checkMultiplayerRoundEnd();
         return;
       }
 
-      this.audio.stopAllLoops(0.18);
-      this.input.exitPointerLock();
-      this.input.clearMouseDelta();
-      this.ui.setPrompt(null);
-      this.ui.showSignalLost(reason);
+      this.soloSignalLost(reason);
     };
 
     if (reason === 'watchers' && threatPos) {
@@ -2775,6 +2781,10 @@ export class GameApp {
 
   private finishLocalGreenKill(): void {
     if (this.localDead || this.spectating) return;
+    if (this.graced()) {
+      this.greenWorld.uncleanKilledPlayer = false;
+      return;
+    }
     this.localDead = true;
     this.audio.playUncleanBellow(2.2);
     this.audio.playSubDrop(1.0, 2.2);
@@ -2789,14 +2799,13 @@ export class GameApp {
       if (remaining.length > 0) {
         this.greenWorld.uncleanKilledPlayer = false;
         this.enterSpectatorMode('dead');
-        this.ui.showToast('YOU ARE WATCHING THEM NOW', 3.6);
         return;
       }
       this.checkMultiplayerRoundEnd();
       return;
     }
 
-    this.pending = () => this.enterInside();
+    this.soloTaken();
   }
 
   private updateGreenStoryTriggers(dt: number): void {
@@ -2928,37 +2937,18 @@ export class GameApp {
   }
 
   private createVioletWorld(): VioletTestWorld {
+    let lampsSaid = 0;
     const citySeen = new Set<string>();
     const repeatableCityIds = new Set([
-      'kick_cone',
-      'home_tv',
-      'home_toaster',
-      'garden_gnomes',
-      'park_duck',
-      'park_spinner',
-      'diner_coffee_brew',
-      'diner_coffee_drink_1',
-      'diner_coffee_drink_2',
-      'diner_coffee_drink_3',
-      'diner_coffee_drink_4',
-      'diner_coffee_drink_5',
-      'diner_register',
-      'diner_jukebox',
-      'cinema_popcorn',
-      'tv_wall',
-      'laundromat_washer',
-      'mannequins',
       'hotel_bell',
       'f114_bar',
       'f114_model',
     ]);
-    let homeTvCount = 0;
-    let gnomeCount = 0;
     let bellCount = 0;
-    let mannequinCount = 0;
-    let jukeCount = 0;
-    let tvWallCount = 0;
-    let coneKicks = 0;
+    // Nobody narrates the city. Control only answers the few things you stop and touch.
+    const say = (id: string): void => {
+      if (!this.voice.busy) this.voice.line(id, false);
+    };
     const onCityEvent = (id: string, pos?: THREE.Vector3): void => {
       if (this.activeArea !== 'violet' || this.spectating) return;
       if (id === 'peeker') {
@@ -2993,106 +2983,23 @@ export class GameApp {
           this.horror.holdBreath(3.1);
           this.glitchLevel = Math.max(this.glitchLevel, 0.18);
           break;
-        case 'kick_cone': {
-          coneKicks++;
-          this.audio.playOneShot('sfx_step_thud', { volume: 0.55, rate: 1.45, lowpassHz: 1400 });
-          const lines = [
-            'PLASTIC CLATTER ECHOING SIX BLOCKS DOWN VESPER.',
-            'SOLID KICK. NOBODY COMES OUT TO YELL AT YOU.',
-            'GOAL. VESPER CITY MUNICIPAL LEAGUE, 1954.',
-          ];
-          this.ui.showToast(lines[(coneKicks - 1) % lines.length], 2.4);
+        case 'home_tv':
+          this.audio.playOneShot('sfx_switch', { volume: 0.4, rate: 0.8 });
+          this.audio.playOneShot('sfx_static_burst', { volume: 0.2, lowpassHz: 1100, maxDuration: 2.6 });
+          window.setTimeout(() => {
+            if (this.activeArea !== 'violet') return;
+            this.audio.playOneShot('sfx_switch', { volume: 0.6, rate: 0.7, position: pos, refDistance: 3 });
+            this.horror.holdBreath(2.6);
+          }, 9000);
           break;
-        }
-        case 'home_tv': {
-          homeTvCount++;
-          this.audio.playOneShot('sfx_static_burst', { volume: 0.42, lowpassHz: 2200, maxDuration: 0.35 });
-          this.audio.playOneShot('sfx_clasp', { volume: 0.35, rate: 0.9 });
-          const chLines = [
-            'CH. 03 — SNOW AND A WEATHERMAN READING ZEROES.',
-            'CH. 07 — GREEN PHOSPHOR TEST CARD: "PLEASE STAND BY FOR THE LORD."',
-            'CH. 11 — AMBER STATIC. IT SOUNDS LIKE APPLAUSE.',
-            'THE TUBE CLICKS DEAD AGAIN.',
-          ];
-          this.ui.showToast(chLines[(homeTvCount - 1) % chLines.length], 2.8);
-          break;
-        }
-        case 'home_toaster':
-          this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 1.85, maxDuration: 0.35 });
-          this.ui.showToast('DING! TWO SLICES OF 1954 CHARCOAL-BLACK TOAST.', 2.6);
-          break;
-        case 'garden_gnomes': {
-          gnomeCount++;
-          this.audio.playOneShot('sfx_step_thud', { volume: 0.28, rate: 1.65 });
-          const gLines = [
-            'THREE CERAMIC GNOMES IN A VERY SERIOUS MEETING OVER A COFFEE MUG.',
-            'WAIT. DID ALL THREE OF THEM JUST TURN TOWARD THE STREET?',
-            'THEY REFUSE TO INCLUDE YOU IN THE CONSPIRACY.',
-          ];
-          this.ui.showToast(gLines[(gnomeCount - 1) % gLines.length], 3.0);
-          break;
-        }
-        case 'park_duck':
-          this.audio.playOneShot('sfx_wire_twang', { volume: 0.48, rate: 2.35, maxDuration: 0.28 });
-          this.ui.showToast('SQUEAK! AN INEXPLICABLY CLEAN RUBBER DUCK IN A DEAD CITY.', 2.8);
-          break;
-        case 'park_spinner':
-          this.audio.playOneShot('sfx_creak', { volume: 0.48, rate: 1.55, maxDuration: 0.7 });
-          this.ui.showToast('MAXIMUM VELOCITY. RUST SCREAMING INTO THE VIOLET SKY.', 2.6);
-          break;
-        case 'diner_coffee_brew':
-          this.audio.playOneShot('sfx_switch', { volume: 0.38, rate: 1.15 });
-          this.audio.playOneShot('sfx_static_burst', { volume: 0.22, lowpassHz: 1100, maxDuration: 0.65 });
-          this.ui.showToast('BREWING A FRESH POT OF VESPER DINER DARK ROAST...', 2.4);
-          break;
-        case 'diner_coffee_drink_1':
-        case 'diner_coffee_drink_2':
-        case 'diner_coffee_drink_3':
-        case 'diner_coffee_drink_4':
-        case 'diner_coffee_drink_5': {
-          const cupNum = Number(id.slice(-1)) || 1;
-          this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 1.3 });
-          this._violetWorld?.grantCaffeineBoost(22);
-          const cupLines = [
-            'HOT, BITTER, IMPOSSIBLY FRESH. (+SPEED — SOMEONE JUST GROUND THESE BEANS.)',
-            'CUP #2. YOUR HANDS STOP SHAKING. MOSTLY. (+SPEED)',
-            'CUP #3. YOU CAN HEAR THE STREETLIGHTS HUMMING IN B-FLAT. (+SPEED)',
-            'CUP #4. TIME ITSELF FEELS SLIGHTLY CAFFEINATED. (+SPEED)',
-            'CUP #5. EVEN THE UNCLEAN WOULD TELL YOU TO SWITCH TO DECAF. (+SPEED)',
-          ];
-          this.ui.showToast(cupLines[Math.min(cupLines.length - 1, cupNum - 1)], 3.4);
-          break;
-        }
-        case 'diner_register':
-          this.audio.playOneShot('sfx_clasp', { volume: 0.56, rate: 1.92, maxDuration: 0.42 });
-          this.ui.showToast('KA-CHING! STACKS OF BLANK 1954 HOLY UNION SCRIP.', 2.8);
-          break;
-        case 'diner_jukebox': {
-          jukeCount++;
-          this.audio.playOneShot('sfx_switch', { volume: 0.42, rate: 0.95 });
-          this.horror.hymn({ power: 0.85, slow: 1.12, detune: -240 + (jukeCount % 3) * 180 });
-          const jLines = [
-            'TRACK B-04: "VESPER TWILIGHT WALTZ" (SLIGHTLY WARPED).',
-            'TRACK A-11: "ALL IS WELL ON 11TH STREET" (NO VOCALS).',
-            'TRACK C-07: JUST THE SOUND OF SOMEONE HUMMING IN AN EMPTY ROOM.',
-          ];
-          this.ui.showToast(jLines[(jukeCount - 1) % jLines.length], 3.2);
-          break;
-        }
-        case 'cinema_popcorn':
-          this.audio.playOneShot('sfx_clasp', { volume: 0.44, rate: 1.75 });
-          this.audio.playOneShot('sfx_static_burst', { volume: 0.24, lowpassHz: 1500, maxDuration: 0.45 });
-          this.ui.showToast('POP! POP! STILL SALTY. BUTTERED IN 1954.', 2.8);
-          break;
-        case 'laundromat_washer':
-          this.audio.playOneShot('sfx_switch', { volume: 0.42, rate: 0.85 });
-          this.audio.playOneShot('sfx_step_thud', { volume: 0.36, rate: 0.72 });
-          this.ui.showToast('SPIN CYCLE ENGAGED. IS THAT... ONE SINGLE FOUNDATION BOOT IN THERE?', 3.2);
+        case 'diner_jukebox':
+          this.audio.playOneShot('sfx_switch', { volume: 0.42, rate: 0.75 });
+          this.horror.hymn({ power: 0.7, slow: 1.6, detune: -420 });
           break;
         case 'icecream_truck':
-          this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 1.65, maxDuration: 0.35 });
+          this.audio.playOneShot('sfx_creak', { volume: 0.36, rate: 0.8, maxDuration: 0.8 });
           this.audio.playSubDrop(0.28, 1.1);
-          this.ui.showToast('EMPTY RACKS. COLD AIR STILL LEAKING FROM THE COMPRESSOR.', 3.2);
+          say('violet_city_icecream');
           break;
         case 'park_swing':
           this.audio.playOneShot('sfx_creak', { volume: 0.42, rate: 1.35, maxDuration: 0.8 });
@@ -3109,7 +3016,7 @@ export class GameApp {
           break;
         case 'diner_menu':
           this.audio.playOneShot('sfx_switch', { volume: 0.24, rate: 1.4 });
-          this.ui.showToast('TODAY\'S SPECIAL: [REDACTED]. COFFEE MACHINE STILL WORKS THOUGH.', 3.2);
+          say('violet_city_menu');
           break;
         case 'marquee':
           this.audio.playOneShot('sfx_static_burst', { volume: 0.22, lowpassHz: 1700, maxDuration: 0.24 });
@@ -3119,62 +3026,44 @@ export class GameApp {
           this.audio.playOneShot('sfx_creak', { volume: 0.34, rate: 0.9, maxDuration: 0.8 });
           this.audio.playSubDrop(0.26, 1.0);
           break;
-        case 'tv_wall': {
-          tvWallCount++;
-          this.audio.playOneShot('sfx_static_burst', { volume: 0.4, lowpassHz: 2000, maxDuration: 0.38 });
-          this.audio.playSubDrop(0.34, 1.1);
-          this.glitchLevel = Math.max(this.glitchLevel, 0.24);
-          if (tvWallCount === 1 && !this.voice.busy) this.voice.line('violet_city_tvwall', false);
-          const chNames = [
-            'ALL 10 SETS SNAP TO EMERALD PHOSPHOR.',
-            'ALL 10 SETS SNAP TO AMBER BROADCAST.',
-            'ALL 10 SETS SNAP TO DEEP VIOLET STATIC.',
-            'ALL 10 SETS RETURN TO DEAD SNOW.',
-          ];
-          this.ui.showToast(chNames[(tvWallCount - 1) % chNames.length], 2.6);
+        case 'tv_wall':
+          this.audio.playOneShot('sfx_switch', { volume: 0.5, rate: 0.6 });
+          this.audio.playSubDrop(0.5, 1.8);
+          this.horror.holdBreath(3.2);
+          window.setTimeout(() => this.activeArea === 'violet' && say('violet_city_tvwall'), 3600);
           break;
-        }
         case 'laundromat':
           this.audio.playOneShot('sfx_clasp', { volume: 0.38, rate: 1.2, maxDuration: 0.4 });
           this.audio.playSubDrop(0.28, 1.0);
           break;
         case 'laundromat_change':
           this.audio.playOneShot('sfx_clasp', { volume: 0.36, rate: 1.75, maxDuration: 0.42 });
-          this.ui.showToast('SOLID CAST METAL. NO COIN SLOT INSIDE.', 3.0);
+          say('violet_city_change');
           break;
         case 'statue':
           this.audio.playSubDrop(0.48, 1.4);
           this.audio.playOneShot('sfx_wire_twang', { volume: 0.2, rate: 0.6 });
           this.glitchLevel = Math.max(this.glitchLevel, 0.24);
-          this.ui.showToast('PLAQUE SCRAPED SMOOTH. NO FACE ON THE FIGURE.', 3.2);
+          say('violet_city_statue');
           break;
         case 'plaza_subway':
           this.audio.playOneShot('sfx_static_burst', { volume: 0.26, lowpassHz: 1500, maxDuration: 0.28 });
           this.audio.playSubDrop(0.34, 1.2);
-          this.ui.showToast('STAIRWELL SEALED SOLID BEHIND IRON GATES.', 3.0);
+          say('violet_city_subway2');
           break;
-        case 'mannequins': {
-          mannequinCount++;
+        case 'mannequins':
           this.audio.playSubDrop(0.52, 1.5);
-          this.audio.playOneShot('sfx_whisper', { volume: 0.38, rate: 0.85, maxDuration: 0.8 });
-          this.glitchLevel = Math.max(this.glitchLevel, 0.26);
-          if (mannequinCount === 1 && !this.voice.busy) this.voice.line('violet_city_mannequins', false);
-          const mLines = [
-            'ゴゴゴ ...THEY ARE STRIKING IMPOSSIBLY DRAMATIC POSES.',
-            'WHY IS THAT ONE POINTING STRAIGHT AT YOU? MENACING.',
-            'THE HEADLESS ONE IS FLEXING WITH ITS OWN HEAD. ABSOLUTE CINEMA.',
-          ];
-          this.ui.showToast(mLines[(mannequinCount - 1) % mLines.length], 3.2);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.2);
+          say('violet_city_mannequins');
           break;
-        }
         case 'ticker':
           this.audio.playOneShot('sfx_static_burst', { volume: 0.24, lowpassHz: 1600, maxDuration: 0.25 });
-          this.ui.showToast('THE SAME DATE REPEATING ON AN ENDLESS LOOP.', 3.0);
+          say('violet_city_ticker');
           break;
         case 'mercer':
           this.audio.playOneShot('sfx_creak', { volume: 0.42, rate: 0.74, maxDuration: 0.85 });
           this.audio.playOneShot('sfx_clasp', { volume: 0.34, rate: 0.82 });
-          this.ui.showToast('BOLTED FROM INSIDE. NOBODY ANSWERS.', 3.0);
+          say('violet_city_mercer');
           break;
         case 'hotel_lobby':
           this.audio.playSubDrop(0.38, 1.2);
@@ -3186,24 +3075,26 @@ export class GameApp {
           this.audio.playOneShot('sfx_clasp', { volume: 0.5, rate: 1.65, maxDuration: 0.45 });
           this.audio.playOneShot('sfx_clasp', { volume: 0.32, rate: 1.9, maxDuration: 0.45 });
           this.audio.playSubDrop(0.24, 0.9);
-          if (bellCount === 1 && !this.voice.busy) this.voice.line('violet_city_hotelbell', false);
-          const bLines = [
-            'DING. THE LOBBY ECHOES FOR FIVE FULL SECONDS.',
-            'DING. STILL NO BELLHOP.',
-            'DING DING. YOU HEAR AN ELEVATOR DING BACK ON FLOOR 44.',
-            'A TINY PAPER NOTE SLIDES UNDER THE REGISTER: "PLEASE STOP."',
-          ];
-          this.ui.showToast(bLines[Math.min(bLines.length - 1, bellCount - 1)], 3.0);
+          if (bellCount === 1) say('violet_city_hotelbell');
+          // From the second ring on, somebody rings back. Each time from a little nearer.
+          if (bellCount >= 2 && bellCount <= 4 && pos) {
+            const from = pos.clone().add(new THREE.Vector3(0, [9, 4.5, 0.4][bellCount - 2], [2, 4, 6][bellCount - 2]));
+            window.setTimeout(() => {
+              if (this.activeArea !== 'violet') return;
+              this.audio.playOneShot('sfx_clasp', { volume: 0.75, rate: 1.6, maxDuration: 0.45, position: from, refDistance: 5, maxDistance: 40 });
+              if (bellCount >= 4) this.horror.holdBreath(4);
+            }, 2300);
+          }
           break;
         }
         case 'f114_bar':
           this.audio.playOneShot('sfx_clasp', { volume: 0.42, rate: 1.5 });
-          this.ui.showToast('1948 SINGLE MALT. SEAL BROKEN. HALF A GLASS LEFT OUT FOR SOMEONE WHO NEVER CAME BACK.', 3.4);
+          this.note('Two glasses, poured. One of them has been drunk from.');
           break;
         case 'f114_model':
           this.audio.playSubDrop(0.45, 1.3);
           this.glitchLevel = Math.max(this.glitchLevel, 0.22);
-          this.ui.showToast('A BRASS SCALE MODEL OF VESPER CITY. EVEN THE THING ON THE EXPRESSWAY IS CARVED INTO IT.', 3.6);
+          this.note('The whole city, in brass. Something is lying across the expressway.');
           break;
       }
     };
@@ -3292,14 +3183,14 @@ export class GameApp {
       },
       onInspectBrokenElevator: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.45, rate: 0.72, maxDuration: 0.9 });
-        this.ui.showToast('CABLES SHEARED. COLD DRAFT RISING FROM THE SHAFT.', 3.2);
+        this.note('The cables have been cut from above. Warm air is coming up.');
       },
       onOpenElevatorKeypad: () => {
         if (this.spectating || this.violetElevSeq || this.activeArea !== 'violet') return;
         this.audio.playTouchKeyBeep(false);
         const canReturnGround = this.violetWorld.watchersPanicDone && this.violetWorld.binderTaken;
         if (this.violetWorld.watchersPanicDone && !this.violetWorld.binderTaken) {
-          this.ui.showToast('TAKE THE LORD\'S TEARS BINDER FROM THE RECEPTION DESK FIRST', 3.6);
+          this.note('The binder is still on the reception desk.');
         }
         this.ui.showElevatorKeypadModal({
           currentFloor: this.violetWorld.currentFloor,
@@ -3328,7 +3219,7 @@ export class GameApp {
       },
       onInspectF114TV: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.35, rate: 0.75 });
-        this.ui.showToast('DEAD SCREEN. WARM TO THE TOUCH.', 2.8);
+        this.note('The screen is dead. The glass is warm.');
       },
       onViewF114South: () => {
         this.audio.playSubDrop(0.55, 1.3);
@@ -3345,7 +3236,7 @@ export class GameApp {
       },
       onInspectSignInSheet: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.25 });
-        this.ui.showToast('LAST ENTRY: 10/14/53 — "ALL PATIENTS CLEARED."', 3.4);
+        this.note('The last entry says: all patients cleared. Every name above it is the same name.');
       },
       onOpenF74PC: () => {
         if (this.spectating || this.activeArea !== 'violet') return;
@@ -3361,7 +3252,7 @@ export class GameApp {
       },
       onInspectNotepad: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.28 });
-        this.ui.showToast('DR. BORISIZKI: "DO NOT OPEN CAPSULES AFTER DUSK."', 3.4);
+        this.note('Handwritten: do not open the capsules after dusk.');
       },
       onOpenBorisizkiDoor: () => {
         this.audio.playOneShot('sfx_creak', { volume: 0.55, rate: 0.92, maxDuration: 0.95 });
@@ -3369,13 +3260,13 @@ export class GameApp {
       },
       onInspectEmptyMedCab: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.35, rate: 1.05 });
-        this.ui.showToast('EMPTY SHELVES. SMELLS OF FORMALIN AND RUST.', 3.0);
+        this.note('Empty. It smells of formalin.');
       },
       onInspectF74Xrays: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.36, rate: 0.82 });
         this.audio.playSubDrop(0.58, 1.3);
         this.glitchLevel = Math.max(this.glitchLevel, 0.24);
-        this.ui.showToast('SKULL X-RAYS: NO EYE SOCKETS. NO JAWLINE.', 3.4);
+        this.note('Six skulls, one patient. Each week there is less of the face.');
       },
       onPlayF74Tape: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.44, rate: 0.72 });
@@ -3386,7 +3277,7 @@ export class GameApp {
       },
       onInspectF74Specimens: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.32, rate: 1.25 });
-        this.ui.showToast('SEALED AMBER JARS — LABELED "TEARS / BATCH 093."', 3.4);
+        this.note('Amber jars. Tears, batch 093. They are all full.');
       },
       onDetonateC4: () => {
         this.audio.playC4Detonation();
@@ -3408,19 +3299,11 @@ export class GameApp {
       },
       onInspectChartMcZirka: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.32 });
-        if (!this.spectating && this.activeArea === 'violet') {
-          this.ui.showDocument(DOCUMENTS.violet_chart_mczirka);
-          this.input.exitPointerLock();
-          this.input.clearMouseDelta();
-        }
+        this.readDocument(DOCUMENTS.violet_chart_mczirka);
       },
       onInspectChartFarafan: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.32 });
-        if (!this.spectating && this.activeArea === 'violet') {
-          this.ui.showDocument(DOCUMENTS.violet_chart_farafan);
-          this.input.exitPointerLock();
-          this.input.clearMouseDelta();
-        }
+        this.readDocument(DOCUMENTS.violet_chart_farafan);
       },
       onWatchersPanicStart: () => {
         this.audio.playSubDrop(0.95, 2.2);
@@ -3443,28 +3326,20 @@ export class GameApp {
       },
       onTakeLordsTearsBinder: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.48, rate: 1.0 });
-        if (!this.spectating && this.activeArea === 'violet') {
-          this.ui.showDocument(DOCUMENTS.violet_lords_tears_binder);
-          this.input.exitPointerLock();
-          this.input.clearMouseDelta();
-        }
+        this.readDocument(DOCUMENTS.violet_lords_tears_binder);
       },
       onExpresswayBellow: () => {
-        this.audio.playUncleanBellow(3.8);
-        this.audio.playSubDrop(1.0, 2.5);
-        this.horror.stinger(1.1, 2.2);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.068);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.78);
-        this.fpRig.resetAmmo();
-        this.fpRig.setPistolDrawn(true);
-        // Relocate the spatial extraction mirror hum to the emergency rift at Z = 78.0!
+        this.audio.playSubDrop(1.0, 3.2);
+        this.horror.vacuumDrop(0.7);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.4);
+        this.fpRig.setPistolDrawn(false);
         this.audio.startLoop('violet_rift', 'amb_mirror', {
-          volume: 0.32,
+          volume: 0.3,
           category: 'ambience',
           position: this.violetWorld.getExtractionRiftPos(),
           fadeInSec: 0.6,
         });
-        this.voice.line('violet_expressway_bellow', true);
+        this.voice.line(['violet_fin_intro', 'violet_fin_rule'], true);
         this.broadcastVioletSnapshotNow();
       },
       onUncleanCaughtPlayer: () => {
@@ -3473,12 +3348,43 @@ export class GameApp {
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
         this.finishLocalVioletKill();
       },
-      onClimaxPlayerGrazed: () => {
-        this.horror.stinger(0.95, 1.4);
-        this.horror.earRing(0.45, 1.6);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.075);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.72);
-        this.flashLevel = Math.max(this.flashLevel, 0.35);
+      finale: {
+        onBreath: (sec, pos, taken, cycle) => {
+          this.horror.colossusBreath(sec, pos);
+          if (cycle === 0) lampsSaid = 0;
+          if (taken > lampsSaid) {
+            lampsSaid = taken;
+            if (taken < 4) window.setTimeout(() => this.violetWorld.climaxActive && !this.localDead && this.voice.line(`violet_fin_lost_${taken}`), 700);
+          }
+        },
+        onInhale: (pos) => {
+          this.voice.clear();
+          this.horror.colossusInhale(pos);
+          this.audio.playSubDrop(0.7, 1.6);
+        },
+        onHush: (sec) => this.horror.holdBreath(sec),
+        onLampOut: (pos) => {
+          this.audio.playOneShot('sfx_switch', { volume: 0.9, rate: 0.8, position: pos, refDistance: 7, maxDistance: 60 });
+          window.setTimeout(() => this.horror.fleshCrunch(pos, 0.35), 380);
+        },
+        onDrop: (pos) => {
+          this.audio.playOneShot('sfx_clasp', { volume: 0.8, rate: 0.6, position: pos, refDistance: 7, maxDistance: 60 });
+        },
+        onHeard: (strikes) => {
+          this.horror.stinger(strikes > 1 ? 1.2 : 0.8, 1.6);
+          this.horror.earRing(0.4, 2.2);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.6);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.05);
+          this.makeFinaleNoise([this.playerPos.x, this.playerPos.y, this.playerPos.z]);
+          if (strikes < 2) window.setTimeout(() => !this.localDead && this.voice.line('violet_fin_heard', true), 900);
+        },
+        onSlam: (pos) => {
+          this.audio.playOneShot('sfx_slam', { volume: 0.95, rate: 0.5, lowpassHz: 640, position: pos, refDistance: 7, maxDistance: 70 });
+          this.audio.playSubDrop(0.8, 1.6);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.06);
+        },
+        onAllLampsGone: () => this.voice.line('violet_fin_lost_all'),
+        onAfterYou: () => this.voice.line('violet_fin_after', true),
       },
       onDiscoverBlankHouse: () => {
         this.horror.holdBreath(4.5);
@@ -3491,32 +3397,28 @@ export class GameApp {
       },
       onReadCivicNotice: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.34 });
-        if (!this.spectating && this.activeArea === 'violet') {
-          this.ui.showDocument(DOCUMENTS.violet_civic_notice);
-          this.input.exitPointerLock();
-          this.input.clearMouseDelta();
-        }
+        this.readDocument(DOCUMENTS.violet_civic_notice);
       },
       onExamineHollowWall: () => {
         this.horror.holdBreath(4.2);
         this.audio.playSubDrop(0.72, 1.8);
         this.glitchLevel = Math.max(this.glitchLevel, 0.34);
-        this.ui.showToast('PLASTER SHELL ONLY. NOTHING BUT BLACK VOID BEHIND IT.', 3.4);
+        this.note('It is only plaster. There is nothing behind it at all.');
       },
       onExamineSubwayDeadEnd: () => {
         this.audio.playSubDrop(0.68, 1.7);
         this.horror.occludedKnock(new THREE.Vector3(53.4, -0.4, 54.0), 3, false);
-        this.ui.showToast('THE STAIRS END IN SOLID POURED CONCRETE.', 3.2);
+        this.note('Eleven steps down, then concrete. There are scratches on it, on this side.');
       },
       onUsePhoneBooth: () => {
         this.audio.playOneShot('sfx_clasp', { volume: 0.45, rate: 1.15 });
         this.audio.playOneShot('sfx_static_burst', { volume: 0.26, lowpassHz: 1500, maxDuration: 0.35 });
         this.horror.breath(0.55, 0.95);
-        this.ui.showToast('NO DIAL TONE. ONLY BREATHING ON THE LINE.', 3.2);
+        this.note('No dial tone. Someone is breathing, very evenly.');
       },
       onInspectRouteMap: () => {
         this.audio.playOneShot('sfx_switch', { volume: 0.28 });
-        this.ui.showToast('EVERY STREET NAME HAS BEEN WIPED OFF THE MAP.', 3.2);
+        this.note('The names have been worn off the map. By a finger, going over and over them.');
       },
       onEnterXeaPlaza: () => {
         this.audio.playSubDrop(0.42, 1.2);
@@ -3528,39 +3430,6 @@ export class GameApp {
       },
       onBlankWallKnock: (pos) => {
         this.horror.knock(pos, 3, 0.46);
-      },
-      onClimaxGuardMauled: (guardNum, pos) => {
-        this.audio.playOneShot('sfx_static_burst', { volume: 0.65, lowpassHz: 2100, maxDuration: 0.38 });
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.055);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.52);
-        this.flashLevel = Math.max(this.flashLevel, 0.25);
-        if (guardNum === 3) {
-          this.audio.playUncleanBellow(2.2);
-          this.horror.stinger(1.05, 1.6);
-        } else if (guardNum === 4) {
-          this.horror.fleshCrunch(pos, 1.0);
-          this.horror.stinger(0.95, 1.4);
-        }
-        this.voice.line(`violet_maul_${guardNum}`, true);
-      },
-      onClimaxSlamImpact: (pos, nearPlayer) => {
-        this.audio.playOneShot('sfx_slam', {
-          volume: nearPlayer ? 0.98 : 0.68,
-          rate: 0.48 + Math.random() * 0.14,
-          lowpassHz: 720,
-          position: pos,
-          refDistance: 6,
-          maxDistance: 65,
-        });
-        this.audio.playSubDrop(nearPlayer ? 0.95 : 0.55, 1.4);
-        this.shakeIntensity = Math.max(this.shakeIntensity, nearPlayer ? 0.072 : 0.028);
-        if (nearPlayer) {
-          this.glitchLevel = Math.max(this.glitchLevel, 0.45);
-          this.audio.playOneShot('sfx_heartbeat', { volume: 0.52, rate: 1.35 });
-        }
-      },
-      onClimaxGuardShot: (pos) => {
-        this.audio.playGunshot(pos);
       },
       onSeepWhisper: (pos) => {
         this.horror.seepWhisper(pos, 0.92);
@@ -3728,6 +3597,7 @@ export class GameApp {
         id: this.net.myId || 'local',
         slot: this.net.getMyPlayerInfo()?.slot ?? 1,
         pos: this.playerPos.clone(),
+        running: this.lastSpeedRatio > 0.8,
       });
     }
     if (this.net.isOnline()) {
@@ -3737,6 +3607,7 @@ export class GameApp {
           id: av.peerId,
           slot: av.slot,
           pos: av.currentPos.clone(),
+          running: av.moveSpeed > 0.8,
         });
       }
     }
@@ -3768,6 +3639,17 @@ export class GameApp {
       cabOffsetX: 0,
       cabOffsetZ: 0,
     };
+  }
+
+  private closeVioletElevator(seq: VioletElevatorSequence): void {
+    const cab = this.violetWorld.getElevatorCabInfo(seq.fromFloor);
+    // Everyone keeps the spot they stood in, so five people never stack
+    seq.cabOffsetX = THREE.MathUtils.clamp(this.playerPos.x - cab.centerX, -1.52, 1.52);
+    seq.cabOffsetZ = THREE.MathUtils.clamp(this.playerPos.z - cab.centerZ, -1.35, 1.35);
+    seq.phase = 'closing';
+    seq.phaseElapsed = 0;
+    this.violetWorld.setElevatorDoorsTarget(seq.fromFloor, 0);
+    this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 0.85 });
   }
 
   private updateVioletElevator(dt: number): void {
@@ -3807,13 +3689,9 @@ export class GameApp {
         if (!allEscortsIn) {
           this.violetWorld.snapActiveEscortsIntoCab(seq.fromFloor);
         }
-        // Preserve each player's personal spot inside the spacious 4.2m x 3.8m cab so 5 teammates never stack!
-        seq.cabOffsetX = THREE.MathUtils.clamp(this.playerPos.x - cab.centerX, -1.52, 1.52);
-        seq.cabOffsetZ = THREE.MathUtils.clamp(this.playerPos.z - cab.centerZ, -1.35, 1.35);
-        seq.phase = 'closing';
-        seq.phaseElapsed = 0;
-        this.violetWorld.setElevatorDoorsTarget(seq.fromFloor, 0);
-        this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 0.85 });
+        this.closeVioletElevator(seq);
+        // Whoever counts everyone in first closes the doors for the whole cab
+        if (this.net.isOnline()) this.net.sendVioletAction({ action: 'elevator_depart' });
       }
       return;
     }
@@ -4067,7 +3945,6 @@ export class GameApp {
       return;
     }
 
-    // Play the canon 11.5-second recovered-camera found-footage epilogue of left-behind Escort-4!
     this.startVioletEpilogue();
   }
 
@@ -4077,141 +3954,50 @@ export class GameApp {
     this.fpRig.setLanternOn(false);
     this.fpRig.setPistolDrawn(false);
     this.ui.setPrompt(null);
-    this.violetEpilogueSeq = {
-      elapsed: 0,
-      duration: 13.2,
-      shotsFired: 0,
-      darkCutPlayed: false,
-      knockPlayed: false,
-      staticPlayed: false,
-      cardPlayed: false,
-      radioPlayed: false,
-      laterPlayed: false,
-    };
+    this.violetEpilogueSeq = { elapsed: 0 };
+    this.audio.stopAllLoops(0.6);
+    this.ui.showCard('VESPER AVENUE', 'ESCORT-4 CAMERA · RECOVERED · +01:05', '#c7a6f7', 3.2);
   }
 
+  /** A minute after you left: a camera lying in the road, and he is still at the glass. */
   private updateVioletEpilogue(dt: number): void {
     const seq = this.violetEpilogueSeq;
     if (!seq) return;
+    const before = seq.elapsed;
     seq.elapsed += dt;
     const e = seq.elapsed;
-
-    // World staging handles the giant on the overpass (0-5s) and the surviving escorts at the rift (>=7.8s).
-    this.violetWorld.setEpiloguePose(e, seq.duration);
-
-    // Escort-4 bodycam POV, spliced with a 65-seconds-later recovered shot.
-    const FIGHT_END = 3.6;
-    const KNOCK_END = 5.0;
-    const CARD_START = 5.7;
-    const CARD_END = 7.8;
-
-    if (e < KNOCK_END) {
-      if (!seq.radioPlayed) {
-        seq.radioPlayed = true;
-        this.voice.line('violet_epilogue_radio');
-      }
+    this.violetWorld.setEpiloguePose(e, dt);
+    const at = (t: number): boolean => before < t && e >= t;
+    if (e < 3.4) this.dropoutBlackTimer = 0.2;
+    if (at(3.4)) {
       this.dropoutBlackTimer = 0;
-      const swipe = THREE.MathUtils.clamp((e - 2.4) / 1.1, 0, 1);
-      const giantPos = new THREE.Vector3(
-        THREE.MathUtils.lerp(0, -1.6, swipe),
-        THREE.MathUtils.lerp(14.6, 11.8, swipe),
-        THREE.MathUtils.lerp(36.0, 42.5, swipe)
-      );
-      const giantAim = giantPos.clone().add(new THREE.Vector3(0, 5.6, 1.5));
-
-      if (e < FIGHT_END) {
-        // POV: Escort-4 backpedals down Vesper Ave firing into the towering creature on the overpass.
-        const bob = Math.sin(e * 9.4) * 0.055;
-        const bob2 = Math.abs(Math.sin(e * 4.7)) * 0.04;
-        const runZ = 50.5 + e * 1.9;
-        this.camera.position.set(
-          Math.sin(e * 3.1) * 0.16,
-          1.62 + bob + bob2,
-          runZ
-        );
-        // Near the end he turns to run, then the swipe catches him.
-        const turn = THREE.MathUtils.clamp((e - 3.0) / 0.6, 0, 1);
-        const look = giantAim.clone().lerp(new THREE.Vector3(2.0, 1.0, 75.0), turn * turn);
-        this.camera.lookAt(look);
-        this.camera.rotateZ(Math.sin(e * 2.2) * 0.07 * (1 - turn));
-        this.glitchLevel = Math.max(this.glitchLevel, 0.5 + 0.22 * Math.sin(e * 7.0) + turn * 0.2);
-        this.dreadLevel = 0.96;
-        // Escort-4's desperate tracer bursts into the Giant.
-        if (seq.shotsFired < 5 && e > 0.65 + seq.shotsFired * 0.55) {
-          seq.shotsFired++;
-          this.audio.playGunshot();
-          this.audio.playWetDrag(0.42, 0.55);
-          this.flashLevel = 0.62;
-          this.shakeIntensity = Math.max(this.shakeIntensity, 0.035);
-          this.violetWorld.recordUncleanShotHit();
-        }
-      } else {
-        // The swipe connects: knocked off his feet, camera spinning toward the asphalt.
-        if (!seq.knockPlayed) {
-          seq.knockPlayed = true;
-          this.audio.playOneShot('sfx_slam', { volume: 0.98, rate: 0.6, lowpassHz: 480, maxDuration: 1.0 });
-          this.audio.playSubDrop(1.0, 2.2);
-          this.audio.playOneShot('sfx_static_burst', { volume: 0.7, lowpassHz: 1900, maxDuration: 0.45 });
-          this.flashLevel = 0.85;
-          this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
-        }
-        const p = THREE.MathUtils.clamp((e - FIGHT_END) / (KNOCK_END - FIGHT_END), 0, 1);
-        this.camera.position.set(
-          THREE.MathUtils.lerp(0.1, -0.55, p),
-          THREE.MathUtils.lerp(1.5, 0.24, p * p),
-          THREE.MathUtils.lerp(57.4, 58.6, p)
-        );
-        const spin = p * Math.PI * 2.4;
-        this.camera.lookAt(
-          Math.sin(spin) * 12.0,
-          THREE.MathUtils.lerp(8.5, 0.4, p),
-          58.6 + Math.cos(spin) * 6.0
-        );
-        this.camera.rotateZ(-spin * 1.4);
-        this.glitchLevel = 0.92;
-        this.dreadLevel = 0.98;
-      }
-      return;
+      this.audio.startLoop('violet_wind', 'amb_wind', { volume: 0.2, category: 'ambience', lowpassHz: 480, fadeInSec: 0.4 });
     }
-
-    if (e < CARD_END) {
-      // Signal dies into static and black before the recovered-time card.
-      if (!seq.staticPlayed) {
-        seq.staticPlayed = true;
-        this.audio.playOneShot('sfx_static_burst', { volume: 0.78, lowpassHz: 1600, maxDuration: 0.7 });
-      }
-      this.dropoutBlackTimer = 0.4;
-      this.glitchLevel = 0.98;
-      this.dreadLevel = 0.5;
-      if (e >= CARD_START && !seq.cardPlayed) {
-        seq.cardPlayed = true;
-        this.ui.showCard('+01:05 LATER', 'ESCORT-4 CAMERA RECOVERED · VESPER AVENUE', '#c7a6f7', 2.3);
-      }
-      return;
+    this.camera.position.set(0.72, 0.42, 68.4);
+    this.camera.lookAt(-0.25, 1.35, 75.0);
+    this.camera.rotateZ(0.13);
+    this.glitchLevel = e > 7.0 && e < 7.5 ? 0.6 : 0.18;
+    this.dreadLevel = 0.35;
+    if (at(5.6)) this.horror.holdBreath(3.2);
+    if (at(6.9)) this.horror.stinger(0.55, 1.6);
+    if (at(8.6)) {
+      this.voice.line('violet_fin_logged', true);
+      this.audio.playOneShot('sfx_step_thud', { volume: 0.5, rate: 0.7, position: new THREE.Vector3(-0.5, 0.2, 74), refDistance: 5 });
     }
-
-    // 65 seconds later: low recovered camera on the empty asphalt looking back at the ACTUAL emergency rift at Z=78.0!
-    this.dropoutBlackTimer = 0;
-    if (!seq.laterPlayed) {
-      seq.laterPlayed = true;
-      this.voice.line('violet_epilogue_later');
+    if (at(9.4)) this.audio.playOneShot('sfx_step_thud', { volume: 0.5, rate: 0.68, position: new THREE.Vector3(-0.2, 0.2, 76), refDistance: 5 });
+    if (at(10.9)) {
+      this.audio.playSubDrop(0.8, 1.8);
+      this.glitchLevel = 0.8;
     }
-    const drift = Math.sin(e * 0.55) * 0.045;
-    this.camera.position.set(1.95 + drift, 0.58 + Math.sin(e * 1.4) * 0.025, 71.2);
-    this.camera.lookAt(0.1, 1.42, 78.0);
-    this.camera.rotateZ(-0.14 + Math.sin(e * 0.8) * 0.012);
-    this.glitchLevel = 0.34;
-    this.dreadLevel = 0.32;
-
-    if (e >= seq.duration) {
+    if (e > 12.2) this.dropoutBlackTimer = 0.3;
+    if (e >= 16.4) {
       this.violetEpilogueSeq = null;
-      this.dropoutBlackTimer = 0;
       this.comeHome('violet');
     }
   }
 
   private finishLocalVioletKill(): void {
-    if (this.localDead || this.spectating) return;
+    if (this.localDead || this.spectating || this.graced()) return;
     this.localDead = true;
     this.audio.playSubDrop(1.0, 2.2);
     this.audio.playOneShot('sfx_static_burst', { volume: 0.88, lowpassHz: 2400, maxDuration: 0.45 });
@@ -4224,7 +4010,6 @@ export class GameApp {
       const remaining = this.getAliveUnextractedPeerIds();
       if (remaining.length > 0) {
         this.violetWorld.climaxKilledPlayer = false;
-        this.ui.showToast('YOU ARE WATCHING THEM NOW', 4.0);
         this.enterSpectatorMode('dead');
         return;
       }
@@ -4232,7 +4017,7 @@ export class GameApp {
       return;
     }
 
-    this.pending = () => this.enterInside();
+    this.soloTaken();
   }
 
   private triggerGreenExtractionSequence(): void {
@@ -4630,17 +4415,7 @@ export class GameApp {
       (this.crouchToggled || (allowCtrlCrouch && this.input.isDown('ControlLeft')));
 
     const rad = 0.34;
-    const activeColliders: BoxCollider[] = this.level
-      ? this.level.colliders()
-      : this.activeArea === 'hub'
-        ? this.hubScene.colliders
-        : this.activeArea === 'green'
-          ? this.greenWorld.getCollidersForZone(this.greenZone)
-          : this.activeArea === 'violet'
-            ? this.violetWorld.getCollidersForZone(this.violetZone)
-            : this.underground
-              ? this.blueWorld.bunkerColliders
-              : this.blueWorld.surfaceColliders;
+    const activeColliders: BoxCollider[] = this.currentColliders();
 
     // Prevent uncrouching straight into a low ceiling/desk collider!
     const curH = 1.65 - this.crouchBlend * 0.5;
@@ -4664,10 +4439,9 @@ export class GameApp {
     const moveMag = Math.hypot(fwd, right);
     const analogScale = Math.min(1, moveMag);
 
-    // Sprint costs breath (~9.5s max sprint, 0.7s recovery pause; never exhausts during Violet or Blue return climax!).
-    const inVioletClimax = this.activeArea === 'violet' && this.violetWorld.climaxActive;
+    // Sprint costs breath (~9.5s max sprint, 0.7s recovery pause; never during the Blue return).
     const inBlueClimax = this.activeArea === 'blue' && !this.underground && this.blueWorld.watchersRevealed;
-    const climaxAdrenaline = inVioletClimax || inBlueClimax;
+    const climaxAdrenaline = inBlueClimax;
     if (this.staminaExhausted && this.stamina >= 0.18) this.staminaExhausted = false;
     const movingInput = moveMag > 0.001;
     let sprint =
@@ -4722,8 +4496,7 @@ export class GameApp {
       Boolean(this.level?.outdoors);
     const WALK_SPEED = isOutdoors ? 2.95 : 2.45;
     const SPRINT_SPEED = 4.65;
-    const climaxBoost = inVioletClimax ? 5.25 : SPRINT_SPEED;
-    const targetSpeed = (crouch ? 1.38 : sprint ? climaxBoost : WALK_SPEED) * analogScale * (this.level?.speedScale ?? 1) * worldSlow;
+    const targetSpeed = (crouch ? 1.38 : sprint ? SPRINT_SPEED : WALK_SPEED) * analogScale * (this.level?.speedScale ?? 1) * worldSlow;
     const targetVX = moveDir.x * targetSpeed;
     const targetVZ = moveDir.z * targetSpeed;
     const accelRate = movingInput ? 14.0 : 12.0;
@@ -4853,7 +4626,8 @@ export class GameApp {
 
     const dist = Math.hypot(this.playerPos.x - px, this.playerPos.z - pz);
     const speedRatio = dist / Math.max(dt, 0.001) / 4.65;
-    this.lastSpeedRatio = speedRatio;
+    // Hauling on the cable is as loud as walking, whatever your feet are doing
+    this.lastSpeedRatio = this.coop.hauling ? Math.max(0.45, speedRatio) : speedRatio;
 
     // Grounded heavy boot landing thud when touching down from a jump/drop
     if (this.isGrounded && !this.wasGrounded && this.activeArea !== 'inside') {
@@ -4985,7 +4759,7 @@ export class GameApp {
       }
       if (cap) {
         this.ui.setCaption(cap.speaker, cap.text, settingsManager.get().subtitles, cap.ghost);
-      } else if (this.blobWhisperText && this.activeArea === 'green' && this.greenZone === 'bunker') {
+      } else if (this.blobWhisperText) {
         this.ui.setCaption('', this.blobWhisperText, settingsManager.get().subtitles, true);
       } else {
         this.ui.setCaption(null, null, settingsManager.get().subtitles, false);
@@ -5062,8 +4836,15 @@ export class GameApp {
           this.input.consumeLeftClick()
         ) {
           this.cycleSpectateTarget(1);
+        } else if (this.spectateReason === 'dead') {
+          const who = { myId: this.net.myId, spectateId: this.spectateTargetId };
+          if (this.input.consumePress('KeyE')) this.coop.knock(who, 'knock');
+          else if (this.input.consumePress('KeyF')) this.coop.knock(who, 'lamp');
         }
       } else if (!inputBlockedBySeq) {
+        if (isOnline && this.activeArea !== 'hub' && this.input.consumePress('KeyT')) {
+          this.coop.tug({ pos: this.playerPos, myId: this.net.myId, wireless: this.onWireless });
+        }
         if (this.input.consumePress('KeyF') && this.fpRig.equipped && this.activeArea !== 'inside') {
           this.fpRig.toggleLantern();
           this.audio.playOneShot('sfx_switch', { volume: 0.38 });
@@ -5182,8 +4963,8 @@ export class GameApp {
                 this.greenWorld.interactables,
                 this.greenWorld.getCollidersForZone(this.greenZone)
               );
-        this.ui.setPrompt(focused?.label ?? null);
-        if (focused && this.input.consumePress('KeyE')) {
+        this.ui.setPrompt(this.coop.prompt ?? focused?.label ?? null);
+        if (focused && !this.coop.prompt && this.input.consumePress('KeyE')) {
           focused.onInteract();
         }
       }
@@ -5199,7 +4980,7 @@ export class GameApp {
       const extraGreenPlayers: GreenExtraPlayerState[] = [];
       if (isHostOrSolo && this.net.isOnline()) {
         for (const av of this.remoteAvatars.values()) {
-          if (!av.alive || av.extracted || av.currentArea !== 'green') continue;
+          if (!av.alive || av.extracted || av.currentArea !== 'green' || this.graced(av.peerId)) continue;
           extraGreenPlayers.push({
             pos: av.currentPos,
             zone: this.deriveGreenZoneFromPos(av.currentPos),
@@ -5276,19 +5057,19 @@ export class GameApp {
                 this.violetWorld.interactables,
                 this.violetWorld.getCollidersForZone(this.violetZone)
               );
-        this.ui.setPrompt(focused?.label ?? null);
-        if (focused && this.input.consumePress('KeyE')) {
+        this.ui.setPrompt(this.coop.prompt ?? focused?.label ?? null);
+        if (focused && !this.coop.prompt && this.input.consumePress('KeyE')) {
           focused.onInteract();
         }
 
-        // Auto-extract cleanly when sprinting directly into the floating violet mirror rift during climax!
+        // You have to walk past him to reach the glass.
         const extRift = this.violetWorld.getExtractionRiftPos();
         if (
           this.violetZone === 'street' &&
           this.violetWorld.climaxActive &&
           !this.extractionTriggered &&
           !this.localDead &&
-          Math.hypot(this.playerPos.x - extRift.x, this.playerPos.z - extRift.z) < 3.4
+          Math.hypot(this.playerPos.x - extRift.x, this.playerPos.z - extRift.z) < 2.0
         ) {
           this.triggerVioletExtractionSequence();
         }
@@ -5302,6 +5083,19 @@ export class GameApp {
       const viewPos = this.spectating || this.violetEpilogueSeq ? this.camera.position : this.playerPos;
       if (simActive) {
         const violetPlayers = this.collectVioletPlayers();
+        const face = this.violetWorld.finale.grabbing;
+        if (face && !this.localDead && !this.spectating) {
+          // The second time, you are made to look at it
+          const dx = face.x - this.playerPos.x;
+          const dz = face.z - this.playerPos.z;
+          const turn = Math.atan2(-dx, -dz) - this.yaw;
+          const k = Math.min(1, dt * 9);
+          this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * k;
+          this.pitch += (THREE.MathUtils.clamp(Math.atan2(face.y - this.playerPos.y - 1.56, Math.hypot(dx, dz)), -0.4, 0.7) - this.pitch) * k;
+          this.input.clearMouseDelta();
+        }
+        this.violetWorld.finale.feet = mode === 'playing' ? this.lastSpeedRatio : 0;
+        this.violetWorld.finale.speaking = isOnline && this.voiceAudio.isLocalSpeaking();
         this.violetWorld.update(dt, elapsed, viewPos, this.camera, this.violetZone, mode === 'playing', violetPlayers, this.spectating);
         this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, this.violetWorld.ambientDread, 1 - Math.exp(-2.6 * dt));
       }
@@ -5366,7 +5160,7 @@ export class GameApp {
         this.applyCamera(0, 0, 0, dt);
         if (this.giantKillTimer >= 1.32) {
           this.giantKillTimer = -1;
-          this.dropoutBlackTimer = 0.25;
+          this.dropoutBlackTimer = Math.max(this.dropoutBlackTimer, 0.25);
           this.audio.playOneShot('sfx_static_burst', { volume: 0.9, lowpassHz: 2600, maxDuration: 0.45 });
           this.finishLocalGiantKill();
         }
@@ -5431,8 +5225,8 @@ export class GameApp {
           }
         }
 
-        this.ui.setPrompt(promptLabel);
-        if (focused && this.input.consumePress('KeyE')) {
+        this.ui.setPrompt(this.coop.prompt ?? promptLabel);
+        if (focused && !this.coop.prompt && this.input.consumePress('KeyE')) {
           focused.onInteract();
         }
       }
@@ -5551,7 +5345,7 @@ export class GameApp {
         if (!app.net.isOnline()) return [];
         const out: Array<{ id: string; pos: THREE.Vector3; speed: number; crouch: number; lanternOn: boolean }> = [];
         for (const [id, av] of app.remoteAvatars) {
-          if (av.alive && !av.extracted && av.currentArea === app.activeArea) {
+          if (av.alive && !av.extracted && av.currentArea === app.activeArea && !app.graced(id)) {
             out.push({
               id,
               pos: av.currentPos,
@@ -5769,8 +5563,64 @@ export class GameApp {
     this.level?.enter();
   }
 
+  /** Whoever picked it up reads it. Everyone else only sees them stop. */
+  private readDocument(doc: Parameters<UIManager['showDocument']>[0]): void {
+    if (this.actingRemote) {
+      const p = this.net.getPlayerInfo(this.actingRemote);
+      if (p && !this.spectating) this.note(`UNIT-${String(p.slot).padStart(2, '0')} has stopped to read something.`, 3.5);
+      return;
+    }
+    if (this.spectating || this.localDead) return;
+    this.ui.showDocument(doc);
+    this.input.exitPointerLock();
+    this.input.clearMouseDelta();
+  }
+
+  /** What you notice, in your own words: no speaker, no capitals, no box. */
+  private note(text: string, sec = 4.2): void {
+    this.blobWhisperText = text;
+    this.blobWhisperTimer = sec;
+  }
+
+  /** One line on black, then the tape skips back. No menu between you and the next attempt. */
+  private soloSignalLost(reason: 'watchers' | 'rift_closed' | 'giant_stare' | 'giant_close'): void {
+    const why = {
+      giant_stare: 'You looked at it for too long. It only needed the once.',
+      giant_close: 'The cable came back. It had been untied.',
+      watchers: 'There are thirty-eight people in the last frame.',
+      rift_closed: 'The glass closed on the cable.',
+    }[reason];
+    const area = this.activeArea;
+    this.audio.stopAllLoops(0.18);
+    this.input.clearMouseDelta();
+    this.ui.setPrompt(null);
+    this.ui.setAmmoDisplay(false, 0);
+    this.ui.showCard('SIGNAL LOST', why, '#b9b2a2', 3.0);
+    this.dropoutBlackTimer = 3.6;
+    window.setTimeout(() => {
+      if (this.activeArea === area && this.localDead && !this.net.isOnline()) this.pending = () => this.retryReturnSprint();
+    }, 3200);
+  }
+
+  /** Swallowed once per campaign; after that the tape simply skips back. */
+  private soloTaken(): void {
+    if (this.timesTaken === 0) {
+      this.pending = () => this.enterInside();
+      return;
+    }
+    this.pending = () => {
+      this.localDead = false;
+      this.dropoutBlackTimer = 0.55;
+      this.retryReturnSprint();
+    };
+  }
+
   private levelTaken(): void {
     if (this.localDead || this.spectating) return;
+    if (this.graced()) {
+      this.level?.revived();
+      return;
+    }
     this.localDead = true;
     this.voice.clear();
     this.glitchLevel = 1;
@@ -5778,23 +5628,13 @@ export class GameApp {
     this.audio.playSubDrop(1, 2.2);
     this.audio.playOneShot('sfx_static_burst', { volume: 0.85, lowpassHz: 2400, maxDuration: 0.45 });
     if (!this.net.isOnline()) {
-      // Trigger the visceral InsideWorld absorption crawl ONCE per campaign; subsequent deaths snap cleanly to retry!
-      if (this.timesTaken === 0) {
-        this.pending = () => this.enterInside();
-      } else {
-        this.pending = () => {
-          this.localDead = false;
-          this.dropoutBlackTimer = 0.55;
-          this.retryReturnSprint();
-        };
-      }
+      this.soloTaken();
       return;
     }
     this.markLocalLobbyStatusOptimistic('dead');
     this.net.sendLevelAction('player_killed');
     if (this.getAliveUnextractedPeerIds().length > 0) {
       this.enterSpectatorMode('dead');
-      this.ui.showToast('YOU ARE WATCHING THEM NOW', 3.6);
     } else {
       this.checkMultiplayerRoundEnd();
     }
@@ -5857,7 +5697,10 @@ export class GameApp {
       this.ui.showCard(text[id][0], text[id][1], '#e8e2d2', 8);
       this.dropoutBlackTimer = 8;
       window.setTimeout(() => {
-        if (this.activeArea === 'ending' && this.net.isHost()) this.net.hostReturnToHub(true);
+        if (this.activeArea !== 'ending' || !this.net.isHost()) return;
+        this.net.hostReturnToHub(true);
+        this.store.data.coopStage = 0;
+        this.store.save();
       }, 7500);
       return;
     }
@@ -5910,8 +5753,8 @@ export class GameApp {
       const focused = level.locked
         ? null
         : findFocusedInteractable(this.camera, level.interactables, level.colliders());
-      this.ui.setPrompt(focused?.label ?? null);
-      if (focused && this.input.consumePress('KeyE')) focused.onInteract();
+      this.ui.setPrompt(this.coop.prompt ?? focused?.label ?? null);
+      if (focused && !this.coop.prompt && this.input.consumePress('KeyE')) focused.onInteract();
     }
     if (live) level.update(dt, elapsed);
     if (this.net.isOnline() && this.activeArea !== 'inside') this.updateMultiplayerFrame(dt, elapsed);
@@ -5992,19 +5835,6 @@ export class GameApp {
         this.wetFeet.update(this.violetWorld.scene, WET_FEET_FROM, this.playerPos, this.camera);
       }
     }
-    const dirColliders: BoxCollider[] = this.level
-      ? this.level.colliders()
-      : this.activeArea === 'hub'
-        ? this.hubScene.colliders
-        : this.activeArea === 'green'
-          ? this.greenWorld.getCollidersForZone(this.greenZone)
-          : this.activeArea === 'violet'
-            ? this.violetWorld.getCollidersForZone(this.violetZone)
-            : this.underground
-              ? this.blueWorld.bunkerColliders
-              : this.blueWorld.surfaceColliders;
-    const dirLOS = (from: THREE.Vector3, to: THREE.Vector3): boolean =>
-      dirColliders.length === 0 || hasLineOfSight(from.x, from.z, to.x, to.z, (from.y + to.y) * 0.5, dirColliders, 0.08);
     if (alive && this.activeArea !== 'inside' && this.activeArea !== 'ending') {
       this.director.update(dt, elapsed, {
         scene: this.currentScene(),
@@ -6020,7 +5850,7 @@ export class GameApp {
         hush: place.hush || (this.activeArea === 'blue' && this.blueHall.busy) || Boolean(this.mirrorPlaceSeq) || this.extractionTriggered,
         online: this.net.isOnline(),
         ground: place.ground,
-        hasLOS: dirLOS,
+        hasLOS: this.sees,
       });
     }
     this.horror.setSpace(place.space);
@@ -6067,7 +5897,163 @@ export class GameApp {
       hush,
       online: true,
       ground: place.ground,
+      pistolDrawn: this.fpRig.pistolDrawn,
+      hasLOS: this.sees,
     });
+  }
+
+  private currentColliders(): BoxCollider[] {
+    return this.level
+      ? this.level.colliders()
+      : this.activeArea === 'hub'
+        ? this.hubScene.colliders
+        : this.activeArea === 'green'
+          ? this.greenWorld.getCollidersForZone(this.greenZone)
+          : this.activeArea === 'violet'
+            ? this.violetWorld.getCollidersForZone(this.violetZone)
+            : this.underground
+              ? this.blueWorld.bunkerColliders
+              : this.blueWorld.surfaceColliders;
+  }
+
+  private sees = (from: THREE.Vector3, to: THREE.Vector3): boolean => {
+    const boxes = this.currentColliders();
+    return boxes.length === 0 || hasLineOfSight(from.x, from.z, to.x, to.z, (from.y + to.y) * 0.5, boxes, 0.08);
+  };
+
+  // ------------------------------------------------------------ on the same cable
+
+  private get onWireless(): boolean {
+    return this.activeArea === 'violet' && this.violetWorld.wirelessActive;
+  }
+
+  private graced(id = this.net.myId): boolean {
+    return performance.now() < (this.graceUntil.get(id) ?? 0);
+  }
+
+  private remoteAnyoneTalking(): boolean {
+    for (const id of this.remoteAvatars.keys()) if (this.voiceAudio.isRemoteSpeaking(id)) return true;
+    return false;
+  }
+
+  private makeFinaleNoise(pos: [number, number, number]): void {
+    if (this.net.isOnline()) this.net.sendVioletAction({ action: 'finale_heard', pos });
+    else this.violetWorld.finaleNoise(new THREE.Vector3(...pos));
+  }
+
+  private localPose(): PlayerPose {
+    return {
+      id: this.net.myId,
+      area: this.netArea,
+      x: this.playerPos.x,
+      y: this.playerPos.y,
+      z: this.playerPos.z,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      crouch: this.crouchBlend,
+      speed: this.lastSpeedRatio,
+      underground: this.underground,
+      lanternOn: this.fpRig.lanternOn && !this.spectating,
+      pistolDrawn: this.fpRig.pistolDrawn && !this.spectating,
+      hasDisc: this.hasDisc,
+      shaftActive: Boolean(this.shaftSeq),
+      speaking: this.voiceAudio.isLocalSpeaking(),
+      grounded: this.isGrounded,
+      climbing: Boolean(this.shaftSeq || this.greenLadderSeq),
+      seated: this.activeArea === 'violet' && this.violetWorld.insideCleanCar,
+    };
+  }
+
+  private coopFrame(pose: PlayerPose): CoopFrame {
+    const playing = this.ui.getMode() === 'playing' && !this.inTitle;
+    const busy = Boolean(
+      this.shaftSeq || this.greenLadderSeq || this.greenShaftScareSeq || this.violetElevSeq || this.violetEpilogueSeq || this.level?.locked || this.giantKillTimer >= 0
+    );
+    return {
+      scene: this.currentScene(),
+      camera: this.camera,
+      area: this.activeArea,
+      active: playing && !busy && !this.localDead && !this.localExtracted && !this.spectating,
+      haunting: this.spectating && this.spectateReason === 'dead',
+      spectateId: this.spectateTargetId,
+      pos: this.playerPos,
+      yaw: this.yaw,
+      lanternOn: this.fpRig.lanternOn,
+      hush: busy || this.mpRoundEnded || this.describePlace().hush,
+      wireless: this.onWireless,
+      holdE: playing && this.input.isDown('KeyE'),
+      lobby: this.net.lobby!,
+      myId: this.net.myId,
+      isHost: this.net.isHost(),
+      avatars: this.remoteAvatars,
+      myPose: pose,
+      los: this.sees,
+    };
+  }
+
+  private handleCoop(ev: CoopEvent): void {
+    if (!this.net.lobby || !['blue', 'green', 'violet', 'yellow', 'red'].includes(this.activeArea)) return;
+    this.coop.handle(ev, this.coopFrame(this.localPose()));
+  }
+
+  /** Somebody pulled the cable until you came up on the other end of it. */
+  private hauledOut(pos: THREE.Vector3): void {
+    if (this.mpRoundEnded) return;
+    this.localDead = false;
+    this.localExtracted = false;
+    this.extractionTriggered = false;
+    this.spectating = false;
+    this.spectateReason = null;
+    this.spectateTargetId = null;
+    this.giantKillTimer = -1;
+    this.shaftSeq = null;
+    this.greenLadderSeq = null;
+    this.greenShaftScareSeq = null;
+    this.climbRollOffset = 0;
+    this.moveVelX = this.moveVelZ = 0;
+    this.playerVelY = 0;
+    this.isGrounded = true;
+    this.playerPos.copy(pos);
+    // The floor you died on may not be there any more
+    if (this.level && this.level.floorAt(pos.x, pos.z, pos.y) < pos.y - 1) {
+      for (const av of this.remoteAvatars.values()) {
+        if (!av.alive || av.extracted) continue;
+        this.playerPos.copy(av.currentPos);
+        break;
+      }
+    }
+    if (this.activeArea === 'blue') this.underground = pos.y < -40;
+    if (this.activeArea === 'green') {
+      this.greenZone = this.deriveGreenZoneFromPos(pos);
+      this.underground = this.greenZone === 'bunker';
+      this.greenWorld.uncleanKilledPlayer = false;
+      this.greenWorld.signalLostReason = null;
+    }
+    if (this.activeArea === 'violet') {
+      this.violetZone = this.deriveVioletZoneFromPos(pos);
+      this.violetWorld.climaxKilledPlayer = false;
+      this.violetWorld.finale.forgive();
+    }
+    this.level?.revived();
+    let near = Infinity;
+    for (const av of this.remoteAvatars.values()) {
+      const d = av.currentPos.distanceTo(this.playerPos);
+      if (!av.alive || d >= near) continue;
+      near = d;
+      this.yaw = Math.atan2(this.playerPos.x - av.currentPos.x, this.playerPos.z - av.currentPos.z);
+    }
+    this.pitch = -0.5;
+    this.fpRig.setEquipped(true);
+    this.fpRig.setLanternOn(!(this.activeArea === 'green' && this.greenWorld.uncleanStealthActive));
+    this.fpRig.setPistolDrawn(false);
+    this.dropoutBlackTimer = 1.1;
+    this.glitchLevel = 0.9;
+    this.shakeIntensity = 0.07;
+    this.stamina = 0.35;
+    this.horror.breath(0, 1.2);
+    this.audio.playSubDrop(0.8, 1.6);
+    this.ui.setSpectatorBanner(null);
+    this.input.clearMouseDelta();
   }
 
   private takePhoto(): void {
@@ -6198,9 +6184,9 @@ export class GameApp {
   // MULTIPLAYER LOBBY, SYNC, VOICE & SPECTATOR MODE
   // ===========================================================================
 
-  private async hostMultiplayerLobby(): Promise<void> {
+  private async hostMultiplayerLobby(stage = 0): Promise<void> {
     this.audio.unlock();
-    const lobby = await this.net.hostLobby();
+    const lobby = await this.net.hostLobby(undefined, stage);
     this.knownLobbyPeers = new Set(lobby.players.map((p) => p.id));
     this.copyInviteLink(true);
     this.enterHub();
@@ -6359,6 +6345,7 @@ export class GameApp {
       if (prevAlive === true && !p.alive && !this.spectating && this.activeArea !== 'hub') {
         // Living survivors hear their teammate's radio channel violently cut off into static!
         this.voiceAudio.playTeammateRadioCutoff();
+        if (!this.localDead) this.coop.teammateDied(() => !this.localDead && !this.mpRoundEnded);
       }
       this.lastPeerAliveMap.set(p.id, p.alive);
       av.setIdentity(p.slot, p.color, p.hasDisc, p.alive, p.extracted);
@@ -6466,7 +6453,9 @@ export class GameApp {
       this.checkMultiplayerRoundEnd();
       return;
     }
+    this.actingRemote = isSelf ? null : payload.actorId;
     this.greenWorld.applyAction(payload.action);
+    this.actingRemote = null;
   }
 
   private handleNetEnterViolet(crossingColor: DiscColor): void {
@@ -6529,9 +6518,35 @@ export class GameApp {
       this.checkMultiplayerRoundEnd();
       return;
     }
+    if (payload.action === 'finale_heard') {
+      if (payload.pos) this.violetWorld.finaleNoise(new THREE.Vector3(...payload.pos));
+      return;
+    }
+    if (payload.action === 'elevator_depart') {
+      const seq = this.violetElevSeq;
+      const actor = this.remoteAvatars.get(payload.actorId);
+      if (isSelf || this.localDead || this.spectating || seq?.phase !== 'boarding' || !actor) return;
+      const cab = this.violetWorld.getElevatorCabInfo(seq.fromFloor);
+      // The margin covers a step taken while the message was on its way
+      if (Math.abs(actor.currentPos.y - cab.floorY) < 4.5 && this.violetWorld.isInsideElevatorCab(this.playerPos, seq.fromFloor, 1.2)) {
+        this.violetWorld.snapActiveEscortsIntoCab(seq.fromFloor);
+        this.closeVioletElevator(seq);
+      }
+      return;
+    }
     // Only the actor's own client fires local UI/voice/movement callbacks (e.g. elevator ride start);
     // other peers just apply the shared world-state transition.
+    this.actingRemote = isSelf ? null : payload.actorId;
     this.violetWorld.applyAction(payload.action, payload.hitUnclean, { remote: !isSelf });
+    this.actingRemote = null;
+    // The lift takes everyone on that floor, whoever pressed the button
+    const ride = ({ elevator_board_114: 114, elevator_board_74: 74, elevator_board_ground: 1 } as const)[payload.action as 'elevator_board_74'] as 1 | 74 | 114 | undefined;
+    if (ride && !isSelf && !this.localDead && !this.spectating) {
+      const actor = this.remoteAvatars.get(payload.actorId);
+      if (actor && Math.abs(actor.currentPos.y - this.playerPos.y) < 4.5 && !this.violetWorld.insideCleanCar && this.violetZone !== 'street') {
+        this.startVioletElevator(ride);
+      }
+    }
   }
 
   private handleNetEnterHub(lobby: LobbySnapshot): void {
@@ -6755,12 +6770,7 @@ export class GameApp {
 
   private finishLocalGiantKill(): void {
     if (!this.net.isOnline()) {
-      this.audio.stopAllLoops(0.18);
-      this.input.exitPointerLock();
-      this.input.clearMouseDelta();
-      this.ui.setPrompt(null);
-      this.ui.setAmmoDisplay(false, 0);
-      this.ui.showSignalLost(this.blueKillReason);
+      this.soloSignalLost(this.blueKillReason);
       return;
     }
 
@@ -6770,7 +6780,6 @@ export class GameApp {
     const runners = this.getAliveUnextractedPeerIds();
     if (runners.length > 0) {
       this.enterSpectatorMode('dead');
-      this.ui.showToast('YOU ARE WATCHING THEM NOW', 3.6);
     } else {
       this.checkMultiplayerRoundEnd();
     }
@@ -6794,34 +6803,44 @@ export class GameApp {
     const stillRunning = this.net.lobby.players.filter((p) => p.alive && !p.extracted);
     if (stillRunning.length > 0) return;
 
+    this.ui.clearToast();
     this.mpRoundEnded = true;
-    this.spectating = false;
+    this.spectating = true;
+    this.ui.showPlaying();
     this.ui.setSpectatorBanner(null);
-    this.audio.stopAllLoops(0.5);
+    this.ui.setPrompt(null);
     this.ui.setAmmoDisplay(false, 0);
+    this.voice.clear();
+    this.audio.stopAllLoops(0.5);
 
+    // One line on black, for everyone at once. Nobody has to click anything.
     const survivors = this.net.lobby.players.filter((p) => p.alive && p.extracted).length;
     const total = this.net.lobby.players.length;
-    const autoRetrySec = survivors === 0 ? 3.5 : undefined;
-    this.ui.showLevelReport(this.activeArea.toUpperCase(), {
-      isHost: this.net.isHost(),
-      survivors,
-      total,
-      autoRetrySec,
-    });
-    this.input.exitPointerLock();
-    this.input.clearMouseDelta();
-
-    // When EVERY player has died, automatically return the whole squad to the retry checkpoint after a short beat!
-    if (survivors === 0 && this.net.isHost()) {
-      this.clearMpAutoRetry();
-      this.mpAutoRetryTimer = window.setTimeout(() => {
-        this.mpAutoRetryTimer = 0;
-        if (this.net.isOnline() && this.net.isHost() && this.mpRoundEnded && this.activeArea !== 'hub') {
-          this.net.hostRetryReturnSprint();
-        }
-      }, 3500);
+    const color = this.activeArea as DiscColor;
+    const sec = survivors === 0 ? 3.4 : 6.2;
+    if (survivors === 0) {
+      this.ui.showCard('SIGNAL LOST', `${total} cables. No weight on any of them.`, '#b9b2a2', sec);
+    } else {
+      const s = Math.floor(this.tapeTimeSec);
+      const time = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+      const count = survivors === total ? `${total} went in. ${total} came out. We counted ${total + 1}.` : `${total} went in. ${survivors} came out.`;
+      this.ui.showCard(DISC_COLORS[color].shortLabel, `${time} · ${count}`, DISC_COLORS[color].css, sec);
+      if (color === 'violet') window.setTimeout(() => this.mpRoundEnded && this.voice.line('violet_fin_logged', true), 900);
     }
+    this.dropoutBlackTimer = sec + 1.2;
+    if (!this.net.isHost()) return;
+    this.clearMpAutoRetry();
+    this.mpAutoRetryTimer = window.setTimeout(() => {
+      this.mpAutoRetryTimer = 0;
+      if (!this.net.isOnline() || !this.net.isHost() || !this.mpRoundEnded || this.activeArea === 'hub') return;
+      if (survivors === 0) {
+        this.net.hostRetryReturnSprint();
+      } else {
+        this.net.hostReturnToHub(true);
+        this.store.data.coopStage = this.net.lobby?.canonStageIndex ?? 0;
+        this.store.save();
+      }
+    }, sec * 1000);
   }
 
   private enterSpectatorMode(reason: 'dead' | 'extracted'): void {
@@ -6881,16 +6900,17 @@ export class GameApp {
     }
 
     const unitLbl = `UNIT-${String(av.slot).padStart(2, '0')}`;
-    const prefix = this.spectateReason === 'dead' ? 'SIGNAL LOST · SPECTATING' : 'EXTRACTED · SPECTATING';
-    const banner = this.input.touchMode
-      ? `${prefix} ${unitLbl}${runners.length > 1 ? ' · PREV / NEXT' : ''}`
-      : `${prefix} ${unitLbl}${runners.length > 1 ? ' · [A/D] SWITCH' : ''} · [ESC] MENU`;
-    this.ui.setSpectatorBanner(banner, this.spectateReason === 'dead');
+    const dead = this.spectateReason === 'dead';
+    let banner = dead ? `NO CARRIER · ${unitLbl}` : `OUT · ${unitLbl}`;
+    if (this.coop.myRescue !== null) banner = `SOMEBODY IS PULLING · ${String(this.coop.myRescue).padStart(2, '0')} m`;
+    else if (dead && this.coop.knockReady && !this.input.touchMode) banner += ' · [E] KNOCK · [F] THEIR LAMP';
+    if (this.coop.myRescue === null && runners.length > 1 && !this.input.touchMode) banner += ' · [A/D]';
+    this.ui.setSpectatorBanner(banner, dead);
   }
 
   private collectSurfaceTargets(): SurfacePlayerTarget[] {
     const targets: SurfacePlayerTarget[] = [];
-    if (!this.localDead && !this.localExtracted && !this.spectating && this.playerPos.y > -10) {
+    if (!this.localDead && !this.localExtracted && !this.spectating && this.playerPos.y > -10 && !this.graced()) {
       const dir = new THREE.Vector3();
       this.camera.getWorldDirection(dir);
       targets.push({
@@ -6901,7 +6921,7 @@ export class GameApp {
     }
     if (this.net.isOnline()) {
       for (const av of this.remoteAvatars.values()) {
-        if (!av.alive || av.extracted || av.currentArea !== 'blue' || av.currentPos.y <= -10) continue;
+        if (!av.alive || av.extracted || av.currentArea !== 'blue' || av.currentPos.y <= -10 || this.graced(av.peerId)) continue;
         const cp = Math.cos(av.currentPitch);
         const dir = new THREE.Vector3(
           -Math.sin(av.currentYaw) * cp,
@@ -6925,26 +6945,7 @@ export class GameApp {
     }
 
     // 1. Send local player pose at 20Hz (including grounded/climbing/seated flags for Blender skeletal clips!)
-    const localPose: PlayerPose = {
-      id: this.net.myId,
-      area: this.netArea,
-      x: this.playerPos.x,
-      y: this.playerPos.y,
-      z: this.playerPos.z,
-      yaw: this.yaw,
-      pitch: this.pitch,
-      crouch: this.crouchBlend,
-      speed: this.lastSpeedRatio,
-      underground: this.underground,
-      lanternOn: this.fpRig.lanternOn && !this.spectating,
-      pistolDrawn: this.fpRig.pistolDrawn && !this.spectating,
-      hasDisc: this.hasDisc,
-      shaftActive: Boolean(this.shaftSeq),
-      speaking: this.voiceAudio.isLocalSpeaking(),
-      grounded: this.isGrounded,
-      climbing: Boolean(this.shaftSeq || this.greenLadderSeq),
-      seated: this.activeArea === 'violet' && this.violetWorld.insideCleanCar,
-    };
+    const localPose = this.localPose();
     this.net.updatePoseTick(dt, localPose);
 
     // 2. Ensure every remote avatar stays attached to the live active scene, update skeletal clips,
@@ -6982,17 +6983,7 @@ export class GameApp {
     this.audio.updateListener(this.camera);
     const listenerHeadPos = this.camera.position;
     const listenerUnder = this.spectating ? this.camera.position.y < -15 : this.underground;
-    const voiceColliders: BoxCollider[] = this.level
-      ? this.level.colliders()
-      : this.activeArea === 'hub'
-        ? this.hubScene.colliders
-        : this.activeArea === 'green'
-          ? this.greenWorld.getCollidersForZone(this.greenZone)
-          : this.activeArea === 'violet'
-            ? this.violetWorld.getCollidersForZone(this.violetZone)
-            : this.underground
-              ? this.blueWorld.bunkerColliders
-              : this.blueWorld.surfaceColliders;
+    const voiceColliders: BoxCollider[] = this.currentColliders();
     this.voiceAudio.update(
       listenerHeadPos,
       this.netArea,
@@ -7023,6 +7014,12 @@ export class GameApp {
         };
       }
     );
+
+    if (this.activeArea !== 'hub' && this.activeArea !== 'inside' && this.activeArea !== 'ending') {
+      this.coop.update(dt, elapsed, this.coopFrame(localPose));
+    } else {
+      this.coop.reset(this.activeArea);
+    }
 
     // 3b. Host periodically syncs shared world snapshots (~2Hz) and live monster poses (~8Hz)
     if (this.net.isHost()) {

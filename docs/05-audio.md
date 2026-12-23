@@ -33,7 +33,7 @@ Four independently controllable mixer buses (`Master`, `SFX`, `Ambience`, `Drone
   - Authentic NASA Quindar carrier tones (`2525 Hz` key-in, `2475 Hz` key-out) for Control.
   - Keyed narrowband radio static bed active *only* while transmitting.
 - **Ghost lines:** the same voice, slightly slow, with no tone and no radio between you and it.
-- **Lines:** all 194 are in `src/content/script.ts`, with one file per id. See `public/audio/voice/README.md`.
+- **Lines:** all 259 are in `src/content/script.ts`, with one file per id. See `public/audio/voice/README.md`.
 
 ## The half that is not a recording (`src/engine/horrorAudio.ts`)
 
@@ -42,5 +42,5 @@ Room reverb per space, a bed of dread below 60 Hz, breathing, knocks, reeds movi
 ## Mix rules
 
 - Ambience around -25 dB RMS, the radio around -20, the worst moments around -12. If Control is the loudest thing in a scene, the scene is broken.
-- The master bus has a limiter. The Violet bellow peaks about 3 dB over full scale without it.
+- The master bus has a limiter. Loud creature sounds can peak over full scale without it.
 - Recordings longer than two minutes are trimmed of their fades and folded into a seamless loop by `startLoop`.

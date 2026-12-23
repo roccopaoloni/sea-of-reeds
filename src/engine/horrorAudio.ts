@@ -486,6 +486,51 @@ export class HorrorAudio {
     }
   }
 
+  /** Something the size of a building, breathing. Slow swells, loud enough to walk under. */
+  public colossusBreath(sec: number, pos: THREE.Vector3): void {
+    const o = this.out(1.5, pos, 0, false, false, sec + 2);
+    if (!o) return;
+    const t0 = this.audio.getContext()!.currentTime;
+    const each = 3.5;
+    for (let t = 0; t < sec - 0.6; t += each) {
+      const out = Math.min(2.5, sec - t);
+      this.noiseBurst(o, t0 + t, out, 1.5, 'lowpass', 520, 130, 0.7);
+      this.noiseBurst(o, t0 + t + 0.1, out * 0.8, 0.4, 'bandpass', 900, 260, 1.4);
+      if (t + each < sec) this.noiseBurst(o, t0 + t + 2.5, 0.9, 0.5, 'bandpass', 220, 520, 1.2);
+    }
+  }
+
+  /** The breath going in, and stopping. The only warning anybody gets. */
+  public colossusInhale(pos: THREE.Vector3): void {
+    const o = this.out(1.7, pos);
+    if (!o) return;
+    const t = this.audio.getContext()!.currentTime;
+    this.noiseBurst(o, t, 1.15, 1.2, 'bandpass', 180, 1250, 1.1);
+    this.noiseBurst(o, t + 0.35, 0.8, 0.5, 'highpass', 900, 3200, 0.8);
+  }
+
+  /** Steel cable taking weight: a groan, and one ratchet tooth. */
+  public cableStrain(pos: THREE.Vector3, power = 1): void {
+    const o = this.out(0.7 * power, pos);
+    if (!o) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(58 + Math.random() * 14, t);
+    osc.frequency.linearRampToValueAtTime(82 + Math.random() * 20, t + 0.34);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.16, t + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+    osc.connect(g);
+    g.connect(o);
+    osc.start(t);
+    osc.stop(t + 0.42);
+    this.noiseBurst(o, t + 0.36, 0.05, 1.1, 'bandpass', 2600, 1500, 3);
+    this.noiseBurst(o, t + 0.36, 0.12, 0.8, 'lowpass', 420, 150, 1);
+  }
+
   public knock(pos: THREE.Vector3, count = 3, gap = 0.42): void {
     const o = this.out(1.1, pos);
     if (!o) return;

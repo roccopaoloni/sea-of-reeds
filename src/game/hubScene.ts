@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DISC_COLORS, DiscColor } from '../content/intake';
+import { loadProps, propClone } from './level';
 import { loadGLBModel, loadGLBWithAnimations } from '../engine/assetLoader';
 import { batchStatic } from '../engine/batchStatic';
 import { BoxCollider, WalkBounds, makeBoxFromCenter } from './collision';
@@ -291,7 +292,7 @@ export class HubScene {
       id: 'hub_disc',
       label: 'E · TAKE IT',
       position: new THREE.Vector3(-0.22, 1.12, -1.39),
-      size: [0.30, 0.08, 0.31],
+      size: [0.34, 0.24, 0.34],
       radius: 1.75,
       enabled: () => !cb.hasDisc(),
       onInteract: cb.onTakeDisc,
@@ -320,9 +321,10 @@ export class HubScene {
 
   public async load(): Promise<void> {
     if (this.loaded) return;
-    const [hub, playerAsset] = await Promise.all([
+    const [hub, playerAsset, props] = await Promise.all([
       loadGLBModel('./models/hub.glb', true),
       loadGLBWithAnimations('./models/player.glb', true),
+      loadProps(),
     ]);
     const player = playerAsset.scene;
     this.playerModel = player;
@@ -368,28 +370,34 @@ export class HubScene {
       }
       if (obj.name.includes('AC_SCP093_Disc')) {
         this.pedestalDisc = obj;
+        // The annex model only has a bare slab here. Swap in the carved one, propped where the lamp catches the cuts.
         obj.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            // Clone material and clear emissiveMap so we can tint SCP-093's stone hue cleanly per player!
-            const prep = (mat: THREE.Material) => {
-              const c = mat.clone();
-              if (c instanceof THREE.MeshStandardMaterial) {
-                c.emissiveMap = null;
-              }
-              return c;
-            };
-            if (Array.isArray(m.material)) {
-              m.material = m.material.map(prep);
-            } else if (m.material) {
-              m.material = prep(m.material);
-            }
-            this.discMeshes.push(m);
-          }
+          if ((child as THREE.Mesh).isMesh) child.visible = false;
         });
       }
     });
 
+    if (this.pedestalDisc) {
+      const disc = propClone(props, 'P_Disc');
+      hub.updateMatrixWorld(true);
+      disc.position.copy(this.pedestalDisc.getWorldPosition(new THREE.Vector3())).y -= 0.03;
+      disc.rotation.set(-Math.PI / 2 + 0.34, 0, 0.4);
+      disc.scale.setScalar(1.65);
+      disc.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        const mat = (m.material as THREE.MeshStandardMaterial).clone();
+        if (mat.name === 'PR_stone') {
+          mat.map = null;
+          mat.roughness = 0.62;
+          this.discMeshes.push(m);
+        }
+        m.material = mat;
+      });
+      this.pedestalDisc = disc;
+      disc.visible = !this.cb.hasDisc();
+      this.scene.add(disc);
+    }
     this.scene.add(hub);
     this.scene.add(player);
     batchStatic(this.scene, this);
@@ -488,9 +496,9 @@ export class HubScene {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const mat of mats) {
         if (mat instanceof THREE.MeshStandardMaterial) {
-          mat.color.setHex(hex);
+          mat.color.setHex(hex).multiplyScalar(0.55);
           mat.emissive.setHex(hex);
-          mat.emissiveIntensity = this.activeDiscColor ? 0.55 : 0.34;
+          mat.emissiveIntensity = 0.1;
         }
       }
     }

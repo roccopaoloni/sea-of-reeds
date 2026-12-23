@@ -69,10 +69,11 @@ export class RemotePlayerAvatar {
   /** Persistent flickering battery lantern left on the floor where this teammate died. */
   private droppedLanternGroup = new THREE.Group();
   private droppedLanternLight: THREE.PointLight;
-  private droppedLanternBeamMat: THREE.MeshBasicMaterial;
   private droppedLanternArea: GameArea | null = null;
   private droppedLanternVisible = false;
   private prevAlive = true;
+  private hollow = false;
+  private lastFooting = new THREE.Vector3();
   private prevLanternOn = false;
   private stepDistAccum = 0;
   private prevStepPos = new THREE.Vector3();
@@ -207,21 +208,6 @@ export class RemotePlayerAvatar {
     dropLens.position.set(0.05, 0.075, -0.12);
     this.droppedLanternGroup.add(dropLens);
 
-    this.droppedLanternBeamMat = new THREE.MeshBasicMaterial({
-      color: 0xffc06a,
-      transparent: true,
-      opacity: 0.11,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const dropConeGeo = new THREE.ConeGeometry(0.75, 3.4, 10, 1, true);
-    dropConeGeo.translate(0, -1.7, 0);
-    dropConeGeo.rotateX(Math.PI * 0.5);
-    const dropCone = new THREE.Mesh(dropConeGeo, this.droppedLanternBeamMat);
-    dropCone.position.set(0.05, 0.075, -0.13);
-    this.droppedLanternGroup.add(dropCone);
-
     const tarSmear = new THREE.Mesh(
       new THREE.CircleGeometry(0.55, 10),
       new THREE.MeshBasicMaterial({ color: 0x090707, transparent: true, opacity: 0.72, depthWrite: false })
@@ -230,7 +216,7 @@ export class RemotePlayerAvatar {
     tarSmear.position.set(0, 0.015, 0.08);
     this.droppedLanternGroup.add(tarSmear);
 
-    this.droppedLanternLight = new THREE.PointLight(0xffb454, 0, 5.2, 2.0);
+    this.droppedLanternLight = new THREE.PointLight(0xffb454, 0, 8, 1.7);
     this.droppedLanternLight.position.set(0.05, 0.24, -0.45);
     this.droppedLanternGroup.add(this.droppedLanternLight);
     this.droppedLanternGroup.visible = false;
@@ -369,6 +355,17 @@ export class RemotePlayerAvatar {
     return true;
   }
 
+  /** Where this player's lantern is still burning, if they are down in the area being looked at. */
+  public lanternSpot3(): THREE.Vector3 | null {
+    return this.droppedLanternGroup.visible ? this.droppedLanternGroup.position : null;
+  }
+
+  /** Not a player: the same suit, with nothing to tell you whose it is. */
+  public setHollow(): void {
+    this.radioLed.scale.setScalar(0);
+    this.hollow = true;
+  }
+
   public clearDroppedLantern(): void {
     this.droppedLanternVisible = false;
     this.droppedLanternArea = null;
@@ -387,7 +384,7 @@ export class RemotePlayerAvatar {
     if (justDied) {
       this.droppedLanternVisible = true;
       this.droppedLanternArea = this.currentArea;
-      this.droppedLanternGroup.position.set(this.currentPos.x, this.currentPos.y, this.currentPos.z);
+      this.droppedLanternGroup.position.copy(this.lastFooting);
       this.droppedLanternGroup.rotation.y = this.currentYaw + 0.45;
       this.droppedLanternGroup.visible = true;
     } else if (alive) {
@@ -415,8 +412,10 @@ export class RemotePlayerAvatar {
     this.climbing = Boolean(pose.climbing || pose.shaftActive);
     this.seated = Boolean(pose.seated);
 
+    if (this.alive && this.grounded) this.lastFooting.set(px, py, pz);
     if (!this.hasPose) {
       this.hasPose = true;
+      this.lastFooting.set(px, py, pz);
       this.currentPos.copy(this.targetPos);
       this.currentYaw = this.targetYaw;
       this.currentPitch = this.targetPitch;
@@ -462,8 +461,8 @@ export class RemotePlayerAvatar {
     this.discLight.intensity = showDisc ? 2.6 : 0.0;
 
     if (this.lanternLensMat) {
-      this.lanternLensMat.emissive.setHex(0xffb854);
-      this.lanternLensMat.emissiveIntensity = this.lanternOn ? 2.4 : 0.0;
+      this.lanternLensMat.emissive.setHex(0xd8842c);
+      this.lanternLensMat.emissiveIntensity = this.lanternOn ? 1.0 : 0.0;
     }
     this.lanternSpot.intensity = this.lanternOn ? 8.2 : 0.0;
   }
@@ -488,22 +487,11 @@ export class RemotePlayerAvatar {
         (Math.sin(elapsed * 29.3 + this.slot) > 0.86 ? -0.45 : 0);
       const lvl = Math.max(0.08, sputter);
       this.droppedLanternLight.intensity = 2.6 * lvl;
-      this.droppedLanternBeamMat.opacity = 0.11 * lvl;
     } else {
       this.droppedLanternLight.intensity = 0;
     }
 
-    const visible =
-      !forceHidden && this.hasPose && this.alive && !this.extracted && this.currentArea === viewerArea;
-    this.root.visible = visible;
-    if (!visible) {
-      this.lanternSpot.intensity = 0;
-      this.lanternBeamMesh.visible = false;
-      this.discLight.intensity = 0;
-      this.hasStepPos = false;
-      return;
-    }
-
+    // The pose keeps moving while the body is not drawn: rules and the spectator camera read it.
     // Defensive NaN recovery — ensures modelContainer can NEVER vanish permanently
     if (!Number.isFinite(this.currentPos.x) || !Number.isFinite(this.currentPos.y) || !Number.isFinite(this.currentPos.z)) {
       this.currentPos.copy(this.targetPos);
@@ -527,6 +515,17 @@ export class RemotePlayerAvatar {
     this.currentYaw += yawDiff * Math.min(1, safeDt * 14.0);
     this.currentPitch = THREE.MathUtils.lerp(this.currentPitch, this.targetPitch, Math.min(1, safeDt * 14.0));
     this.currentCrouch = THREE.MathUtils.lerp(this.currentCrouch, this.targetCrouch, Math.min(1, safeDt * 10.0));
+
+    const visible =
+      !forceHidden && this.hasPose && this.alive && !this.extracted && this.currentArea === viewerArea;
+    this.root.visible = visible;
+    if (!visible) {
+      this.lanternSpot.intensity = 0;
+      this.lanternBeamMesh.visible = false;
+      this.discLight.intensity = 0;
+      this.hasStepPos = false;
+      return;
+    }
 
     this.root.position.set(this.currentPos.x, this.currentPos.y, this.currentPos.z);
     this.root.rotation.y = this.currentYaw;
@@ -634,7 +633,7 @@ export class RemotePlayerAvatar {
     );
     const tooCloseToCamera = headDistSq < 0.30; // < ~0.55m from local eye
     this.modelContainer.visible = !tooCloseToCamera;
-    this.radioLed.visible = !tooCloseToCamera;
+    this.radioLed.visible = !tooCloseToCamera && !this.hollow;
     if (tooCloseToCamera) this.lanternBeamMesh.visible = false;
 
     // Muzzle flash decay

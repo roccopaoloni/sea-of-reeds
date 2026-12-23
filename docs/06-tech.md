@@ -36,6 +36,7 @@ src/
   game/      gameApp (loop, player, sequences), director (when to scare), photoSystem, firstPersonRig
              hubScene + hubHaunt, blue/green/violet TestWorld
              level.ts (interface) -> yellowTestWorld, redTestWorld, endingWorld, insideWorld
+             coop (haul, tug, rider, double, knock), violetFinale (the listening walk)
              watchers (instanced crowd), crawler (Unclean), figure (posed humans), reedField
   net/       protocol, networkManager, voiceAudio
   ui/        uiManager
@@ -55,6 +56,11 @@ New places should implement `Level` rather than add another branch to `gameApp.t
 - **Max 5 Players & Canon Color Order:** Up to 5 players per lobby (one per OG SCP-093 color: `blue`, `green`, `violet`, `yellow`, `red`). Players receive unique random colors while guaranteeing the required canon stage color (starting with `blue`) is held by an active player; only that color activates the Annex 093 mirror to pull the squad through.
 - **WebRTC Proximity + 1974 Radio Voice (`src/net/voiceAudio.ts`):** Mesh WebRTC voice calls processed through dual Web Audio paths (3D HRTF proximity audio under ~12m, blending smoothly into the 1974 tether-radio bandpass/saturation DSP over distance, across the 48m shaft, or when spectating).
 - **Blue Test Co-op Sync:** Host-authoritative doors, scares, 7-door checklist, Watchers, and Watching Giant; independent shaft rides; remote `player.glb` explorer avatars with visible lantern beams and `.38` shots; live teammate Spectator Mode on Giant kill or early extraction.
+
+- **Co-op layer (`src/game/coop.ts`):** one `CoopLine` in `GameApp`, updated every frame outside the hub. Hauls end in a `revive_req` that the host confirms. The host decides when a rider or double appears.
+- **Violet finale (`src/game/violetFinale.ts`):** the host sends phase, clock and giant position (`FinaleSync`). Each client judges only its own movement and microphone.
+- **Progress:** `coopStage` in the save holds the furthest co-op stage reached.
+- **Batching:** `batchStatic(root, keep, cellSize, cellHeight)` takes a cell size. Violet uses 64 m cells.
 
 ## Licensing
 

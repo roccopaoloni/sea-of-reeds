@@ -67,4 +67,13 @@ Holding to listen to memories, using Tears as a resource, and pinning deductions
 
 ## Co-op
 
-1-5 players, host-authoritative (D-050). Doors, puzzles and set pieces are shared. Ambient scares and photographs are not. A caught player spectates until the round ends, and one survivor is enough to move on.
+2-5 players is the main way to play; solo works too. Host-authoritative (D-050). Doors, puzzles and set pieces are shared. Ambient scares, photographs and open documents are not. One survivor is enough to move on.
+
+- **Haul (hold E on a fallen teammate's lantern):** pulls them back out. 5 seconds, 2.5 more each time for the same person, faster with more hands. Loud (D-066).
+- **Tug (T):** the others feel which way you are. Now and then a tug comes from nobody.
+- **The rider:** stands behind one player and is visible to everyone else. Watch it and it steps back. If its victim turns round first, it has them (D-067).
+- **The double:** your own last nine seconds, following you. Only you can see it.
+- **Knock:** the dead can knock and disturb a lamp.
+- **Speaking is dangerous** during Violet's walk home (D-068).
+- **A wipe** is a black card with one line, then everyone retries together.
+- **Continue:** the lobby offers the furthest stage the host has reached (D-070).
