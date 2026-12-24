@@ -79,7 +79,7 @@ You do the watchman's last night over again. Nothing can be fought. See `11-red-
 - **The rider:** stands behind one player and is visible to everyone else. Watch it and it steps back. If its victim turns round first, it has them (D-067).
 - **The double:** your own last nine seconds, following you. Only you can see it.
 - **Knock:** the dead can knock and disturb a lamp.
-- **Speaking is dangerous** during Violet's walk home (D-068).
+- **Speaking is dangerous** during Violet's walk home (D-068). On floor 114, noise draws the hand (D-085).
 - **A wipe** is a black card with one line, then everyone retries together.
 - **Continue:** the lobby offers the furthest stage the host has reached (D-070).
 

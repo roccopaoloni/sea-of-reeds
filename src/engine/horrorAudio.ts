@@ -473,6 +473,27 @@ export class HorrorAudio {
     this.noiseBurst(o, now, 0.16, 1.1, 'highpass', 1200, 400);
   }
 
+  /** One struck note. Toys, tills and pianos. */
+  public tone(freq: number, o: { pos?: THREE.Vector3; at?: number; dur?: number; vol?: number; type?: OscillatorType; to?: number } = {}): void {
+    const dur = o.dur ?? 0.3;
+    const out = this.out(1, o.pos, 0, false, false, dur + (o.at ?? 0));
+    if (!out) return;
+    const ctx = this.audio.getContext()!;
+    const t = ctx.currentTime + (o.at ?? 0);
+    const osc = ctx.createOscillator();
+    osc.type = o.type ?? 'sine';
+    osc.frequency.setValueAtTime(freq, t);
+    if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(o.vol ?? 0.2, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
   /** Someone moving through reeds. */
   public rustle(pos: THREE.Vector3, power = 1): void {
     const o = this.out(0.5 * power, pos);

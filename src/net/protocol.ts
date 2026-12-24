@@ -1,6 +1,8 @@
 import { DiscColor } from '../content/intake';
 import type { YellowWorldSnapshot } from '../game/yellowTestWorld';
 import type { GreenUncleanSyncState } from '../game/greenTestWorld';
+import type { TopFloorSync } from '../game/violetTopFloor';
+import type { WardSync } from '../game/violetWard';
 import type { VioletClimaxSyncState } from '../game/violetTestWorld';
 
 export type { YellowWorldSnapshot, GreenUncleanSyncState, VioletClimaxSyncState };
@@ -204,6 +206,12 @@ export type VioletActionType =
   | 'elevator_go_ground'
   | 'expressway_bellow'
   | 'finale_heard'
+  | 'f114_lure_phone'
+  | 'f114_lure_coffee'
+  | 'f114_lure_box'
+  | 'f74_ticket'
+  | 'city_store_open'
+  | 'f74_handin'
   | 'pistol_shot'
   | 'player_killed'
   | 'player_extracted';
@@ -249,6 +257,9 @@ export interface VioletWorldSnapshot {
   climaxStage: number;
   climaxElapsed: number;
   uncleanShotsHit: number;
+  topFloor?: TopFloorSync;
+  ward?: WardSync;
+  storeOpen?: boolean;
   tapeTimeSec: number;
 }
 
@@ -332,6 +343,8 @@ export type NetMessage =
   | { type: 'camera_flash'; peerId: string; pos: [number, number, number] }
   | { type: 'remote_shot'; peerId: string; pos: [number, number, number] }
   | { type: 'coop'; ev: CoopEvent }
+  /** Guest to host: players whose voice does not arrive directly. */
+  | { type: 'voice_relay_ask'; peerIds: string[] }
   | { type: 'ping' };
 
 /** Everything that only happens because somebody else is on the cable. See game/coop.ts. */

@@ -53,6 +53,7 @@ import {
   hasLineOfSight,
   hasOverheadClearance,
   moveWithHorizontalCollisions,
+  resolveHorizontalCollisions,
 } from './collision';
 import { CoopFrame, CoopLine } from './coop';
 import { HorrorDirector } from './director';
@@ -87,6 +88,8 @@ import {
   VioletTestWorld,
   VioletZone,
 } from './violetTestWorld';
+import { TopEvent } from './violetTopFloor';
+import { WardEvent } from './violetWard';
 import { YellowTestWorld } from './yellowTestWorld';
 
 type Area = 'hub' | 'blue' | 'green' | 'violet' | 'yellow' | 'red' | 'inside' | 'ending';
@@ -225,7 +228,6 @@ export class GameApp {
   private stamina = 1;
   private staminaRegenDelay = 0;
   private staminaExhausted = false;
-  private voiceMeshAccum = 0;
 
   private camera: THREE.PerspectiveCamera;
   private fpRig: FirstPersonRig;
@@ -1709,6 +1711,20 @@ export class GameApp {
         this.dreadLevel = 0.6;
         this.glitchLevel = 0.35;
         this.sayRetry('violet_sprint_retry');
+      } else if (this.violetWorld.topFloor.active) {
+        // Still up there, behind the lift, and it still has not found you
+        this.violetWorld.topFloor.retry();
+        this.violetWorld.setElevatorBoarding(null);
+        this.violetWorld.setElevatorDoorsTarget(114, 0);
+        this.violetWorld.currentFloor = 114;
+        this.violetZone = 'floor114';
+        this.playerPos.set(xSpread, VIOLET_F114_Y, -41.8);
+        this.yaw = Math.PI / 2;
+        this.pitch = 0;
+        this.fpRig.setPistolDrawn(false);
+        this.fpRig.setLanternOn(true);
+        this.dreadLevel = 0.6;
+        this.glitchLevel = 0.35;
       } else {
         this.playerPos.set(xSpread * 0.5, 0, 56.0);
         this.yaw = 0;
@@ -1814,7 +1830,7 @@ export class GameApp {
         const at: [number, number, number] = [this.playerPos.x, this.playerPos.y, this.playerPos.z];
         if (this.net.isOnline()) this.net.sendRemoteShot([at[0], at[1] + 1.3, at[2]]);
         // There is nothing out here to hit. There is something out here to hear it.
-        if (this.violetWorld.climaxActive) this.makeFinaleNoise(at);
+        if (this.violetWorld.climaxActive || this.violetWorld.topFloor.active) this.makeFinaleNoise(at);
       }
       return;
     }
@@ -3110,6 +3126,17 @@ export class GameApp {
     };
     return new VioletTestWorld({
       onCityEvent,
+      toys: {
+        tone: (freq, o) => this.horror.tone(freq, o),
+        shot: (id, o) => this.audio.playOneShot(id, o),
+        toast: (text) => this.ui.showToast(text),
+        note: (text) => this.note(text),
+        shake: (n) => (this.shakeIntensity = Math.max(this.shakeIntensity, n)),
+        glitch: (n) => (this.glitchLevel = Math.max(this.glitchLevel, n)),
+        film: (n) => this.photos.addFilm(n),
+        rounds: () => this.fpRig.resetAmmo(),
+        openStore: () => {},
+      },
       onWipeDirtyCar: () => {
         this.audio.playOneShot('sfx_cough', { volume: 0.72, rate: 0.96 });
         this.audio.playWetDrag(0.32, 0.75);
@@ -3236,10 +3263,42 @@ export class GameApp {
         this.voice.line('violet_f114_south', true);
       },
       onViewF114North: () => {
-        this.audio.playWetDrag(0.45, 1.4);
-        this.audio.playSubDrop(0.75, 1.8);
-        this.glitchLevel = Math.max(this.glitchLevel, 0.34);
-        this.voice.line('violet_f114_north');
+        this.note('The expressway is empty. There are handprints on the outside of the glass.');
+      },
+      onWardEvent: (id, pos) => this.onWardEvent(id, pos),
+      onTakeTicket: () => {
+        this.audio.playOneShot('sfx_clasp', { volume: 0.4, rate: 1.7, maxDuration: 0.2 });
+        this.ui.showToast('TICKET 093');
+        this.note(this.violetWorld.ward.called ? 'A paper ticket. 093. That is the number on the board.' : 'A paper ticket. 093. The board has not got that far.');
+      },
+      topFloor: {
+        onEvent: (id, pos, n = 0) => this.onTopFloorEvent(id, pos, n),
+        onNoise: (pos) => {
+          this.glitchLevel = Math.max(this.glitchLevel, 0.25);
+          this.makeFinaleNoise([pos.x, pos.y, pos.z]);
+        },
+        onCaught: (strikes, from) => {
+          this.horror.stinger(strikes > 1 ? 1.2 : 0.95, 1.6);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.75);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.09);
+          this.horror.fleshCrunch(this.playerPos, strikes > 1 ? 1.2 : 0.5);
+          if (strikes > 1) {
+            this.finishLocalVioletKill();
+            return;
+          }
+          // Swatted across the room
+          this.horror.earRing(0.6, 2.8);
+          this.flashLevel = Math.max(this.flashLevel, 0.3);
+          const dx = this.playerPos.x - from.x;
+          const dz = this.playerPos.z - from.z;
+          const d = Math.hypot(dx, dz) || 1;
+          for (let i = 0; i < 12; i++) {
+            this.playerPos.x += (dx / d) * 0.24;
+            this.playerPos.z += (dz / d) * 0.24;
+            resolveHorizontalCollisions(this.playerPos, 0.34, 1.75, this.violetWorld.getCollidersForZone('floor114'));
+          }
+          if (!this.voice.busy) this.voice.line('violet_fin_heard', true);
+        },
       },
       onF114Button74Lit: () => {
         this.voice.line('violet_f114_btn74', true);
@@ -3380,6 +3439,16 @@ export class GameApp {
         onDrop: (pos) => {
           this.audio.playOneShot('sfx_clasp', { volume: 0.8, rate: 0.6, position: pos, refDistance: 7, maxDistance: 60 });
         },
+        onSpared: () => {
+          const toys = this.violetWorld.toys;
+          if (!toys.gnomeLoyal) return false;
+          const at = new THREE.Vector3(this.playerPos.x > 0 ? -5 : 5, 0, Math.max(-15, this.playerPos.z - 7));
+          toys.gnomeSteps(at);
+          this.makeFinaleNoise([at.x, 0, at.z]);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.03);
+          window.setTimeout(() => this.activeArea === 'violet' && this.note('Something squeaked. It was not you.'), 1200);
+          return true;
+        },
         onHeard: (strikes) => {
           this.horror.stinger(strikes > 1 ? 1.2 : 0.8, 1.6);
           this.horror.earRing(0.4, 2.2);
@@ -3392,6 +3461,19 @@ export class GameApp {
           this.audio.playOneShot('sfx_slam', { volume: 0.95, rate: 0.5, lowpassHz: 640, position: pos, refDistance: 7, maxDistance: 70 });
           this.audio.playSubDrop(0.8, 1.6);
           this.shakeIntensity = Math.max(this.shakeIntensity, 0.06);
+        },
+        onHandfall: (pos) => {
+          const near = THREE.MathUtils.clamp(1 - pos.distanceTo(this.playerPos) / 45, 0, 1);
+          this.audio.playOneShot('sfx_step_thud', { volume: 0.95, rate: 0.42, lowpassHz: 520, position: pos, refDistance: 9, maxDistance: 90 });
+          this.audio.playOneShot('sfx_slam', { volume: 0.4, rate: 0.42, lowpassHz: 420, maxDuration: 0.7, position: pos, refDistance: 8, maxDistance: 70 });
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.006 + near * near * 0.034);
+        },
+        onLanded: (pos) => {
+          this.audio.playOneShot('sfx_slam', { volume: 1, rate: 0.36, lowpassHz: 700, position: pos, refDistance: 14, maxDistance: 120 });
+          this.audio.playOneShot('sfx_screech', { volume: 0.4, rate: 0.6, lowpassHz: 1200, maxDuration: 1.4, position: pos, refDistance: 10, maxDistance: 90 });
+          this.audio.playSubDrop(1.0, 2.6);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.1);
+          this.glitchLevel = Math.max(this.glitchLevel, 0.5);
         },
         onAllLampsGone: () => this.voice.line('violet_fin_lost_all'),
         onAfterYou: () => this.voice.line('violet_fin_after', true),
@@ -3468,6 +3550,160 @@ export class GameApp {
         }
       },
     });
+  }
+
+  /** Floor 114, by ear. See violetTopFloor.ts. */
+  private onWardEvent(id: WardEvent, pos: THREE.Vector3 | undefined): void {
+    if (this.activeArea !== 'violet' || Math.abs(this.camera.position.y - VIOLET_F74_Y) > 6) return;
+    const steps = (n: number, volume: number): void => {
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const at = this.playerPos.clone().add(new THREE.Vector3(Math.cos(a) * 3, 0, Math.sin(a) * 3));
+        window.setTimeout(() => this.audio.playOneShot('sfx_step_thud', { volume, rate: 1.1 + Math.random() * 0.5, lowpassHz: 1500, maxDuration: 0.2, position: at, refDistance: 3 }), i * 85 + Math.random() * 60);
+      }
+    };
+    switch (id) {
+      case 'tick':
+        this.audio.playOneShot('sfx_dipswitch', { volume: 0.45, rate: 0.8, position: pos, refDistance: 5, maxDistance: 30 });
+        break;
+      case 'cut':
+        this.voice.clear();
+        this.audio.playOneShot('sfx_slam', { volume: 0.95, rate: 0.75, position: pos, refDistance: 8 });
+        this.audio.playSubDrop(0.8, 2.0);
+        this.horror.holdBreath(2.0);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.4);
+        break;
+      case 'called':
+        this.audio.playElevatorCue('ding');
+        this.horror.stinger(0.8, 1.6);
+        this.ui.showToast('NOW SERVING 093');
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.02);
+        break;
+      case 'dark':
+        this.audio.playOneShot('sfx_switch', { volume: 0.5, rate: 0.6 });
+        steps(9, 0.34);
+        break;
+      case 'lit':
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.3, rate: 1.6, lowpassHz: 3200, maxDuration: 0.18 });
+        break;
+      case 'near':
+        this.horror.breath(Math.random() > 0.5 ? 0.8 : -0.8, 0.9, true);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.35);
+        this.audio.playOneShot('sfx_whisper', { volume: 0.5, rate: 0.8, maxDuration: 1.2 });
+        break;
+      case 'seized':
+        // They put you back in a chair, to wait
+        this.horror.stinger(1.1, 2.0);
+        this.horror.earRing(0.5, 2.4);
+        this.flashLevel = Math.max(this.flashLevel, 0.4);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.9);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.07);
+        if (pos) this.playerPos.copy(pos);
+        this.yaw = -Math.PI / 2;
+        this.pitch = 0;
+        this.note('You are by the chairs again. They would like you to wait your turn.');
+        break;
+      case 'served':
+        this.audio.playOneShot('sfx_clasp', { volume: 0.8, rate: 0.8, maxDuration: 0.3 });
+        this.horror.vacuumDrop(0.8);
+        this.ui.showToast('NOW SERVING 094');
+        break;
+      case 'open':
+        this.audio.playElevatorCue('ding');
+        this.audio.playOneShot('sfx_creak', { volume: 0.45, rate: 1.1, maxDuration: 0.8, position: pos, refDistance: 6 });
+        break;
+      case 'blink':
+        this.audio.playOneShot('sfx_switch', { volume: 0.55, rate: 0.5, lowpassHz: 1500 });
+        this.audio.playSubDrop(0.35, 0.8);
+        break;
+      case 'child':
+        if (pos) this.horror.childHum(pos);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.2);
+        break;
+    }
+  }
+
+  private onTopFloorEvent(id: TopEvent, pos: THREE.Vector3 | undefined, n: number): void {
+    if (this.activeArea !== 'violet' || Math.abs(this.camera.position.y - VIOLET_F114_Y) > 6) return;
+    const hit = (volume: number, rate: number, lowpassHz: number, shake: number): void => {
+      this.audio.playOneShot('sfx_slam', { volume, rate, lowpassHz, position: pos, refDistance: 14, maxDistance: 120 });
+      this.shakeIntensity = Math.max(this.shakeIntensity, shake);
+    };
+    switch (id) {
+      case 'lamp':
+        // Too far off to hear, until it isn't
+        this.audio.playOneShot('sfx_switch', { volume: 0.08 + (1 - n / 26) * 0.3, rate: 0.55, lowpassHz: 700 });
+        if (n === 0) this.audio.playSubDrop(0.6, 1.6);
+        break;
+      case 'liftgone':
+        this.audio.playOneShot('sfx_slam', { volume: 0.5, rate: 0.8, lowpassHz: 800, maxDuration: 0.5, position: pos, refDistance: 6 });
+        this.audio.playElevatorCue('missing_floor_drag');
+        break;
+      case 'climb':
+        hit(0.35 + n * 0.6, 0.36, 160 + n * 420, 0.004 + n * n * 0.03);
+        this.audio.playOneShot('sfx_creak', { volume: 0.1 + n * 0.3, rate: 0.5, lowpassHz: 900, maxDuration: 1.2 });
+        break;
+      case 'hush':
+        this.horror.holdBreath(2.4);
+        break;
+      case 'grip':
+        this.horror.glassStress(pos, 1);
+        hit(0.7, 0.5, 900, 0.035);
+        break;
+      case 'face':
+        this.voice.clear();
+        this.horror.colossusInhale(pos!);
+        this.audio.playSubDrop(1.0, 3.0);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.45);
+        break;
+      case 'leave':
+        this.horror.colossusBreath(3.2, pos!);
+        break;
+      case 'roof':
+        hit(0.95, 0.4, 520, 0.03);
+        if (n > 0.1 && n < 0.3) this.voice.line('violet_f114_north');
+        break;
+      case 'smash':
+        this.audio.playOneShot('sfx_slam', { volume: 1, rate: 0.7, position: pos, refDistance: 14, maxDistance: 90 });
+        this.horror.eyeShatter(pos, 1.3);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.08);
+        this.flashLevel = Math.max(this.flashLevel, 0.2);
+        this.glitchLevel = Math.max(this.glitchLevel, 0.6);
+        break;
+      case 'tap':
+        this.audio.playOneShot('sfx_clasp', { volume: 0.5, rate: 0.55 + Math.random() * 0.12, lowpassHz: 1400, maxDuration: 0.3, position: pos, refDistance: 4, maxDistance: 34 });
+        break;
+      case 'swipe':
+        this.audio.playOneShot('sfx_slam', { volume: 0.7, rate: 0.6, lowpassHz: 900, maxDuration: 0.6, position: pos, refDistance: 5, maxDistance: 40 });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.02);
+        break;
+      case 'ding':
+        this.audio.playElevatorCue('ding');
+        this.audio.playOneShot('sfx_creak', { volume: 0.5, rate: 1.1, maxDuration: 0.8, position: pos, refDistance: 5 });
+        break;
+      case 'phone':
+        this.audio.playOneShot('sfx_phone', { volume: 1, position: pos, refDistance: 4, maxDistance: 40, maxDuration: 1.6 });
+        break;
+      case 'coffee':
+        this.audio.playOneShot('sfx_static_burst', { volume: 0.7, rate: 0.55, lowpassHz: 3400, maxDuration: 1.0, position: pos, refDistance: 4, maxDistance: 40 });
+        this.audio.playOneShot('sfx_creak', { volume: 0.3, rate: 1.9, maxDuration: 0.4, position: pos, refDistance: 4, maxDistance: 40 });
+        break;
+      case 'box':
+        this.horror.hymn({ pos, power: 1.1, slow: 0.8, detune: 1200 });
+        break;
+      case 'broken':
+        this.horror.hymnStop(0.05);
+        this.audio.playOneShot('sfx_slam', { volume: 0.95, rate: 0.9, position: pos, refDistance: 6, maxDistance: 50 });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.03);
+        break;
+      case 'doors':
+        // Fingers, in the gap
+        this.audio.playOneShot('sfx_slam', { volume: 1, rate: 0.62, position: pos, refDistance: 8 });
+        this.audio.playOneShot('sfx_screech', { volume: 0.5, rate: 0.8, maxDuration: 1.4, position: pos, refDistance: 6 });
+        this.horror.stinger(0.9, 1.4);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.07);
+        break;
+    }
   }
 
   private startVioletLoops(): void {
@@ -3659,6 +3895,7 @@ export class GameApp {
     seq.phase = 'closing';
     seq.phaseElapsed = 0;
     this.violetWorld.setElevatorDoorsTarget(seq.fromFloor, 0);
+    if (seq.fromFloor === 114) this.violetWorld.topFloor.departed();
     this.audio.playOneShot('sfx_clasp', { volume: 0.52, rate: 0.85 });
   }
 
@@ -4746,15 +4983,6 @@ export class GameApp {
     const isOnline = this.net.isOnline();
     // Control stays off the line in co-op unless it is something the players need (COOP_ESSENTIAL).
     this.voice.setMultiplayerMode(isOnline && (this.net.lobby?.players.length ?? 0) > 1);
-    if (isOnline) {
-      this.voiceMeshAccum += dt;
-      if (this.voiceMeshAccum >= 2.5) {
-        this.voiceMeshAccum = 0;
-        this.net.maintainVoiceMesh();
-      }
-    } else {
-      this.voiceMeshAccum = 0;
-    }
     const simLive = mode === 'playing' || isOnline;
 
     if (simLive) {
@@ -5112,6 +5340,8 @@ export class GameApp {
         }
         this.violetWorld.finale.feet = mode === 'playing' ? this.lastSpeedRatio : 0;
         this.violetWorld.finale.speaking = isOnline && this.voiceAudio.isLocalSpeaking();
+        this.violetWorld.topFloor.feet = this.violetWorld.finale.feet;
+        this.violetWorld.topFloor.speaking = this.violetWorld.finale.speaking;
         this.violetWorld.update(dt, elapsed, viewPos, this.camera, this.violetZone, mode === 'playing', violetPlayers, this.spectating);
         this.dreadLevel = THREE.MathUtils.lerp(this.dreadLevel, this.violetWorld.ambientDread, 1 - Math.exp(-2.6 * dt));
       }
@@ -6093,6 +6323,7 @@ export class GameApp {
       this.violetZone = this.deriveVioletZoneFromPos(pos);
       this.violetWorld.climaxKilledPlayer = false;
       this.violetWorld.finale.forgive();
+      this.violetWorld.topFloor.forgive();
     }
     this.level?.revived();
     let near = Infinity;

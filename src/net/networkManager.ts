@@ -1,5 +1,5 @@
 import { wireSafe } from './wire';
-import Peer, { DataConnection, MediaConnection } from 'peerjs';
+import Peer, { DataConnection } from 'peerjs';
 import {
   DiscColor,
   MAX_LOBBY_PLAYERS,
@@ -30,6 +30,7 @@ import {
   YellowWorldSnapshot,
 } from './protocol';
 import { VoiceAudioManager } from './voiceAudio';
+import { VoiceMesh } from './voiceMesh';
 
 const PEER_PREFIX = 'seaofreeds-093-';
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -190,10 +191,8 @@ export class NetworkManager {
   /** Host-side reverse connections opened for guests whose outbound offer failed. */
   private dialbacks: Map<string, DataConnection> = new Map();
   private dialbackTimers: Map<string, number> = new Map();
-  private voiceCalls: Map<string, MediaConnection> = new Map();
-  private voiceCallMeta: Map<string, { startedAt: number; hasStream: boolean }> = new Map();
+  private mesh: VoiceMesh;
   private acquiringMic = false;
-  private localStream: MediaStream | null = null;
 
   private latestPoses: Map<string, PlayerPose> = new Map();
   private poseBroadcastAccum = 0;
@@ -209,8 +208,12 @@ export class NetworkManager {
 
   constructor(voice: VoiceAudioManager, cb: NetworkCallbacks) {
     this.voice = voice;
+    this.mesh = new VoiceMesh(voice, (peerIds) => this.sendToHost({ type: 'voice_relay_ask', peerIds }));
     this.cb = cb;
-    window.setInterval(() => this.checkLines(), PING_MS);
+    window.setInterval(() => {
+      this.checkLines();
+      this.maintainVoiceMesh();
+    }, PING_MS);
     window.addEventListener('pagehide', (e) => {
       if (!e.persisted && this.role !== 'offline') this.disconnect();
     });
@@ -276,7 +279,7 @@ export class NetworkManager {
     const code = sanitizeRoomCode(preferredCode || generateRoomCode()) || generateRoomCode();
     const peerId = `${PEER_PREFIX}${code}`;
 
-    this.localStream = await this.acquireStreamSafely();
+    this.mesh.setLocalStream(await this.acquireStreamSafely());
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -345,7 +348,7 @@ export class NetworkManager {
     }
 
     this.disconnect();
-    this.localStream = await this.acquireStreamSafely();
+    this.mesh.setLocalStream(await this.acquireStreamSafely());
 
     // PeerJS does not trickle ICE: the offer is only sent once candidate gathering finishes,
     // which can legitimately take 15s+ on a strict/slow network. The old 12s timeout made a
@@ -594,7 +597,8 @@ export class NetworkManager {
         adoptHostConn(conn);
       };
 
-      peer.on('open', (id) => {
+      // Once: it opens again whenever the signalling line is picked back up
+      peer.once('open', (id) => {
         this.myId = id;
         this.roomCode = code;
         this.setupPeerListeners(peer);
@@ -650,33 +654,13 @@ export class NetworkManager {
       this.scheduleDialBack(conn);
     });
 
-    // Incoming WebRTC voice media call (Host & Clients)
-    peer.on('call', (call) => {
-      const existing = this.voiceCalls.get(call.peer);
-      if (existing) {
-        try {
-          existing.close();
-        } catch {
-          // ignore
-        }
-      }
-      this.voiceCalls.set(call.peer, call);
-      call.answer(this.localStream ?? undefined);
-      call.on('stream', (remoteStream) => {
-        this.voice.attachRemoteStream(call.peer, remoteStream);
-      });
-      call.on('close', () => {
-        if (this.voiceCalls.get(call.peer) === call) {
-          this.voiceCalls.delete(call.peer);
-        }
-        this.voice.removeRemoteStream(call.peer);
-      });
-      call.on('error', () => {
-        if (this.voiceCalls.get(call.peer) === call) {
-          this.voiceCalls.delete(call.peer);
-        }
-        this.voice.removeRemoteStream(call.peer);
-      });
+    peer.on('call', (call) => this.mesh.receive(call));
+
+    // The game carries on without the signalling server, but nobody can be called or join until it is back
+    peer.on('disconnected', () => {
+      window.setTimeout(() => {
+        if (this.peer === peer && peer.disconnected && !peer.destroyed) peer.reconnect();
+      }, 3000);
     });
   }
 
@@ -730,95 +714,24 @@ export class NetworkManager {
     this.dialbackTimers.set(peerId, timer);
   }
 
-  /** Periodic retry hook: recovers late mic streams and rebuilds failed/stalled voice calls. */
-  public maintainVoiceMesh(): void {
+  /** Recovers late microphones and calls that failed. On a timer, so a hidden tab keeps its voices. */
+  private maintainVoiceMesh(): void {
     if (!this.peer || !this.lobby || !this.isOnline()) return;
-    if (!this.localStream && !this.acquiringMic) {
+    if (!this.mesh.localStream && !this.acquiringMic) {
       this.acquiringMic = true;
       void this.acquireStreamSafely()
         .then((stream) => {
-          if (stream) {
-            this.localStream = stream;
-            this.syncVoiceMesh();
-          }
+          if (stream && this.isOnline()) this.mesh.setLocalStream(stream);
         })
         .finally(() => {
           this.acquiringMic = false;
         });
     }
-    const now = Date.now();
-    for (const [peerId, call] of [...this.voiceCalls.entries()]) {
-      const meta = this.voiceCallMeta.get(peerId);
-      const pc = (call as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
-      const iceState = pc?.iceConnectionState;
-      const failed = iceState === 'failed' || iceState === 'closed';
-      const stalled = meta && !meta.hasStream && now - meta.startedAt > 11_000;
-      if (failed || stalled) {
-        try {
-          call.close();
-        } catch {
-          // ignore
-        }
-        this.voiceCalls.delete(peerId);
-        this.voiceCallMeta.delete(peerId);
-        this.voice.removeRemoteStream(peerId);
-      }
-    }
-    this.syncVoiceMesh();
+    this.mesh.tick(this.peer, this.lobby, this.myId);
   }
 
   private syncVoiceMesh(): void {
-    if (!this.peer || !this.lobby) return;
-    const activeIds = new Set(this.lobby.players.map((p) => p.id));
-
-    // Clean up calls to departed peers
-    for (const [peerId, call] of this.voiceCalls) {
-      if (!activeIds.has(peerId)) {
-        try {
-          call.close();
-        } catch {
-          // ignore
-        }
-        this.voiceCalls.delete(peerId);
-        this.voiceCallMeta.delete(peerId);
-        this.voice.removeRemoteStream(peerId);
-      }
-    }
-
-    // Deterministic tie-breaker: smaller peerId initiates the WebRTC voice call
-    for (const p of this.lobby.players) {
-      if (p.id === this.myId) continue;
-      if (this.voiceCalls.has(p.id)) continue;
-      if (this.myId < p.id && this.localStream) {
-        try {
-          const call = this.peer.call(p.id, this.localStream);
-          if (!call) continue;
-          this.voiceCalls.set(p.id, call);
-          this.voiceCallMeta.set(p.id, { startedAt: Date.now(), hasStream: false });
-          call.on('stream', (remoteStream) => {
-            const m = this.voiceCallMeta.get(p.id);
-            if (m) m.hasStream = true;
-            this.voice.attachRemoteStream(p.id, remoteStream);
-          });
-          call.on('close', () => {
-            if (this.voiceCalls.get(p.id) === call) {
-              this.voiceCalls.delete(p.id);
-              this.voiceCallMeta.delete(p.id);
-            }
-            this.voice.removeRemoteStream(p.id);
-          });
-          call.on('error', () => {
-            if (this.voiceCalls.get(p.id) === call) {
-              this.voiceCalls.delete(p.id);
-              this.voiceCallMeta.delete(p.id);
-            }
-            this.voice.removeRemoteStream(p.id);
-          });
-        } catch {
-          // ignore call startup errors
-        }
-      }
-    }
+    if (this.peer && this.lobby) this.mesh.sync(this.peer, this.lobby, this.myId);
   }
 
   private allocateSlot(players: LobbyPlayerInfo[]): number {
@@ -894,6 +807,10 @@ export class NetworkManager {
         this.broadcastLobbyState();
         break;
       }
+
+      case 'voice_relay_ask':
+        if (Array.isArray(msg.peerIds)) this.mesh.hostRelay(conn.peer, msg.peerIds);
+        break;
 
       case 'pose': {
         const pose = { ...msg.pose, id: conn.peer };
@@ -1137,16 +1054,7 @@ export class NetworkManager {
     this.heard.delete(peerId);
     this.latestPoses.delete(peerId);
 
-    const call = this.voiceCalls.get(peerId);
-    if (call) {
-      try {
-        call.close();
-      } catch {
-        // ignore
-      }
-      this.voiceCalls.delete(peerId);
-    }
-    this.voice.removeRemoteStream(peerId);
+    this.mesh.drop(peerId);
 
     if (this.lobby) {
       this.lobby.players = this.lobby.players.filter((p) => p.id !== peerId);
@@ -1631,14 +1539,7 @@ export class NetworkManager {
     this.latestPoses.clear();
     this.heard.clear();
 
-    for (const call of this.voiceCalls.values()) {
-      try {
-        call.close();
-      } catch {
-        // ignore
-      }
-    }
-    this.voiceCalls.clear();
+    this.mesh.clear();
     this.voice.disposeAllRemote();
 
     for (const conn of this.clientConns.values()) {

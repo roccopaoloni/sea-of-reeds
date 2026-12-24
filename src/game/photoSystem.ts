@@ -107,6 +107,10 @@ export class PhotoSystem {
     this.save();
   }
 
+  public addFilm(n: number): void {
+    this.film += n;
+  }
+
   public loadFilm(): void {
     this.film = FILM_PER_TEST;
     this.sinceFigure = 0;

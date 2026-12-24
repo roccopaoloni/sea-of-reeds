@@ -1,3 +1,4 @@
+import type { ToyFx } from './violetToys';
 import * as THREE from 'three';
 import { BoxCollider, makeBoxFromCenter } from './collision';
 import { Interactable } from './interactable';
@@ -16,6 +17,7 @@ export interface BlankCityCallbacks {
   onEnterXeaPlaza: () => void;
   onEnterDowntown?: () => void;
   onCityEvent?: (id: string, pos?: THREE.Vector3) => void;
+  toys?: ToyFx;
 }
 
 /**
@@ -168,6 +170,7 @@ export class VioletBlankCity {
     // (Replaces the old single residential row; the arrival block above stays untouched.)
     this.outerCity = new VioletOuterCity({
       onCityEvent: (id, pos) => this.cb.onCityEvent?.(id, pos),
+      toys: this.cb.toys,
     });
     this.root.add(this.outerCity.root);
     for (const c of this.outerCity.colliders) this.colliders.push(c);

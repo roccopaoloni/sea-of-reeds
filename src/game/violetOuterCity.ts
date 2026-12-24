@@ -3,11 +3,13 @@ import { loadGLBModel } from '../engine/assetLoader';
 import { BoxCollider, hasLineOfSight, makeBoxFromCenter } from './collision';
 import { Interactable } from './interactable';
 import { slab, speckle, surface, swatch } from './level';
+import { MannequinRig, strikePose, ToyFx, VioletToys } from './violetToys';
 
 export type OuterDistrict = 'residential' | 'midtown' | 'downtown';
 
 export interface OuterCityCallbacks {
   onCityEvent?: (id: string, pos?: THREE.Vector3) => void;
+  toys?: ToyFx;
 }
 
 /**
@@ -65,7 +67,17 @@ export class VioletOuterCity {
     targetYaw: number;
     targetHeadYaw: number;
     worldPos: THREE.Vector3;
+    rig: MannequinRig;
+    seen: boolean;
   }> = [];
+  /** Things to play with, the stamp card, and the gnome. See violetToys.ts. */
+  public toys!: VioletToys;
+  private storeModels: VioletToys['models'] = [];
+  private storeStage: { you: THREE.Group; at: THREE.Vector3 } | null = null;
+  private storeDoors: THREE.Group[] = [];
+  private storeDoorCol: BoxCollider | null = null;
+  private storeDoorT = 0;
+  private storeLights: Array<{ l: THREE.PointLight; base: number }> = [];
   private mannequinBase = 0;
   private mannequinT = 0;
   private camPosTmp = new THREE.Vector3();
@@ -115,6 +127,23 @@ export class VioletOuterCity {
     this.buildPeekers();
     void this.loadPeekerModel();
     void this.flickerPanes;
+    this.toys = new VioletToys({
+      root: this.root,
+      colliders: this.colliders,
+      mats: this.mats as unknown as Record<string, THREE.Material>,
+      add: (item) => this.interactables.push(item),
+      fire: (id, pos) => this.fire(id, pos),
+      fx: () => this.cb.toys,
+      swings: this.swings,
+      ground: (x, z) => this.groundHeightAt(x, z),
+    });
+    this.toys.adoptSpinner(this.spinner);
+    this.toys.models = this.storeModels;
+    if (this.storeStage) this.toys.setStage(this.storeStage.you, this.storeStage.at);
+    this.toys.onStoreOpen = () => {
+      const c = this.storeDoorCol;
+      if (c) c.minY = c.maxY = -999;
+    };
     // Cache world positions of all OuterCity PointLights for 24m proximity culling (prevents 49 lights starving WebGL!)
     this.root.updateMatrixWorld(true);
     const wp = new THREE.Vector3();
@@ -1647,7 +1676,6 @@ export class VioletOuterCity {
     const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.62, 8), m.trafficCone);
     c2.position.set(-3.95, 0.34, 265.3);
     this.root.add(c2);
-    this.addInteractable('icecream_truck', 'E · LOOK INSIDE', new THREE.Vector3(-4.55, 1.7, 262.75), [1.2, 1.5, 2.4], 2.9, 'icecream_truck');
   }
 
   // -------------------------------------------------------------------------
@@ -1732,7 +1760,6 @@ export class VioletOuterCity {
     }
     this.col(-92.6 - 2.25, 236.8, 0.26, 2.0, 0.06, 2.45);
     this.col(-92.6 + 2.25, 236.8, 0.26, 2.0, 0.06, 2.45);
-    this.addInteractable('park_swing', 'E · SWING', new THREE.Vector3(-92.6, 1.25, 236.8), [3.9, 1.9, 1.3], 2.9, 'park_swing');
 
     // Slide
     const sl = this.grp(-88.1, 236.3, 0);
@@ -2905,9 +2932,17 @@ export class VioletOuterCity {
     this.colLocal(g, 0, 0, w + 0.14, d + 0.14, 0.06, h + 0.6);
     this.colLocal(g, 0, 5.88, 3.56, 1.06, 0.06, 3.25);
     this.registerCorners(g, w, d, h + 0.9);
-    this.addInteractable('tv_wall', 'E · TELEVISIONS', this.local(g, 0, 2.1, 6.6), [3.5, 2.2, 0.7], 3.4, 'tv_wall', {
-      onUse: () => {
+    const dial = this.local(g, 0, 2.1, 6.6);
+    this.interactables.push({
+      id: 'tv_wall',
+      label: 'E · CHANGE THE CHANNEL',
+      position: dial,
+      size: [3.5, 2.2, 0.7],
+      radius: 3.4,
+      onInteract: () => {
+        if (!this.toys.turnDial(dial)) return;
         this.tvWallDark = 3.4;
+        this.fire('tv_wall', dial);
       },
     });
   }
@@ -3273,7 +3308,7 @@ export class VioletOuterCity {
     tilt = 0,
     pose = 0,
     headless = false
-  ): { group: THREE.Group; head: THREE.Object3D | null } {
+  ): { group: THREE.Group; head: THREE.Object3D | null; rig: MannequinRig } {
     const m = this.mats;
     const g = new THREE.Group();
     g.position.set(lx, floorY, lz);
@@ -3323,78 +3358,15 @@ export class VioletOuterCity {
       return { sh, el, hand };
     };
 
-    // Pose presets: [hipShiftX, hipShiftZ, hipRoll, torsoPitch, torsoRoll, torsoYaw, LLegU, LLegL, RLegU, RLegL, LArmU, LArmL, RArmU, RArmL, headPitch, headYaw, headRoll]
-    type V3 = [number, number, number];
-    const presets: Array<{
-      bodyLeanZ: number;
-      bodyLeanX: number;
-      hipShiftX: number;
-      torsoPitch: number;
-      torsoRoll: number;
-      torsoYaw: number;
-      legL: [V3, V3];
-      legR: [V3, V3];
-      armL: [V3, V3];
-      armR: [V3, V3];
-      head: V3;
-    }> = [
-      // 0: standing, one hand a little forward
-      {
-        bodyLeanZ: 0.02, bodyLeanX: 0, hipShiftX: 0.03, torsoPitch: 0.02, torsoRoll: -0.03, torsoYaw: -0.08,
-        legL: [[0.02, 0, -0.04], [0, 0, 0]],
-        legR: [[-0.1, 0, 0.05], [0.12, 0, 0]],
-        armL: [[0.05, 0, -0.1], [-0.18, 0, 0]],
-        armR: [[-0.42, 0, 0.12], [-0.7, 0, 0]],
-        head: [0.06, 0.12, 0],
-      },
-      // 1: arms at its sides
-      {
-        bodyLeanZ: 0, bodyLeanX: 0, hipShiftX: 0, torsoPitch: 0, torsoRoll: 0, torsoYaw: 0,
-        legL: [[0, 0, -0.03], [0, 0, 0]],
-        legR: [[0, 0, 0.03], [0, 0, 0]],
-        armL: [[0.02, 0, -0.08], [-0.06, 0, 0]],
-        armR: [[0.02, 0, 0.08], [-0.06, 0, 0]],
-        head: [0, 0, 0],
-      },
-      // 2: hands folded in front
-      {
-        bodyLeanZ: 0, bodyLeanX: 0, hipShiftX: -0.02, torsoPitch: 0.05, torsoRoll: 0.02, torsoYaw: 0.1,
-        legL: [[-0.05, 0, -0.03], [0.05, 0, 0]],
-        legR: [[0.02, 0, 0.04], [0, 0, 0]],
-        armL: [[-0.45, 0.5, -0.06], [-1.0, 0, 0.45]],
-        armR: [[-0.45, -0.5, 0.06], [-1.0, 0, -0.45]],
-        head: [0.2, -0.05, 0],
-      },
-      // 3: head bowed
-      {
-        bodyLeanZ: -0.02, bodyLeanX: 0, hipShiftX: 0.02, torsoPitch: 0.08, torsoRoll: 0, torsoYaw: 0.05,
-        legL: [[-0.08, 0, -0.04], [0.1, 0, 0]],
-        legR: [[0.03, 0, 0.04], [0, 0, 0]],
-        armL: [[-0.05, 0, -0.1], [-0.1, 0, 0]],
-        armR: [[-0.1, 0, 0.1], [-0.12, 0, 0]],
-        head: [0.5, 0, 0.03],
-      },
-      // 4: palm up to the inside of the glass
-      {
-        bodyLeanZ: 0, bodyLeanX: 0.04, hipShiftX: 0, torsoPitch: 0.06, torsoRoll: 0.02, torsoYaw: 0.05,
-        legL: [[-0.04, 0, -0.03], [0.05, 0, 0]],
-        legR: [[0.02, 0, 0.04], [0, 0, 0]],
-        armL: [[0.03, 0, -0.09], [-0.1, 0, 0]],
-        armR: [[-1.15, -0.1, 0.05], [-0.75, 0, 0]],
-        head: [0.02, 0.05, 0],
-      },
-    ];
-    const p = presets[Math.abs(pose) % 5];
-
     // Pelvis root
     const pelvis = new THREE.Group();
-    pelvis.position.set(p.hipShiftX, 1.06, 0);
-    pelvis.rotation.set(p.bodyLeanX, 0, p.bodyLeanZ);
+    pelvis.position.set(0, 1.06, 0);
+    const Z: [number, number, number] = [0, 0, 0];
     g.add(pelvis);
 
     // Legs down from pelvis
-    makeLimb(pelvis, -0.12, 0.0, 0, 0.48, 0.48, 0.095, 0.072, 0.056, p.legL[0], p.legL[1], 0.075);
-    makeLimb(pelvis, 0.12, 0.0, 0, 0.48, 0.48, 0.095, 0.072, 0.056, p.legR[0], p.legR[1], 0.075);
+    const legL = makeLimb(pelvis, -0.12, 0.0, 0, 0.48, 0.48, 0.095, 0.072, 0.056, Z, Z, 0.075);
+    const legR = makeLimb(pelvis, 0.12, 0.0, 0, 0.48, 0.48, 0.095, 0.072, 0.056, Z, Z, 0.075);
 
     // Hips cylinder
     this.cyl(pelvis, P, 0, 0.08, 0, 0.16, 0.19, 0.24, 10);
@@ -3402,13 +3374,12 @@ export class VioletOuterCity {
     // Articulated upper torso
     const torso = new THREE.Group();
     torso.position.set(0, 0.18, 0);
-    torso.rotation.set(p.torsoPitch, p.torsoYaw, p.torsoRoll);
     pelvis.add(torso);
     this.cyl(torso, P, 0, 0.30, 0, 0.22, 0.14, 0.58, 10);
     this.box(torso, P, 0, 0.58, 0, 0.48, 0.11, 0.22, 1);
 
-    makeLimb(torso, -0.26, 0.56, 0, 0.36, 0.36, 0.062, 0.050, 0.042, p.armL[0], p.armL[1], 0.058);
-    makeLimb(torso, 0.26, 0.56, 0, 0.36, 0.36, 0.062, 0.050, 0.042, p.armR[0], p.armR[1], 0.058);
+    const armL = makeLimb(torso, -0.26, 0.56, 0, 0.36, 0.36, 0.062, 0.050, 0.042, Z, Z, 0.058);
+    const armR = makeLimb(torso, 0.26, 0.56, 0, 0.36, 0.36, 0.062, 0.050, 0.042, Z, Z, 0.058);
 
     // Neck + head
     this.cyl(torso, P, 0, 0.70, 0, 0.062, 0.07, 0.16, 8);
@@ -3417,10 +3388,15 @@ export class VioletOuterCity {
       const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.02, 10), this.voidBlackMat);
       hole.position.set(0, 0.78, 0);
       torso.add(hole);
+      // It has it with it
+      const own = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), P);
+      own.scale.set(0.84, 1.14, 0.94);
+      own.position.set(0, -0.36, 0.17);
+      armR.el.add(own);
     } else {
       const hg = new THREE.Group();
       hg.position.set(0, 0.88, 0);
-      hg.rotation.set(p.head[0], p.head[1], p.head[2] + tilt * 0.5);
+      void tilt;
       torso.add(hg);
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), P);
       head.scale.set(0.84, 1.14, 0.94);
@@ -3431,7 +3407,14 @@ export class VioletOuterCity {
       hg.add(nose);
       headGroup = hg;
     }
-    return { group: g, head: headGroup };
+    const rig: MannequinRig = {
+      pelvis,
+      torso,
+      head: headGroup,
+      limbs: [[legL.sh, legL.el], [legR.sh, legR.el], [armL.sh, armL.el], [armR.sh, armR.el]],
+    };
+    strikePose(rig, headless ? 5 : pose);
+    return { group: g, head: headGroup, rig };
   }
 
   private buildPlaza(): void {
@@ -3622,10 +3605,17 @@ export class VioletOuterCity {
 
     // Foundation + plinth
     this.box(g, m.concrete, 0, -0.02, 0, w + 0.3, 0.2, d + 0.3, 2.5);
-    this.box(g, trimMat, 0, 0.45, 0, w + 0.16, 0.86, d + 0.16, 2.2);
+    for (const sx of [-1, 1]) {
+      this.box(g, trimMat, sx * (hw + 0.04), 0.45, 0, 0.12, 0.86, d + 0.16, 2.2);
+      this.box(g, trimMat, sx * 5.1, 0.45, hd + 0.03, 6.4, 0.86, 0.1, 2.2);
+    }
+    this.box(g, trimMat, 0, 0.45, -(hd + 0.04), w + 0.16, 0.86, 0.12, 2.2);
 
-    // Main body behind the display bays (front face at local z = 10.95, y 0.8..h)
-    this.box(g, wall, 0, 0.8 + (h - 0.8) / 2, -0.6, w, h - 0.8, 23.1, 2.8);
+    // Everything over the shop floor, and the stock rooms behind it
+    this.box(g, wall, 0, (4.7 + h) / 2, -0.6, w, h - 4.7, 23.1, 2.8);
+    this.box(g, wall, 0, 2.36, -5.775, w, 4.68, 12.75, 2.8);
+    for (const sx of [-1, 1]) this.box(g, wall, sx * 7.9, 2.36, 5.775, 0.8, 4.68, 10.35, 2.8);
+    this.buildHalvorsenShop(g);
     // Front facade panel (z 10.95..12.15) around the two bays and the door
     const zc = 11.55, zt = 1.2;
     for (const sx of [-1, 1]) {
@@ -3668,31 +3658,42 @@ export class VioletOuterCity {
           targetYaw: ry,
           targetHeadYaw: 0,
           worldPos: this.local(g, lx, 2.3, lz),
+          rig: res.rig,
+          seen: false,
         });
+        this.storeModels.push({ rig: res.rig, at: this.local(g, lx, 2.3, lz), pose, group: res.group });
       }
     };
     regMann(-4.3 - 1.5, 11.45, 0.90, 0.18, 0, 0, false);
-    regMann(-4.3 + 0.0, 11.46, 0.94, 0.0, 0, 1, false);
+    regMann(-4.3 + 0.0, 11.5, 0.92, 0.0, 0, 1, false);
     regMann(-4.3 + 1.45, 11.44, 0.90, -0.28, 0, 2, false);
     regMann(4.3 - 1.5, 11.45, 0.92, 0.20, 0, 3, false);
-    regMann(4.3 - 0.05, 11.46, 0.90, -0.06, 0, 1, false);
-    regMann(4.3 + 1.4, 11.44, 0.92, -0.22, 0, 1, true);
+    regMann(4.3 - 0.05, 11.46, 0.90, -0.06, 0, 4, false);
+    regMann(4.3 + 1.4, 11.44, 0.92, -0.22, 0, 5, true);
     // The seventh and the eighth. Not always there; never seen arriving.
     this.mannequinBase = this.halvorsenMannequins.length;
-    regMann(-4.3 + 0.75, 11.2, 0.93, 0.05, 0, 1, false);
-    regMann(4.3 - 0.8, 11.62, 0.95, 0.0, 0, 4, false);
+    regMann(-4.3 + 0.75, 11.2, 0.93, 0.05, 0, 6, false);
+    regMann(4.3 - 0.8, 11.62, 0.95, 0.0, 0, 7, false);
     for (const x of this.halvorsenMannequins.slice(this.mannequinBase)) x.group.visible = false;
 
-    // ---- Dark central double doors ----
+    // ---- Dark central double doors. They open for a card with seven stamps on it ----
     for (const sx of [-1, 1]) {
-      this.box(g, m.trim, sx * 0.66, 1.56, 11.5, 1.36, 2.96, 0.14, 1.4);
-      this.box(g, m.woodDoor, sx * 0.66, 1.5, 11.58, 1.2, 2.82, 0.08, 1.4);
-      this.box(g, m.woodDoor, sx * 0.66, 2.3, 11.63, 0.86, 0.86, 0.04, 1.2);
-      this.box(g, m.brass, sx * 0.66, 1.42, 11.63, 1.06, 0.1, 0.05, 1.2);
-      this.box(g, m.brass, sx * 0.2, 1.36, 11.66, 0.09, 0.34, 0.1, 1);
+      const leaf = new THREE.Group();
+      leaf.position.set(sx * 1.32, 0, 11.52);
+      g.add(leaf);
+      this.storeDoors.push(leaf);
+      const at = -sx * 0.66;
+      this.box(leaf, m.trim, at, 1.56, -0.02, 1.33, 2.96, 0.1, 1.4);
+      this.box(leaf, m.woodDoor, at, 1.5, 0.06, 1.24, 2.82, 0.08, 1.4);
+      this.box(leaf, m.woodDoor, at, 2.3, 0.11, 0.86, 0.86, 0.04, 1.2);
+      this.box(leaf, m.brass, at, 1.42, 0.11, 1.02, 0.1, 0.05, 1.2);
+      this.box(leaf, m.brass, -sx * 1.1, 1.36, 0.14, 0.09, 0.34, 0.1, 1);
+      if (sx < 0) this.signPlate(leaf, 'halv_closed', 'CLOSED - BRING YOUR CARD', { bg: '#e8dfc8', fg: '#3a1c1c', accent: '#8a2a22', w: 512, h: 96 }, at, 2.05, 0.15, 0.95, 0.24, 0.03);
+      leaf.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) o.frustumCulled = false;
+      });
       this.box(g, m.windowDark, sx * 0.66, 3.17, 11.56, 1.2, 0.34, 0.05, 1);
     }
-    this.box(g, m.trim, 0, 1.56, 11.5, 0.1, 3.0, 0.16, 1.2);
     this.box(g, m.brass, 0, 3.4, 11.56, 2.9, 0.14, 0.14, 1.2);
     for (const sx of [-1, 1]) this.box(g, m.brass, sx * 1.36, 1.75, 11.56, 0.14, 3.36, 0.14, 1.2);
     this.box(g, trimMat, 0, 0.11, 12.42, 4.4, 0.1, 0.6, 1.6); // threshold slab
@@ -3757,12 +3758,99 @@ export class VioletOuterCity {
     for (const cy of [h + 3.1, h + 4.0, h + 4.8]) this.box(g, m.iron, 0.4, cy, -6.6, 1.2, 0.05, 0.05, 1);
 
     // Single showcase PointLight spanning both display bays
-    this.light(g, 0, 3.25, 12.1, 0xd8cce8, 3.6, 13, 1.5);
+    this.storeLights.push({ l: this.light(g, 0, 3.25, 12.1, 0xd8cce8, 3.6, 13, 1.5), base: 3.6 });
 
     // Colliders + corners + interaction
-    this.colLocal(g, 0, 0, w + 0.2, d + 0.2, 0.06, h + 0.9);
+    this.colLocal(g, 0, 0, w + 0.2, d + 0.2, 4.6, h + 0.9);
+    this.colLocal(g, 0, -5.8, w + 0.2, 12.8, 0.06, 4.6);
+    for (const sx of [-1, 1]) {
+      this.colLocal(g, sx * 7.9, 5.8, 0.9, 10.6, 0.06, 4.6);
+      this.colLocal(g, sx * 4.85, 11.3, 7.0, 1.9, 0.06, 4.6);
+    }
+    this.colLocal(g, 0, 11.52, 2.8, 0.4, 0.06, 3.2);
+    this.storeDoorCol = this.colliders[this.colliders.length - 1];
+    this.addEnterableLocal(g, -7.4, 7.4, 0.7, 12.5);
     this.registerCorners(g, w, d, h + 1);
-    this.addInteractable('mannequins', 'E · MANNEQUINS', this.local(g, 0, 2.5, 12.7), [9.8, 3.3, 1.0], 4.2, 'mannequins');
+    for (const sx of [-1, 1]) {
+      const pane = this.local(g, sx * 4.3, 2.0, 12.4);
+      this.interactables.push({
+        id: `mannequins_${sx}`,
+        label: 'E · KNOCK ON THE GLASS',
+        position: pane,
+        size: [0.9, 2.4, 4.6],
+        radius: 3.6,
+        onInteract: () => {
+          this.toys.rap(pane);
+          this.fire('mannequins', pane);
+        },
+      });
+    }
+    this.interactables.push({
+      id: 'halvorsen_door',
+      label: 'E · DOORS',
+      position: this.local(g, 0, 1.5, 11.7),
+      size: [0.7, 2.6, 2.4],
+      radius: 2.8,
+      enabled: () => !this.toys.storeOpen,
+      onInteract: () => {
+        this.cb.toys?.shot('sfx_clasp', { volume: 0.6, rate: 0.7, maxDuration: 0.3 });
+        this.cb.toys?.note(`Locked. A card in the window: BRING YOUR CARD. You have ${this.toys.stamps.size} of 7 stamps.`);
+      },
+    });
+  }
+
+  /** The shop floor: a red carpet, six models, and an empty plinth. */
+  private buildHalvorsenShop(g: THREE.Group): void {
+    const m = this.mats;
+    this.box(g, m.intTileDark, 0, 0.085, 5.8, 15.0, 0.03, 12.9, 1.2);
+    this.box(g, m.intCarpet, 0, 0.108, 6.9, 2.0, 0.014, 9.4, 1.6);
+    this.box(g, m.intWhite, 0, 4.62, 5.5, 15.0, 0.06, 9.9, 2.4);
+    this.box(g, m.intWallRose, 0, 2.35, 0.63, 15.0, 4.5, 0.05, 2);
+    for (const sx of [-1, 1]) {
+      this.box(g, m.intWallRose, sx * 7.47, 2.35, 5.5, 0.05, 4.5, 9.8, 2);
+      this.box(g, m.intWallRose, sx * 4.42, 2.35, 10.68, 6.2, 4.5, 0.5, 2);
+      this.box(g, m.trim, sx * 7.43, 0.26, 5.5, 0.06, 0.3, 9.7, 1.2);
+      this.box(g, m.brass, sx * 7.43, 2.9, 5.5, 0.05, 0.05, 9.7, 1.2);
+      // Mirrors nobody is in
+      for (const mz of [3.2, 5.8, 8.4]) {
+        this.box(g, m.brass, sx * 7.42, 1.7, mz, 0.05, 2.1, 1.1, 1);
+        this.box(g, m.windowDark, sx * 7.39, 1.7, mz, 0.04, 1.96, 0.96, 1);
+      }
+    }
+    this.box(g, m.intWallRose, 0, 3.9, 10.68, 2.7, 1.5, 0.5, 2);
+    this.signPlate(g, 'halv_best', 'BEST DRESSED - 1956', { bg: '#2a1220', fg: '#ffd9a0', accent: '#c9964a', w: 768, h: 112 }, 0, 3.75, 0.72, 5.4, 0.78, 0.07);
+    for (const lx of [-4.8, -2.4, 0, 2.4, 4.8]) for (const lz of [2.6, 5.6, 8.6]) this.box(g, m.lampGlow, lx, 4.57, lz, 0.22, 0.05, 0.22, 1);
+    this.storeLights.push({ l: this.light(g, 0, 3.7, 4.6, 0xffd2a2, 5.2, 15, 1.4), base: 5.2 });
+
+    let n = 0;
+    for (const lz of [3.2, 5.8, 8.4]) {
+      for (const sx of [-1, 1]) {
+        const lx = sx * 3.3;
+        this.cyl(g, m.intWhite, lx, 0.26, lz, 0.72, 0.8, 0.32, 14);
+        this.cyl(g, m.brass, lx, 0.43, lz, 0.74, 0.74, 0.03, 14);
+        const pose = [6, 3, 4, 0, 1, 7][n++];
+        const r = this.addMannequin(g, lx, lz, 0.44, 1.0, sx > 0 ? -1.15 : 1.15, 0, pose);
+        this.storeModels.push({ rig: r.rig, at: this.local(g, lx, 1.6, lz), pose, group: r.group });
+        this.colLocal(g, lx, lz, 1.3, 1.3, 0.06, 2.4);
+      }
+    }
+    // The last plinth is empty until you ask
+    this.cyl(g, m.intWhite, 0, 0.3, 1.75, 0.95, 1.05, 0.4, 16);
+    this.cyl(g, m.brass, 0, 0.51, 1.75, 0.97, 0.97, 0.03, 16);
+    this.signPlate(g, 'halv_you', 'YOU', { bg: '#e8dfc8', fg: '#3a1c1c', accent: '#8a2a22', w: 256, h: 96 }, 0, 0.3, 2.82, 0.5, 0.17, 0.03);
+    this.colLocal(g, 0, 1.75, 1.8, 1.8, 0.06, 1.0);
+    const you = this.addMannequin(g, 0, 1.75, 0.52, 1.04, 0, 0, 1);
+    // In your mask and your coat
+    if (you.head) {
+      const mask = this.box(you.head, m.rubber, 0, -0.03, 0.09, 0.19, 0.2, 0.12, 1);
+      mask.rotation.x = 0.1;
+      for (const ex of [-0.05, 0.05]) this.box(you.head, m.windowAmber, ex, 0.02, 0.155, 0.06, 0.05, 0.02, 1);
+      this.cyl(you.head, m.iron, 0, -0.11, 0.17, 0.035, 0.035, 0.09, 8).rotation.x = Math.PI / 2;
+    }
+    this.cyl(you.rig.torso, m.carOchre, 0, 0.27, 0, 0.245, 0.19, 0.56, 10);
+    this.box(you.rig.torso, m.trim, 0, 0.3, -0.24, 0.26, 0.36, 0.14, 1);
+    this.storeModels.push({ rig: you.rig, at: this.local(g, 0, 1.6, 1.75), pose: 1, group: you.group });
+    this.storeStage = { you: you.group, at: this.local(g, 0, 1.2, 1.75) };
   }
 
   /** Ticker tower beside Halvorsen's (E0 / B4 east half) with live UV-scrolling news bands. */
@@ -4890,9 +4978,16 @@ export class VioletOuterCity {
       else if (slow > -0.55) k = 0.45 + 0.15 * Math.sin(elapsed * 7.1 + sd);
       else k = 0.16 + 0.08 * Math.sin(elapsed * 31 + sd);
       const f = 0.18 + 0.95 * k;
-      mat.color.setRGB(0.583 * f, 0.54 * f, 0.687 * f);
+      const tint = CHANNELS[this.toys.channel];
+      mat.color.setRGB(tint[0] * f, tint[1] * f, tint[2] * f);
       if (this.tvWallDark > 0) mat.color.setRGB(0.012, 0.011, 0.016);
     }
+
+    // --- The toys, the gnome, and the shop ---
+    this.toys.update(step, elapsed, playerPos, camera);
+    for (const s of this.storeLights) s.l.intensity = s.base * this.toys.shopLight;
+    this.storeDoorT = THREE.MathUtils.lerp(this.storeDoorT, this.toys.storeOpen ? 1 : 0, Math.min(1, step * 1.6));
+    for (const [i, leaf] of this.storeDoors.entries()) leaf.rotation.y = (i ? -1 : 1) * this.storeDoorT * 1.45;
 
     // --- Scrolling news ticker UV animation ---
     for (const t of this.tickerTextures) {
@@ -4917,7 +5012,13 @@ export class VioletOuterCity {
         const dz = mn.worldPos.z - camPos.z;
         const dl = Math.hypot(dx, dy, dz) || 1;
         const lookDot = (dx * this.camDirTmp.x + dy * this.camDirTmp.y + dz * this.camDirTmp.z) / dl;
+        if (lookDot > 0.7) mn.seen = true;
         if (lookDot < 0.32) {
+          if (mn.seen) {
+            // Something about it was different
+            mn.seen = false;
+            if (Math.random() < 0.45) this.toys.repose(this.halvorsenMannequins.indexOf(mn));
+          }
           // Halvorsen's group is rotated -PI/2 around Y (local +Z faces world -X toward Vesper Ave)
           const worldYaw = Math.atan2(playerPos.x - mn.worldPos.x, playerPos.z - mn.worldPos.z);
           const localYaw = worldYaw + Math.PI * 0.5;
@@ -5112,6 +5213,9 @@ export class VioletOuterCity {
     }
   }
 }
+
+/** What the sets in the window are showing. */
+const CHANNELS: Array<[number, number, number]> = [[0.583, 0.54, 0.687], [0.35, 0.62, 0.5], [0.85, 0.62, 0.24], [0.78, 0.24, 0.22], [0.583, 0.54, 0.687]];
 
 interface OuterMats {
   asphalt: THREE.Material;

@@ -494,7 +494,7 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 
 ## D-069 - Nothing in the city is a joke (`violetOuterCity.ts`)
 - Date: 2026-12-23
-- Status: Accepted & Implemented
+- Status: Superseded by D-084
 - Decision: Pose gags, floating letters, gnomes, duck, toaster, cone, popcorn, coffee boost and joke toasts are gone. What stays reacts quietly and once.
 - Rationale: One laugh costs several minutes of dread.
 
@@ -584,3 +584,34 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 - Decision: Five scares can happen in Blue, Green, Violet and Yellow: the wrong friend, say it again, someone extra on the radio, a whisper nobody sent, and the lull. Each player is owed one or two of each for a whole playthrough, each in a different stage. The plan is in the save, so it holds across evenings. Two scares for the same player are at least about two and a half minutes apart, and everybody else is left alone for 45 seconds after one. A new plan is made on entering Blue with a new room, or after having reached Yellow.
 - The lull: while people chat, the place slowly goes silent. When they notice and stop, three knocks come from behind one of them (footsteps in the reeds, outdoors). A dead player is offered the knock first and gives it to whoever they are watching. If nobody goes quiet, the sound comes back, and it is still owed.
 - Rationale: These only work while they are rare.
+
+## D-084 - The city is for playing in (`violetToys.ts`, `violetOuterCity.ts`)
+- Date: 2026-12-24
+- Status: Accepted & Implemented. Supersedes D-069
+- Decision: The city has 14 toys, a stamp card and rewards that matter later (film, a shop, speed, and a gnome that forgives one mistake in the finale). The mannequin poses are back. The jokes stop at the tower.
+- Rationale: Without them it was a long walk past scenery. Laughing outside also makes the tower quieter.
+
+## D-085 - Something reaches into floor 114 (`violetTopFloor.ts`)
+- Date: 2026-12-24
+- Status: Accepted & Implemented
+- Decision: The lights of the city go out towards you, a face fills the window, and a blind hand comes in through the glass and follows noise. Players distract it and reach the lift.
+- Rationale: The old floor was looking out of one side and then the other. Nothing on it could touch you.
+
+## D-086 - Floor 74 is a waiting room (`violetWard.ts`)
+- Date: 2026-12-24
+- Status: Accepted & Implemented
+- Decision: A board counts up while the chairs fill behind you. On the way out it calls 093, and the figures move only while the lights are off. A ticket has to be taken and handed in.
+- Rationale: It uses Violet's idea, a count that includes you, and gives the floor something to do.
+
+## D-087 - The giant touches the ground (`giantIK.ts`, `violetFinale.ts`)
+- Date: 2026-12-24
+- Status: Accepted & Implemented. The rules of D-068 are unchanged
+- Decision: It crawls, with each hand planted on the road until it is lifted.
+- Rationale: It floated up and down, and nothing that size is frightening without weight.
+
+## D-088 - The host passes on voices that cannot get through (`voiceMesh.ts`)
+- Date: 2026-12-24
+- Status: Accepted & Implemented
+- Decision: Voice is still a direct call between each pair of players. When a pair of guests has had no working call for about six seconds, the host forwards each one's voice to the other, and stops once the direct call works. Failed calls are retried with growing waits, taking turns at who dials. A lost signalling connection is picked back up.
+- Rationale: Two players whose networks refused each other could not hear each other, while everybody else heard both and the game itself (which runs through the host) looked fine.
+- Consequences: Everybody in the room, the host above all, needs this version. If the blocked pair includes the host, only the retries help; a TURN server would be needed for the rest.
