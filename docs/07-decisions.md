@@ -615,3 +615,9 @@ One entry per decision, however small. Status: **Accepted** (user chose it), **P
 - Decision: Voice is still a direct call between each pair of players. When a pair of guests has had no working call for about six seconds, the host forwards each one's voice to the other, and stops once the direct call works. Failed calls are retried with growing waits, taking turns at who dials. A lost signalling connection is picked back up.
 - Rationale: Two players whose networks refused each other could not hear each other, while everybody else heard both and the game itself (which runs through the host) looked fine.
 - Consequences: Everybody in the room, the host above all, needs this version. If the blocked pair includes the host, only the retries help; a TURN server would be needed for the rest.
+
+## D-088 - Spectators hear the living (`voiceAudio.ts`, `gameApp.ts`)
+- Date: 2026-12-24
+- Status: Accepted & Implemented
+- Decision: A spectator listens from the head of whoever they watch, whose voice is clear. Other living players keep their direction and never drop below an audible level. The living still do not hear the dead, except for a whisper (D-081).
+- Rationale: Everybody alive used to arrive as faint radio, too quiet to follow.

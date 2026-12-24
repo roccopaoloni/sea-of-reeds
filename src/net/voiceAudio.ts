@@ -23,7 +23,7 @@ interface RemoteVoiceChannel {
   echoFb: GainNode;
   echoLp: BiquadFilterNode;
   echoWetGain: GainNode;
-  // Path 2: 1974 Foundation tether-radio DSP (distant / shaft-separated / spectating)
+  // Path 2: 1974 Foundation tether-radio DSP (distant / shaft-separated)
   radioHp: BiquadFilterNode;
   radioPeak: BiquadFilterNode;
   radioLp1: BiquadFilterNode;
@@ -48,13 +48,14 @@ function dropout(t: number): number {
 /**
  * WebRTC Voice Audio Engine:
  * - Captures local microphone (with silent dummy fallback stream so mic-less players can still hear teammates)
+ * - Spectators listen from the head of whoever they watch, and never lose the rest of the living
  * - Gates microphone via Push-to-Talk (V) or Open Mic + Mute toggle (M)
  * - Routes each remote teammate's WebRTC MediaStream through two strongly differentiated Web Audio paths:
  *   1) True 3D HRTF proximity voice (0..26m):
  *      - Steep, natural distance attenuation (clear 0..2.2m, noticeably quieter at 6m, faint at 15m, gone by 26m)
  *      - Progressive air-absorption lowpass (14kHz -> 950Hz) and bass rolloff (70Hz -> 280Hz)
  *      - Distance-scaled spatial slapback echo (tight concrete corridor bounce underground, wider open-plains echo outdoors)
- *   2) Degraded 1974 Foundation tether-radio (>18m or separated by shaft/floor/area/spectating):
+ *   2) Degraded 1974 Foundation tether-radio (>18m or separated by shaft/floor/area):
  *      - Strict narrowband telephone/walkie-talkie filter (660Hz HP -> 1380Hz nasal peak -> dual 1850Hz LP)
  *      - Carbon-mic saturation with level compensation (NEVER louder than close-up voice!)
  *      - Gated static hiss ONLY while the remote teammate speaks, plus further volume & signal fade at extreme range (>45m)
@@ -603,6 +604,8 @@ export class VoiceAudioManager {
       underground: boolean;
       alive?: boolean;
       occluded?: boolean;
+      /** The one this spectator is watching. */
+      watched?: boolean;
     } | null
   ): void {
     this.listener.copy(listenerHeadPos);
@@ -692,19 +695,17 @@ export class VoiceAudioManager {
       const verticalFloorSep = Math.abs(hy - listenerHeadPos.y) > 4.2;
 
       const separated =
-        listenerSpectating ||
-        info.area !== listenerArea ||
-        info.underground !== listenerUnderground ||
-        verticalFloorSep;
+        !info.watched &&
+        (info.area !== listenerArea || info.underground !== listenerUnderground || verticalFloorSep);
 
       if (separated) {
-        // Separated by shaft, floor, area, or spectating -> pure quiet gritty 1974 tether-radio
+        // Separated by shaft, floor or area -> pure quiet gritty 1974 tether-radio
         // (radioShaper applies ~3x small-signal drive, so 0.13 post-shaper sits clearly quieter than close proximity)
         ch.proxGain.gain.setTargetAtTime(0.0, now, 0.06);
         ch.echoWetGain.gain.setTargetAtTime(0.0, now, 0.06);
         // Slightly weaker & static-heavier if across a huge distance/shaft
         const sepAtten = THREE.MathUtils.clamp(1.0 - (dist - 35.0) / 140.0, 0.52, 1.0);
-        ch.radioGain.gain.setTargetAtTime(0.13 * sepAtten, now, 0.07);
+        ch.radioGain.gain.setTargetAtTime((listenerSpectating ? 0.26 : 0.13) * sepAtten, now, 0.07);
         ch.radioLp1.frequency.setTargetAtTime(1620, now, 0.08);
         ch.staticGain.gain.setTargetAtTime(ch.speechEnvelope * (0.032 + (1.0 - sepAtten) * 0.03), now, 0.04);
         ch.lastRadioMode = true;
@@ -730,6 +731,11 @@ export class VoiceAudioManager {
       if (occluded) {
         airLpHz = Math.min(airLpHz, 720);
         proxLevel *= 0.45;
+      }
+      if (listenerSpectating) {
+        // Whoever is out of it can still follow everybody
+        proxLevel = Math.max(proxLevel, 0.4);
+        airLpHz = Math.max(airLpHz, 2600);
       }
 
       // Spatial slapback echo grows with distance (tight concrete bounce underground, wider plains echo outside)

@@ -7269,6 +7269,9 @@ export class GameApp {
     const listenerHeadPos = this.camera.position;
     const listenerUnder = this.spectating ? this.camera.position.y < -15 : this.underground;
     const voiceColliders: BoxCollider[] = this.currentColliders();
+    // The voice of whoever is being watched comes from just ahead: at exactly the listener's own head it would spin around
+    const ahead = this.camera.getWorldDirection(new THREE.Vector3()).add(listenerHeadPos);
+    ahead.y -= 1.56;
     this.voiceAudio.update(
       listenerHeadPos,
       this.netArea,
@@ -7277,9 +7280,11 @@ export class GameApp {
       (peerId) => {
         const av = this.remoteAvatars.get(peerId);
         if (!av) return null;
+        const watched = this.spectating && av.alive && this.spectateTargetId === peerId;
         const midY = (listenerHeadPos.y + av.currentPos.y + 1.56) * 0.5;
         const occluded =
           av.alive &&
+          !watched &&
           av.currentArea === this.netArea &&
           voiceColliders.length > 0 &&
           !hasLineOfSight(
@@ -7291,11 +7296,12 @@ export class GameApp {
             voiceColliders
           );
         return {
-          pos: av.currentPos,
+          pos: watched ? ahead : av.currentPos,
           area: av.currentArea,
           underground: av.underground,
           alive: av.alive,
           occluded,
+          watched,
         };
       }
     );
